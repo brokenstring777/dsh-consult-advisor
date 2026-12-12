@@ -8,6 +8,14 @@
 /** 请求体上限（字节）。 */
 export const MAX_BODY_BYTES = 8192
 
+/** 只读端点（`/stats`）默认限流：每分钟 120 次。 */
+export const READ_RATE_WINDOW_MS = 60_000
+export const READ_RATE_MAX_REQUESTS = 120
+
+/** 写元数据端点（`/review-action`）默认限流：每分钟 30 次。 */
+export const WRITE_RATE_WINDOW_MS = 60_000
+export const WRITE_RATE_MAX_REQUESTS = 30
+
 /**
  * 读一个请求头。
  * @param {object} headers 请求头对象。
@@ -52,7 +60,10 @@ export function rejectIfUntrusted(ctx, req) {
     return undefined
   }
   if (headerValue(req.headers, 'sec-fetch-site').toLowerCase() === 'cross-site') return 403
+  const host = headerValue(req.headers, 'host')
+  if (host !== '' && !isLoopbackHost(host)) return 403
   const origin = headerValue(req.headers, 'origin')
+  if (req.method === 'POST' && origin === '') return 403
   if (origin !== '' && !/^(?:dsh-app|app|vscode-webview):\/\//i.test(origin)) {
     try {
       const parsed = new URL(origin)
@@ -73,32 +84,44 @@ export function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = []
     let total = 0
+    let settled = false
+    const fail = error => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
     req.on('data', chunk => {
+      if (settled) return
       total += chunk.length
       if (total > MAX_BODY_BYTES) {
         const error = new Error('body_too_large')
         error.status = 413
-        reject(error)
+        fail(error)
+        req.pause?.()
+        req.destroy?.()
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (settled) return
       const raw = Buffer.concat(chunks).toString('utf8').trim()
       if (raw === '') {
+        settled = true
         resolve({})
         return
       }
       try {
         const parsed = JSON.parse(raw)
+        settled = true
         resolve(parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {})
       } catch {
         const error = new Error('invalid_json')
         error.status = 400
-        reject(error)
+        fail(error)
       }
     })
-    req.on('error', reject)
+    req.on('error', fail)
   })
 }
 
@@ -113,6 +136,49 @@ export function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   })
   res.end(body)
+}
+
+/**
+ * 创建一个滑窗限流器：窗口内最多放 `max` 次，超出即拒绝。
+ *
+ * 三个本机端点（测活 / 统计 / 审阅动作）共用这一个实现，避免各写一份后漂移。
+ * 时间源可注入（`now`），便于离线测试；参数非法时退回只读端点的默认值。
+ * @param {{windowMs?: number, max?: number, now?: () => number}} options 限流参数。
+ * @returns {{take: () => boolean, reset: () => void}} 限流器：`take()` 放行返回 true。
+ */
+export function createRateLimiter(options = {}) {
+  const windowMs = Number.isSafeInteger(options.windowMs) && options.windowMs > 0
+    ? options.windowMs
+    : READ_RATE_WINDOW_MS
+  const max = Number.isSafeInteger(options.max) && options.max > 0
+    ? options.max
+    : READ_RATE_MAX_REQUESTS
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
+  const timestamps = []
+  return {
+    take() {
+      const ts = now()
+      while (timestamps.length > 0 && ts - timestamps[0] >= windowMs) {
+        timestamps.shift()
+      }
+      if (timestamps.length >= max) return false
+      timestamps.push(ts)
+      return true
+    },
+    reset() {
+      timestamps.length = 0
+    },
+  }
+}
+
+/**
+ * 回一个 429 限流响应（三个端点统一口径，避免各写一份文案）。
+ * @param {object} res 响应对象。
+ * @param {string} [reason] 细分原因（默认 `rate_limited`）。
+ */
+export function sendRateLimited(res, reason = 'rate_limited') {
+  sendJson(res, 429, { ok: false, status: 'rate_limited', reason })
 }

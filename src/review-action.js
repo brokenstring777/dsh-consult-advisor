@@ -23,7 +23,7 @@
  * （正文只在客户端与宿主之间流动，见 `src/decision-log.js` 的说明）。
  */
 
-import { readJsonBody, rejectIfUntrusted, sendJson } from './http-route.js'
+import { WRITE_RATE_MAX_REQUESTS, WRITE_RATE_WINDOW_MS, createRateLimiter, readJsonBody, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
 
 /** 审阅动作 HTTP 路由路径。 */
 export const REVIEW_ACTION_ROUTE_PATH = '/plugins/consult-advisor/review-action'
@@ -83,17 +83,29 @@ export function handleReviewAction(deps, body) {
  * 若当前环境没有 webServer，则静默跳过并返回空清理函数。
  * @param {object} ctx 宿主上下文。
  * @param {{insights: object}} deps 依赖（观测层）。
+ * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number}} [options] 限流参数（默认每分钟 30 次）。
  * @returns {() => void} 清理函数。
  */
-export function registerReviewActionRoute(ctx, deps) {
+export function registerReviewActionRoute(ctx, deps, options = {}) {
   if (typeof ctx?.inject !== 'function') return () => {}
   let disposed = false
   let disposeRoute
+  let disposeInject
+  const limiter = createRateLimiter({
+    windowMs: Number.isSafeInteger(options.rateWindowMs) && options.rateWindowMs > 0
+      ? options.rateWindowMs
+      : WRITE_RATE_WINDOW_MS,
+    max: Number.isSafeInteger(options.rateMax) && options.rateMax > 0
+      ? options.rateMax
+      : WRITE_RATE_MAX_REQUESTS,
+    now: options.now,
+  })
   try {
-    ctx.inject(['webServer'], scope => {
+    disposeInject = ctx.inject(['webServer'], scope => {
       if (disposed) return
       const webServer = scope?.webServer ?? (typeof scope?.get === 'function' ? scope.get('webServer') : undefined)
       if (typeof webServer?.register !== 'function') return
+      disposeRoute?.()
       disposeRoute = webServer.register({
         kind: 'exact',
         path: REVIEW_ACTION_ROUTE_PATH,
@@ -105,6 +117,10 @@ export function registerReviewActionRoute(ctx, deps) {
           }
           if (req.method !== 'POST') {
             sendJson(res, 405, { ok: false, status: 'method_not_allowed', reason: 'post_required' })
+            return
+          }
+          if (!limiter.take()) {
+            sendRateLimited(res)
             return
           }
           let body
@@ -125,6 +141,9 @@ export function registerReviewActionRoute(ctx, deps) {
   }
   return () => {
     disposed = true
+    if (typeof disposeInject === 'function') disposeInject()
+    else if (typeof disposeInject?.dispose === 'function') disposeInject.dispose()
+    disposeInject = undefined
     disposeRoute?.()
     disposeRoute = undefined
   }

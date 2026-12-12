@@ -1,0 +1,230 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  READ_RATE_MAX_REQUESTS,
+  READ_RATE_WINDOW_MS,
+  WRITE_RATE_MAX_REQUESTS,
+  WRITE_RATE_WINDOW_MS,
+  createRateLimiter,
+  sendRateLimited,
+} from '../src/http-route.js'
+import { PROBE_ROUTE_PATH, STATS_ROUTE_PATH, registerProbeRoute, registerStatsRoute } from '../src/probe.js'
+import { REVIEW_ACTION_ROUTE_PATH, registerReviewActionRoute } from '../src/review-action.js'
+
+test('createRateLimiter：窗口内放行 max 次，超出拒绝，最早的请求滑出窗口后恢复', () => {
+  let clock = 1_700_000_000_000
+  const limiter = createRateLimiter({ windowMs: 60_000, max: 2, now: () => clock })
+  assert.equal(limiter.take(), true)
+  assert.equal(limiter.take(), true)
+  assert.equal(limiter.take(), false, '窗口内已满应拒绝')
+  clock += 59_999
+  assert.equal(limiter.take(), false, '窗口未滑过不应放行')
+  clock += 1
+  assert.equal(limiter.take(), true, '最早的请求滑出窗口后应恢复')
+  limiter.reset()
+  assert.equal(limiter.take(), true, 'reset 后应立即放行')
+})
+
+test('createRateLimiter：非法参数退回只读端点默认值，写端点默认更严', () => {
+  const limiter = createRateLimiter({ windowMs: 0, max: -1 })
+  for (let i = 0; i < READ_RATE_MAX_REQUESTS; i += 1) {
+    assert.equal(limiter.take(), true, `第 ${i + 1} 次应在默认额度内`)
+  }
+  assert.equal(limiter.take(), false, '超过默认额度应拒绝')
+  assert.equal(READ_RATE_WINDOW_MS, 60_000)
+  assert.equal(WRITE_RATE_WINDOW_MS, 60_000)
+  assert.ok(WRITE_RATE_MAX_REQUESTS < READ_RATE_MAX_REQUESTS, '写元数据端点的默认额度应严于只读端点')
+})
+
+test('sendRateLimited：429 与三个端点统一的响应体', () => {
+  let statusCode = 0
+  let raw = ''
+  const res = {
+    writeHead(code) { statusCode = code },
+    end(body) { raw = body },
+  }
+  sendRateLimited(res)
+  assert.equal(statusCode, 429)
+  assert.deepEqual(JSON.parse(raw), { ok: false, status: 'rate_limited', reason: 'rate_limited' })
+  sendRateLimited(res, 'probe_in_progress')
+  assert.equal(statusCode, 429)
+  assert.deepEqual(JSON.parse(raw), { ok: false, status: 'rate_limited', reason: 'probe_in_progress' })
+})
+
+test('registerStatsRoute：超限返回 429 且不回任何统计，窗口滑过后恢复', async () => {
+  let registeredRoute
+  const ctx = {
+    inject(deps, cb) {
+      if (deps.includes('webServer')) {
+        cb({
+          webServer: {
+            register(route) {
+              registeredRoute = route
+              return () => {}
+            },
+          },
+        })
+      }
+    },
+  }
+  let clock = 1_700_000_000_000
+  const runtime = {
+    globalStats: () => ({ totalCalls: 3 }),
+    statsOf: () => ({ totalCalls: 1 }),
+  }
+  const dispose = registerStatsRoute(ctx, runtime, { now: () => clock, rateMax: 1, rateWindowMs: 60_000 })
+  assert.equal(registeredRoute.path, STATS_ROUTE_PATH)
+
+  const invoke = async () => {
+    let statusCode = 0
+    let raw = ''
+    const res = {
+      writableEnded: false,
+      writeHead(code) { statusCode = code },
+      end(chunk) { raw += chunk ?? ''; this.writableEnded = true },
+    }
+    await registeredRoute.handler(
+      { method: 'GET', url: `${STATS_ROUTE_PATH}?sessionId=s1`, headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' } },
+      res,
+    )
+    return { statusCode, body: JSON.parse(raw) }
+  }
+
+  const okRes = await invoke()
+  assert.equal(okRes.statusCode, 200)
+  assert.equal(okRes.body.global.totalCalls, 3)
+
+  const limitedRes = await invoke()
+  assert.equal(limitedRes.statusCode, 429)
+  assert.equal(limitedRes.body.reason, 'rate_limited')
+  assert.equal(limitedRes.body.global, undefined, '限流响应不得带出统计')
+  assert.equal(limitedRes.body.session, undefined, '限流响应不得带出会话统计')
+
+  clock += 60_000
+  const recoveredRes = await invoke()
+  assert.equal(recoveredRes.statusCode, 200)
+
+  dispose()
+})
+
+test('registerReviewActionRoute：超限返回 429 且不写决策日志，窗口滑过后恢复', async () => {
+  let recorded = 0
+  const insights = {
+    recordIgnore() {
+      recorded += 1
+      return { recorded: true, id: 'd-a-1' }
+    },
+  }
+  const registered = []
+  const ctx = {
+    get: () => undefined,
+    logger: { info() {}, warn() {}, error() {} },
+    inject: (deps, cb) => {
+      cb({ webServer: { register: (route) => { registered.push(route); return () => {} } } })
+    },
+  }
+  let clock = 1_700_000_000_000
+  const dispose = registerReviewActionRoute(ctx, { insights }, { now: () => clock, rateMax: 1, rateWindowMs: 60_000 })
+  assert.equal(registered.length, 1)
+  assert.equal(registered[0].path, REVIEW_ACTION_ROUTE_PATH)
+
+  const invoke = async () => {
+    let statusCode = 0
+    let raw = ''
+    const res = {
+      statusCode: 0,
+      writeHead(code) { statusCode = code },
+      end(body) { raw = body ?? '' },
+    }
+    const req = {
+      method: 'POST',
+      headers: { origin: 'http://127.0.0.1:3000' },
+      on(event, handler) {
+        if (event === 'data') handler(Buffer.from(JSON.stringify({ action: 'ignore', decisionId: 'd-a-1' })))
+        if (event === 'end') handler()
+      },
+    }
+    await registered[0].handler(req, res)
+    return { statusCode, body: JSON.parse(raw) }
+  }
+
+  const okRes = await invoke()
+  assert.equal(okRes.statusCode, 200)
+  assert.equal(recorded, 1)
+
+  const limitedRes = await invoke()
+  assert.equal(limitedRes.statusCode, 429)
+  assert.equal(limitedRes.body.reason, 'rate_limited')
+  assert.equal(recorded, 1, '限流时不得写决策日志')
+
+  clock += 60_000
+  const recoveredRes = await invoke()
+  assert.equal(recoveredRes.statusCode, 200)
+  assert.equal(recorded, 2)
+
+  dispose()
+})
+
+test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活请求', async () => {
+  let registeredRoute
+  let capturedSignal
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      async prepareCall(_cfg, signal) {
+        capturedSignal = signal
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('webServer')) {
+        cb({
+          webServer: {
+            register(route) {
+              registeredRoute = route
+              return () => {}
+            },
+          },
+        })
+      }
+    },
+  }
+  const dispose = registerProbeRoute(ctx, () => ({
+    provider: 'custom-gpt',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: '',
+    fallbackRoute: '',
+    routeContract: 'allow-unverified',
+    routeTransport: '',
+    routeSandbox: false,
+  }))
+  assert.equal(registeredRoute.path, PROBE_ROUTE_PATH)
+
+  const resListeners = new Map()
+  const res = {
+    writableEnded: false,
+    on(event, fn) { resListeners.set(event, fn) },
+    off(event) { resListeners.delete(event) },
+    writeHead() {},
+    end() { this.writableEnded = true },
+  }
+  const req = {
+    method: 'POST',
+    headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+    on(event, fn) {
+      if (event === 'data') fn(Buffer.from('{}'))
+      if (event === 'end') fn()
+    },
+  }
+  const pending = registeredRoute.handler(req, res)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(capturedSignal, '应已进入上游 prepareCall')
+  assert.equal(capturedSignal.aborted, false)
+  resListeners.get('close')?.()
+  await pending
+  assert.equal(capturedSignal.aborted, true, 'res.close 应中止上游测活请求')
+  dispose()
+})

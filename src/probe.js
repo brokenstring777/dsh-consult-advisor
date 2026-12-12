@@ -6,7 +6,9 @@
  */
 
 import { requestAdvisor } from './advisor-client.js'
-import { MAX_BODY_BYTES, readJsonBody, rejectIfUntrusted, sendJson } from './http-route.js'
+import { normalizeModelKey } from './config.js'
+import { normalizeFallbackRoute } from './failure.js'
+import { MAX_BODY_BYTES, READ_RATE_MAX_REQUESTS, READ_RATE_WINDOW_MS, createRateLimiter, readJsonBody, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** 测活 HTTP 路由路径。 */
@@ -18,8 +20,9 @@ export const STATS_ROUTE_PATH = '/plugins/consult-advisor/stats'
 /** 测活默认超时（毫秒）。 */
 export const DEFAULT_PROBE_TIMEOUT_MS = 45_000
 
-/** 测活请求体上限（字节）。 */
-const MAX_PROBE_BODY_BYTES = MAX_BODY_BYTES
+/** 测活 HTTP 端点的默认限流窗口（毫秒）与窗口内最大次数。 */
+export const PROBE_RATE_WINDOW_MS = 60_000
+export const PROBE_RATE_MAX_REQUESTS = 5
 
 /**
  * 发一次真实极短探活请求，验证顾问模型能否正常应答。
@@ -134,15 +137,26 @@ export async function probeAdvisorRoute(ctx, options = {}) {
  * @param {() => object} readConfig 读取当前归一化配置。
  * @returns {() => void} 清理函数。
  */
-export function registerProbeRoute(ctx, readConfig) {
+export function registerProbeRoute(ctx, readConfig, options = {}) {
   if (typeof ctx?.inject !== 'function') return () => {}
+  const now = typeof options.now === 'function' ? options.now : () => Date.now()
+  const rateWindowMs = Number.isSafeInteger(options.rateWindowMs) && options.rateWindowMs > 0
+    ? options.rateWindowMs
+    : PROBE_RATE_WINDOW_MS
+  const rateMax = Number.isSafeInteger(options.rateMax) && options.rateMax > 0
+    ? options.rateMax
+    : PROBE_RATE_MAX_REQUESTS
   let disposed = false
   let disposeRoute
+  let disposeInject
+  let inFlight = false
+  const limiter = createRateLimiter({ windowMs: rateWindowMs, max: rateMax, now })
   try {
-    ctx.inject(['webServer'], scope => {
+    disposeInject = ctx.inject(['webServer'], scope => {
       if (disposed) return
       const webServer = scope?.webServer ?? (typeof scope?.get === 'function' ? scope.get('webServer') : undefined)
       if (typeof webServer?.register !== 'function') return
+      disposeRoute?.()
       disposeRoute = webServer.register({
         kind: 'exact',
         path: PROBE_ROUTE_PATH,
@@ -165,12 +179,33 @@ export function registerProbeRoute(ctx, readConfig) {
             return
           }
           const config = readConfig()
-          const provider = typeof body.provider === 'string' && body.provider.trim() !== ''
-            ? body.provider.trim()
-            : config.provider
-          const model = typeof body.model === 'string' && body.model.trim() !== ''
-            ? body.model.trim()
-            : config.model
+          const reqProvider = typeof body.provider === 'string' ? body.provider.trim() : ''
+          const reqModel = typeof body.model === 'string' ? body.model.trim() : ''
+          const provider = reqProvider !== '' ? reqProvider : config.provider
+          const model = reqModel !== '' ? reqModel : config.model
+          // 路由白名单：只允许探测当前已配置的顾问路由（或已配置的降级路由），
+          // 防止本机未授权方借助宿主凭据探测任意 provider/model。
+          if (reqProvider !== '' || reqModel !== '') {
+            const requestedKey = normalizeModelKey(provider, model)
+            const configuredKey = normalizeModelKey(config.provider, config.model)
+            const fallback = normalizeFallbackRoute(config.fallbackRoute)
+            const fallbackKey = fallback ? normalizeModelKey(fallback.provider, fallback.model) : ''
+            const allowed = requestedKey !== ''
+              && (requestedKey === configuredKey || (fallbackKey !== '' && requestedKey === fallbackKey))
+            if (!allowed) {
+              sendJson(res, 403, { ok: false, status: 'forbidden', reason: 'route_not_allowed' })
+              return
+            }
+          }
+          if (inFlight) {
+            sendRateLimited(res, 'probe_in_progress')
+            return
+          }
+          if (!limiter.take()) {
+            sendRateLimited(res)
+            return
+          }
+          inFlight = true
           const reasoningEffort = typeof body.reasoningEffort === 'string'
             ? body.reasoningEffort.trim()
             : config.reasoningEffort
@@ -178,7 +213,8 @@ export function registerProbeRoute(ctx, readConfig) {
           const onClose = () => {
             if (!res.writableEnded) controller.abort(new Error('client_disconnected'))
           }
-          req.on?.('close', onClose)
+          // `req` 在 readJsonBody 后已读完销毁（Node 20+ autoDestroy），断连信号需绑在 `res` 上。
+          res.on?.('close', onClose)
           try {
             const result = await probeAdvisorRoute(ctx, {
               provider,
@@ -191,7 +227,8 @@ export function registerProbeRoute(ctx, readConfig) {
             })
             if (!res.writableEnded) sendJson(res, 200, result)
           } finally {
-            req.off?.('close', onClose)
+            inFlight = false
+            res.off?.('close', onClose)
           }
         },
       })
@@ -201,6 +238,9 @@ export function registerProbeRoute(ctx, readConfig) {
   }
   return () => {
     disposed = true
+    if (typeof disposeInject === 'function') disposeInject()
+    else if (typeof disposeInject?.dispose === 'function') disposeInject.dispose()
+    disposeInject = undefined
     disposeRoute?.()
     disposeRoute = undefined
   }
@@ -211,17 +251,29 @@ export function registerProbeRoute(ctx, readConfig) {
  * 仅返回元数据（调用次数、成败、耗时、累计 token 与最近状态），绝不返回任何正文。
  * @param {object} ctx 宿主上下文。
  * @param {{globalStats?: () => object, statsOf?: (sessionId: string) => object|undefined}} runtime 运行时对象。
+ * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number}} [options] 限流参数（默认每分钟 120 次）。
  * @returns {() => void} 清理函数。
  */
-export function registerStatsRoute(ctx, runtime) {
+export function registerStatsRoute(ctx, runtime, options = {}) {
   if (typeof ctx?.inject !== 'function') return () => {}
   let disposed = false
   let disposeRoute
+  let disposeInject
+  const limiter = createRateLimiter({
+    windowMs: Number.isSafeInteger(options.rateWindowMs) && options.rateWindowMs > 0
+      ? options.rateWindowMs
+      : READ_RATE_WINDOW_MS,
+    max: Number.isSafeInteger(options.rateMax) && options.rateMax > 0
+      ? options.rateMax
+      : READ_RATE_MAX_REQUESTS,
+    now: options.now,
+  })
   try {
-    ctx.inject(['webServer'], scope => {
+    disposeInject = ctx.inject(['webServer'], scope => {
       if (disposed) return
       const webServer = scope?.webServer ?? (typeof scope?.get === 'function' ? scope.get('webServer') : undefined)
       if (typeof webServer?.register !== 'function') return
+      disposeRoute?.()
       disposeRoute = webServer.register({
         kind: 'exact',
         path: STATS_ROUTE_PATH,
@@ -233,6 +285,10 @@ export function registerStatsRoute(ctx, runtime) {
           }
           if (req.method !== 'GET') {
             sendJson(res, 405, { ok: false, status: 'method_not_allowed', reason: 'get_required' })
+            return
+          }
+          if (!limiter.take()) {
+            sendRateLimited(res)
             return
           }
           let sessionId = ''
@@ -259,6 +315,9 @@ export function registerStatsRoute(ctx, runtime) {
   }
   return () => {
     disposed = true
+    if (typeof disposeInject === 'function') disposeInject()
+    else if (typeof disposeInject?.dispose === 'function') disposeInject.dispose()
+    disposeInject = undefined
     disposeRoute?.()
     disposeRoute = undefined
   }
