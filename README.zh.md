@@ -101,7 +101,7 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 - **配置**（**尚未暴露到设置页**，只能靠默认值与 profile patch 生效）：`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。
 - **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
-状态：已在工作树中实现并通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机验收（`HOST_SCHEMA_ERRORS: 0`）——尚未提交、尚未发版。离线单测 612/612。
+状态：已合入 `main` 并通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机验收（`HOST_SCHEMA_ERRORS: 0`）——尚未发版。离线单测 619/619。
 
 ## 三档协作模式
 

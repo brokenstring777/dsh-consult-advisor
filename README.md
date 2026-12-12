@@ -99,7 +99,7 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 - **Config** (not exposed in the settings page yet — the defaults and a profile patch are the only ways to change it): `auditPolicy` (`off`|`explicit`, default `explicit`), `auditDepth` (fixed `blind` in the first version), `auditTemplate` (fixed `general` in the first version), `auditFamilyPolicy` (`require_verified_different`|`prefer_different`, default `prefer_different`; `require_verified_different` does not send when the lineage cannot be verified locally and closes as `family_unverified`), `auditTimeoutMs` (default `100000`) and `auditMarkTtlMs` (default `1800000`).
 - **Not in the first version**: the A2 verification request, cross-lineage constraints, domain templates and automatic queueing by risk.
 
-Status: implemented in the working tree (uncommitted, unreleased); real-host acceptance passed on `advisor-pilot` (`dsh-web-app`) and `advisor-arm` (`HOST_SCHEMA_ERRORS: 0`). The offline unit tests are 612/612.
+Status: implemented on `main` (unreleased); real-host acceptance passed on `advisor-pilot` (`dsh-web-app`) and `advisor-arm` (`HOST_SCHEMA_ERRORS: 0`). The offline unit tests are 619/619.
 
 ## Three collaboration strategies
 
