@@ -6,12 +6,15 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund
@@ -25,12 +28,39 @@ jobs:
   market-index:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - name: Validate the plugin market index against the DSH format
         run: node scripts/check-index.mjs
+
+  # 密钥扫描：只扫本次推送/ PR 的提交范围（gitleaks-action 默认按 --log-opts 限定范围）。
+  # 配置与历史豁免见仓库根目录 .gitleaks.toml / .gitleaksignore：
+  # 合成凭据集中在 tests/fixtures/synthetic-secrets.mjs 并按路径豁免，历史提交里的旧夹具按指纹忽略。
+  # GITLEAKS_VERSION 固定为本地验证过的版本，避免规则集变化让 .gitleaksignore 指纹失效。
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: '8.28.0'
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+
+  # 依赖漏洞扫描：扫描仓库里的锁文件（当前只有 package-lock.json 的 7 个包）。
+  # 发现已知漏洞时 osv-scanner 以非零码退出，本 job 即失败。
+  dependencies:
+    name: Dependency scan (osv-scanner)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1

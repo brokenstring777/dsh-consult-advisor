@@ -1,0 +1,39 @@
+# gitleaks 忽略清单：只放「历史提交里已经存在、且确认是测试用合成凭据」的命中。
+#
+# 这些命中来自 0.9.0 之前提交过的 tests/redaction.test.js 与 tests/tool.test.js。
+# 合成凭据现已集中到 tests/fixtures/synthetic-secrets.mjs（由 .gitleaks.toml 按路径豁免），
+# 但历史提交无法在不重写历史的前提下清理，所以在这里按指纹（commit:文件:规则:行号）逐条忽略。
+#
+# 维护约定：新增条目必须先确认是合成凭据；真实凭据一律走吊销与清理流程，不许加进来。
+
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:generic-api-key:517
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:generic-api-key:518
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:private-key:548
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:private-key:550
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:private-key:552
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:private-key:554
+020654838d475a3d0843edb9763625a8e3dafcb2:tests/redaction.test.js:private-key:556
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:gcp-api-key:74
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:generic-api-key:132
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:generic-api-key:286
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:generic-api-key:62
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:gitlab-pat:72
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:jwt:79
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:private-key:67
+30b0606194ca7380583db1e4c2cc4c511d9cb95a:tests/redaction.test.js:stripe-access-token:70
+e1baa057975ffb2188f22d40024a4ee1159d842a:tests/redaction.test.js:generic-api-key:1140
+e1baa057975ffb2188f22d40024a4ee1159d842a:tests/redaction.test.js:generic-api-key:1231
+e1baa057975ffb2188f22d40024a4ee1159d842a:tests/redaction.test.js:generic-api-key:797
+e1baa057975ffb2188f22d40024a4ee1159d842a:tests/redaction.test.js:private-key:688
+e1baa057975ffb2188f22d40024a4ee1159d842a:tests/tool.test.js:generic-api-key:245
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:387
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:389
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:390
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:451
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:452
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:453
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:464
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:465
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:466
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:generic-api-key:468
+ecbc72c20eb221e76cc3247baa402d369ecbdf84:tests/redaction.test.js:private-key:472

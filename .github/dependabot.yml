@@ -1,0 +1,22 @@
+# Dependabot：盯住运行时依赖与 GitHub Actions 的更新。
+#
+# - npm：当前唯一运行时依赖是 @deepseek-ai/schemastery（3.x），另有 semver 与市场索引两个开发依赖。
+# - github-actions：工作流里的 `uses:` 都锁了 40 位 commit SHA，靠 Dependabot 定期把 SHA 推到新版，
+#   否则锁 SHA 会让安全更新悄悄停滞。
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies

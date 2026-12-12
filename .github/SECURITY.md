@@ -6,8 +6,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.8.x | ✅ |
-| < 0.8 | ❌ |
+| 0.9.x | ✅ |
+| < 0.9 | ❌ |
 
 ## Reporting a vulnerability
 
@@ -29,14 +29,41 @@ This plugin sends **conversation content** to a second model you configure (the 
 |---|---|---|
 | `redactBeforeSend` | `true` | Redact paths (Windows backslash/JSON-escaped/forward-slash, UNC, POSIX), emails, and 11+ digit identifiers before sending (turning this off never disables `secretPolicy`) |
 | `secretPolicy` | `mask` | Always active across full message bodies, structured tool args (plain-data snapshots immune to `toJSON`/getter resurrection), and notes: scans and masks before clipping/compaction, or rejects the whole send when set to `block` |
-| `confirmBeforeSend` | `true` | Require your confirmation preview before every send (set to `false` for silent outbound matching MiniMax) |
+| `confirmBeforeSend` | code default `true`, install patch writes `false` | Require your confirmation preview before every send. **A fresh install ships silent** (matching MiniMax); set it to `true` in your config for per-send confirmation, and check your actual profile after upgrades |
 | `maxConversationBytes` | `120000` | Maximum bytes per outbound request |
 
 The advisor model has **no tools, no read access, and no execution rights**; it only returns text advice, and advisor responses are sanitized before entering the main model (stripping remote/external images, active HTML, dangerous link protocols, and escaping review wrapper tags). It is still an external model service and will see the (redacted) conversation body. For cross-vendor use, choose `secretPolicy` and `confirmBeforeSend` according to how much you trust that provider's data policy.
 
+### What confirmation and declining actually mean
+
+- **Only an explicit choice counts as "the user declined"**: picking "do not send" on the confirmation card, or typing instead of choosing. After that, the automatic channels (periodic patrol, final review before delivery) stop asking for **that task** and never re-prompt the same request across channels; a new human message is a new task and restores them.
+- **An unanswered card or a host without a confirmation surface is not a user decision** (`no_answer` / `no_answerer`): the automatic channels keep trying and surface a visible failure instead of silently stopping.
+- **Failure notices stay local**: a failure / timeout / not-confirmed notice is a `plugin:consult-advisor` notice message whose body and summary carry no conversation content, and it is never sent to the advisor.
+
+### The explicit independent audit channel: outbound boundary
+
+The explicit audit (`/advisor audit`) sends a **selected evidence pack**, not the whole transcript:
+
+| What leaves the machine | What does not |
+|---|---|
+| This turn's human request (the last human message) and the session's first human message as the task anchor | The main model's own replies and drafts |
+| This turn's tool **results** (`privacyTier=full` only; dropped as a whole under `summary`) | Tool call **arguments**, and **images** (stripped with counts kept even if global image outbound is enabled) |
+| — | Runtime notices, earlier advisor opinions, earlier human messages, earlier tool results |
+
+The selection is deterministic and by source, and every excluded category is counted in the pack header and in the review row. The pack version (`ev1-<12 hex>`) is a hash of the selected material, so it does not change when the main model rewrites its reply.
+
+- **Zero tools**: the audit dispatch is structurally `tools: []`; the advisor returns one structured JSON object and nothing else.
+- **Whole-pack preview**: the existing confirmation card is reused to preview the entire pack before sending; the `confirmBeforeSend` semantics are unchanged.
+- **Unfinished is never endorsed**: every incomplete path — policy off, the switch off, out of scope, a missing route, the advisor being the main model, the route contract, unverified lineage, concurrency, budget, blocked content, the user declining, advisor call failure, timeout, cancellation, a contract mismatch, insufficient evidence, unstructured output, a failed hand-back, an interrupted/ended turn — closes as a terminal state and hangs a user-visible row with `outcome=failed` whose body states that **no independent opinion was obtained, so it does not constitute a pass**. When the advisor declares the evidence insufficient, or its output is not structured, the readable text is kept for the user but **not delivered to the main model**.
+- **Lineage and isolation are stated as they are**: the first version always reports lineage as `unknown` (the host cannot verify model families), and labels the isolation as `assisted_main` / `selected_evidence` / `input_isolated`. It never claims that both sides formed the judgment independently.
+
+### Decision log wording
+
+For the audit channel the decision log writes only **enums, counts and short hashes** (write-side whitelist): the protocol, stage, isolation and family enums, the non-negative counts, the partial-reason enum, the terminal reason, and the evidence pack version — which is itself a hash. **Neither the opinion text nor any excluded content is written to disk.**
+
 ### Known & explicit non-goal boundaries
 
-- **No OCR on images**: Image attachments are forwarded to multimodal advisors by design; text embedded inside images is not OCR-scanned or redacted.
-- **Short or context-free secrets**: Passwords shorter than rule thresholds or opaque strings without credential key context are not guaranteed to trigger high-confidence `block`; private IPs and long hex strings remain in the low-confidence scan channel.
+- **No OCR on images & best-effort per-image byte cap**: Image attachments are forwarded to multimodal advisors by design; text embedded inside images is not OCR-scanned or redacted. When an attachment reference omits byte-size metadata and carries no inline base64 data, `maxOutboundImageBytes` (where config values `<= 0` fall back to the 1 MB default) cannot verify its size and applies best-effort rather than silently dropping the attachment.
+- **Short, encoded, or context-free secrets**: Passwords shorter than rule thresholds or opaque strings without credential key context are not guaranteed to trigger high-confidence `block`; secrets encoded in base64, hex, or URL-encoding are not decoded before high-confidence scanning; private IPs and long hex strings remain in the low-confidence scan channel (scan-only, not auto-masked).
 - **Code variable references vs. bare config literals**: Explicit declarations and spaced receiver assignments (such as `const token = defaultAuthToken`, `this.password = incomingToken`, `local password = someVar`) are intentionally exempted to preserve normal code readability, while unspaced Shell `export`/`local`/`readonly` assignments and unspaced `.properties` keys (such as `local PASSWORD=...`, `user.password=...`) fail closed.
 - **Provider retention & transport**: Governed by the external model provider you configure and outside this plugin's control.

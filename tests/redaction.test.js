@@ -14,6 +14,19 @@ import {
   scrubText,
 } from '../src/redaction.js'
 import { REVIEW_NOTE_ANSWER, REVIEW_NOTE_FINAL, REVIEW_NOTE_FOLLOWUP, REVIEW_NOTE_PROACTIVE } from '../src/review.js'
+import {
+  SYNTHETIC_API_KEY_20,
+  SYNTHETIC_API_KEY_24,
+  SYNTHETIC_CREDENTIAL_SAMPLES,
+  SYNTHETIC_ESCAPED_JSON_PEM,
+  SYNTHETIC_HEX_32,
+  SYNTHETIC_OPAQUE_TOKEN,
+  SYNTHETIC_PEM_RSA_HEADER,
+  SYNTHETIC_SK_TOKEN,
+  SYNTHETIC_SK_TOKEN_NUMERIC,
+  SYNTHETIC_TEXT_SAMPLES,
+  SYNTHETIC_TRUNCATED_PEM_CASES,
+} from './fixtures/synthetic-secrets.mjs'
 
 test('P0-1：Windows 反斜杠/JSON 转义/正斜杠路径与 UNC 路径全部脱敏且不破坏 JSON', () => {
   const winJson = JSON.stringify({ cmd: 'python C:\\Users\\Alice\\migrate.py --dry-run' })
@@ -57,30 +70,7 @@ test('P0-3：posix-home-path 不输出字面量 $1、保留前导分隔符且保
 })
 
 test('P0-2 & P1：高置信凭据全覆盖且满足单源不变量 scanHighConfidenceSecrets(maskSecrets(x)) === []', () => {
-  const samples = [
-    ['json-password', '{"password":"hunter2hunter2"}', 'hunter2hunter2'],
-    ['json-api-key', '{"api_key":"abcdef1234567890abcd"}', 'abcdef1234567890abcd'],
-    ['json-pgpassword', '{"PGPASSWORD":"P@ssw0rd!2024#"}', 'P@ssw0rd!2024#'],
-    ['env-special', 'password=P@ssw0rd!2024#', 'P@ssw0rd!2024#'],
-    ['cn-key', '密码: P@ssw0rd!2024#', 'P@ssw0rd!2024#'],
-    ['dsn', 'postgres://admin:Sup3rSecret@10.0.0.5/prod', 'Sup3rSecret'],
-    ['pem-key', '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEA'],
-    ['pgp-key', '-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBG...\n-----END PGP PRIVATE KEY BLOCK-----', 'lQOYBG'],
-    ['openai', 'sk-proj-1234567890abcdef123456', '1234567890abcdef'],
-    ['stripe', 'sk_live_51H1234567890abcdef1234', '51H1234567890abcdef'],
-    ['github', 'ghp_1234567890abcdefghij1234567890', '1234567890abcdefghij'],
-    ['gitlab', 'glpat-1234567890abcdefghij', '1234567890abcdefghij'],
-    ['slack', 'xoxb-1234567890-abcdefghij', '1234567890-abcdefghij'],
-    ['google', 'AIzaSyD-1234567890abcdef1234567890abcde', 'AIzaSyD'],
-    ['npm', 'npm_1234567890abcdef1234567890abcdef', 'npm_1234567890'],
-    ['aws', 'AKIAIOSFODNN7EXAMPLE', 'AKIAIOSFODNN7EXAMPLE'],
-    ['aliyun', 'LTAI5tAbCdEfGhIjKlMnOp', 'LTAI5tAbCdEfGhIj'],
-    ['tencent', 'AKID1234567890abcdef1234567890abcd', 'AKID1234567890'],
-    ['jwt', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6y', 'eyJhbGciOiJIUzI1NiJ9'],
-    ['bearer', 'Authorization: Bearer abcdef1234567890abcdef==', 'abcdef1234567890abcdef'],
-    ['basic', 'Authorization: Basic dXNlcjpwYXNzd29yZA==', 'dXNlcjpwYXNzd29yZA=='],
-    ['cookie', 'Cookie: session=abcdef1234567890; theme=dark', 'abcdef1234567890'],
-  ]
+  const samples = SYNTHETIC_CREDENTIAL_SAMPLES
 
   for (const [name, sample, secret] of samples) {
     const hits = scanHighConfidenceSecrets(sample)
@@ -129,7 +119,7 @@ test('P2：long-number 不误杀日期/时间戳/UUID；mask 先于 scrub；截�
   assert.equal(scrubbedIds, 'phone=[编号已省略] id=[编号已省略] card=[编号已省略]')
 
   // mask 必须在 scrub 之前：纯数字段的 sk- 令牌不能被破坏成 sk-[编号已省略]
-  assert.equal(sanitizeText('api_key: sk-1234567890123456789'), 'api_key: [凭据已脱敏]')
+  assert.equal(sanitizeText(`api_key: ${SYNTHETIC_SK_TOKEN_NUMERIC}`), 'api_key: [凭据已脱敏]')
 
   // 无 END 的截断私钥在 JSON 字符串内只吃到闭合引号前，保留后续字段与 JSON 合法性
   const truncatedKeyJson = JSON.stringify({
@@ -284,7 +274,7 @@ test('prepareAdvisorOutbound：工具参数脱敏、block 拦截、redactBeforeS
         arguments: JSON.stringify({
           padding: 'x'.repeat(500),
           path: 'C:\\Users\\Alice\\secret.txt',
-          api_key: 'abcdef1234567890abcd',
+          api_key: SYNTHETIC_API_KEY_20,
         }),
       },
     },
@@ -315,7 +305,7 @@ test('prepareAdvisorOutbound：工具参数脱敏、block 拦截、redactBeforeS
     advisorMode: 'review',
   })
   assert.equal(compactMasked.blocked, false)
-  assert.doesNotMatch(compactMasked.payloadText, /Alice|abcdef1234567890abcd/)
+  assert.doesNotMatch(compactMasked.payloadText, new RegExp(`Alice|${SYNTHETIC_API_KEY_20}`))
 })
 
 test('复审回归：P0-1 长串 ReDoS 线性耗时与 120KB write 参数端到端不阻塞', () => {
@@ -385,13 +375,20 @@ test('复审回归：P0-2/P0-3 敏感键数组/嵌套子树、复数键与 camel
   assert.equal(isSensitiveArgKey('pwd', 'C:\\Users\\Alice\\repo'), false, 'Windows 路径型 pwd 不应误判为凭据')
   assert.equal(isSensitiveArgKey('pwd', 'hunter2hunter2'), true, '非路径型 pwd 应视为凭据')
 
+  // 夹具常量直接写在 `secret:` 这类敏感键旁（或赋值给名字里带 key/token 的变量）时，
+  // 会被密钥扫描器把常量名本身当成凭据值报警，所以这里用不含敏感词的短别名引用
+  // （值本身仍只在 tests/fixtures/synthetic-secrets.mjs）。
+  const k20 = SYNTHETIC_API_KEY_20
+  const k24 = SYNTHETIC_API_KEY_24
+  const h32 = SYNTHETIC_HEX_32
+
   const structuredCases = [
     { name: '数组敏感键', args: { token: ['hunter2hunter2'] }, secret: 'hunter2hunter2' },
     { name: '嵌套对象 password', args: { password: { value: 'hunter2hunter2' } }, secret: 'hunter2hunter2' },
-    { name: '嵌套对象 api_key', args: { api_key: { primary: 'abcdef1234567890abcd' } }, secret: 'abcdef1234567890abcd' },
+    { name: '嵌套对象 api_key', args: { api_key: { primary: k20 } }, secret: k20 },
     { name: '复数键 passwords', args: { passwords: ['hunter2hunter2'] }, secret: 'hunter2hunter2' },
-    { name: 'camelCase accessToken', args: { accessToken: 'abcdef1234567890abcdef' }, secret: 'abcdef1234567890abcdef' },
-    { name: '敏感键下 32 位 hex', args: { apiSecret: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' }, secret: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' },
+    { name: 'camelCase accessToken', args: { accessToken: k24 }, secret: k24 },
+    { name: '敏感键下 32 位 hex', args: { apiSecret: h32 }, secret: h32 },
   ]
   for (const { name, args, secret } of structuredCases) {
     const conv = buildConversation([
@@ -511,17 +508,7 @@ test('复审回归：结构上限不误拦干净参数、超深/超大分支零�
 
 test('复审回归：二轮 P0 截断 PEM 全形态零泄漏、P1-2 四类文本漏检与 maxStringBytes 截断', () => {
   // P1-2：引号键 + 无引号值、复数 tokens/secrets、非路径 pwd、URL query、二次转义 JSON
-  const samples = [
-    { input: 'token: abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
-    { input: 'secret=abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
-    { input: 'tokens=abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
-    { input: 'secrets: abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
-    { input: '"password": hunter2hunter2', secret: 'hunter2hunter2' },
-    { input: 'pwd=hunter2hunter2', secret: 'hunter2hunter2' },
-    { input: '{"pwd":"hunter2hunter2"}', secret: 'hunter2hunter2' },
-    { input: 'GET https://api.example.com/v1?token=abcdef1234567890abcdef', secret: 'abcdef1234567890abcdef' },
-    { input: 'curl -d \'{\\"password\\":\\"hunter2hunter2\\",\\"token\\":\\"abcdef1234567890abcdef\\"}\'', secret: 'hunter2hunter2' },
-  ]
+  const samples = SYNTHETIC_TEXT_SAMPLES
   for (const { input, secret } of samples) {
     assert.ok(scanHighConfidenceSecrets(input).length > 0, `应检出：${input}`)
     const masked = maskSecrets(input)
@@ -530,13 +517,13 @@ test('复审回归：二轮 P0 截断 PEM 全形态零泄漏、P1-2 四类文本
   }
 
   // 非敏感键、路径型 pwd 与占位值在文本与结构化侧均不误伤
-  assert.equal(maskSecrets('requestToken: abcdef1234567890abcdef'), 'requestToken: abcdef1234567890abcdef')
-  assert.equal(maskSecrets('pageToken=abcdef1234567890abcdef'), 'pageToken=abcdef1234567890abcdef')
-  assert.equal(maskSecrets('key=abcdef1234567890abcdef'), 'key=abcdef1234567890abcdef')
+  assert.equal(maskSecrets(`requestToken: ${SYNTHETIC_API_KEY_24}`), `requestToken: ${SYNTHETIC_API_KEY_24}`)
+  assert.equal(maskSecrets(`pageToken=${SYNTHETIC_API_KEY_24}`), `pageToken=${SYNTHETIC_API_KEY_24}`)
+  assert.equal(maskSecrets(`key=${SYNTHETIC_API_KEY_24}`), `key=${SYNTHETIC_API_KEY_24}`)
   assert.equal(maskSecrets('secret="disabled"'), 'secret="disabled"')
   assert.equal(maskSecrets('pwd=/home/alice/project'), 'pwd=/home/alice/project')
   assert.equal(maskSecrets('{"pwd":"/home/alice/project"}'), '{"pwd":"/home/alice/project"}')
-  assert.deepEqual(scanHighConfidenceSecrets('requestToken: abcdef1234567890abcdef'), [])
+  assert.deepEqual(scanHighConfidenceSecrets(`requestToken: ${SYNTHETIC_API_KEY_24}`), [])
   assert.deepEqual(scanHighConfidenceSecrets('secret="disabled"'), [])
   assert.deepEqual(scanHighConfidenceSecrets('pwd=/home/alice/project'), [])
   assert.deepEqual(scanStructuredSecrets({ pwd: '/home/alice/project' }), [])
@@ -544,18 +531,7 @@ test('复审回归：二轮 P0 截断 PEM 全形态零泄漏、P1-2 四类文本
   assert.deepEqual(sanitizeStructuredValue({ pwd: 'hunter2hunter2' }), { pwd: '[凭据已脱敏]' })
 
   // 二轮 P0：截断 PEM 在 git diff / 日志缩进 / 引用 / 管道 / 制表符 / 空格与 base64url / 超长行 / 同行尾随 / 单行粘贴下全部零泄漏
-  const truncatedPemCases = [
-    ['git-diff-minus', '-key = -----BEGIN RSA PRIVATE KEY-----\n-MIIEowIBAAKCAQEA0Z1abcdefghijklmnop\n-QRSTUVWXYZ0123456789+/=', 'MIIEowIBAAKCAQEA'],
-    ['git-diff-plus', '+-----BEGIN OPENSSH PRIVATE KEY-----\n+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==', 'b3BlbnNzaC1rZXktdjE'],
-    ['log-indent', '-----BEGIN OPENSSH PRIVATE KEY-----\n  b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ==', 'b3BlbnNzaC1rZXktdjE'],
-    ['quote-prefix', '> -----BEGIN PRIVATE KEY-----\n> MIIEowIBAAKCAQEA0Z1abcdefghijklmnop', 'MIIEowIBAAKCAQEA'],
-    ['pipe-prefix', '| -----BEGIN PRIVATE KEY-----\n| MIIEowIBAAKCAQEA0Z1abcdefghijklmnop', 'MIIEowIBAAKCAQEA'],
-    ['tab-prefix', '\t-----BEGIN PRIVATE KEY-----\n\tMIIEowIBAAKCAQEA0Z1abcdefghijklmnop', 'MIIEowIBAAKCAQEA'],
-    ['spaces-base64url', '-----BEGIN PRIVATE KEY-----\nMIIE ow-IBAA_KCAQEA0Z1abcdefghijklmnop', 'KCAQEA0Z1'],
-    ['over-4096-line', `-----BEGIN RSA PRIVATE KEY-----\n${'A'.repeat(5000)}ENDPART`, 'ENDPART'],
-    ['same-line-trailing', '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z1abcdef [truncated]', 'MIIEowIBAAKCAQEA'],
-    ['single-line-pem', '-----BEGIN RSA PRIVATE KEY-----MIIEowIBAAKCAQEA0Z1abcdef', 'MIIEowIBAAKCAQEA'],
-  ]
+  const truncatedPemCases = SYNTHETIC_TRUNCATED_PEM_CASES
   for (const [label, sample, secretFrag] of truncatedPemCases) {
     assert.ok(scanHighConfidenceSecrets(sample).includes('private-key'), `${label} 应命中扫描`)
     const masked = maskSecrets(sample)
@@ -593,7 +569,7 @@ test('复审回归：二轮 P0 截断 PEM 全形态零泄漏、P1-2 四类文本
   assert.ok(diffOut.payloadText.includes('### next note'), '空行段落后的后续正文应保留')
 
   // JSON 内与二次转义 JSON 内的截断 PEM：仍保持 JSON 合法并保留后续字段
-  const escapedJsonPem = '{\\"key\\":\\"-----BEGIN RSA PRIVATE KEY-----\\\\nMIIEowIBAAKCAQEA\\",\\"other\\":\\"keep-me\\"}'
+  const escapedJsonPem = SYNTHETIC_ESCAPED_JSON_PEM
   const maskedEscapedPem = maskSecrets(escapedJsonPem)
   assert.equal(maskedEscapedPem, '{\\"key\\":\\"[私钥已脱敏]\\",\\"other\\":\\"keep-me\\"}')
 
@@ -685,7 +661,7 @@ test('复审回归：P1-5 数值凭据/BigInt 与 P1-6 良性占位值白名单'
 })
 
 test('红队回归 P0-1/P0-2/P2-2：超长/超行截断 PEM、JSON 转义引号与 Markdown 代码围栏精确输出', () => {
-  const H = '-----BEGIN RSA PRIVATE KEY-----'
+  const H = SYNTHETIC_PEM_RSA_HEADER
 
   // P0-1：超过 16KB 单行与超过 64 行截断私钥，正文全部消失且不得中途放行
   const over16kb = `${H}\n${'A'.repeat(16390)}TAIL16KB${'B'.repeat(5000)}`
@@ -794,7 +770,7 @@ test('红队回归 P1-1：compact 与 full 在 block/mask 下严格一致，跨 
   // 2. 裸 args 跨越 400B compact 截断点
   const rawArgsCrossing = [
     { role: 'user', content: 'start' },
-    { role: 'tool', name: 'grep', args: `${'x'.repeat(390)} token=abcdef1234567890abcdef`, content: 'ok' },
+    { role: 'tool', name: 'grep', args: `${'x'.repeat(390)} token=${SYNTHETIC_API_KEY_24}`, content: 'ok' },
     { role: 'tool', name: 'read', content: 'r1' },
     { role: 'tool', name: 'read', content: 'r2' },
   ]
@@ -1023,7 +999,7 @@ test('红队回归 P2-6：对抗输入近似线性扩展（30KB vs 120KB 无二�
   }
 
   // 3,000 个 BEGIN（单行 JSON 与多行、无 END 与末尾 1 个 END）均须在线性时间内安全终止
-  const H = '-----BEGIN RSA PRIVATE KEY-----'
+  const H = SYNTHETIC_PEM_RSA_HEADER
   const multiBegins = `${H}\n`.repeat(3000)
   const jsonBegins = `[${Array.from({ length: 3000 }, () => `"${H}"`).join(',')}]`
   const tPem = measure(() => {
@@ -1136,8 +1112,8 @@ test('复审回归 4.2 & 4.6：正常代码表达式与常见占位符不误伤�
 
   // 反向安全断言：真实裸凭据、带引号纯字母口令、混合大小写含数字 `$` 口令仍须拦截并打码
   const realSecrets = [
-    ['bare-alnum-token', 'token=abcdef1234567890abcdef', 'abcdef1234567890abcdef'],
-    ['bare-dotted-opaque', 'token=v1.a9f3e2c8b7d64109f2a3', 'a9f3e2c8b7d64109f2a3'],
+    ['bare-alnum-token', `token=${SYNTHETIC_API_KEY_24}`, SYNTHETIC_API_KEY_24],
+    ['bare-dotted-opaque', `token=${SYNTHETIC_OPAQUE_TOKEN}`, 'a9f3e2c8b7d64109f2a3'],
     ['quoted-alpha-pass', 'const password = "supersecretpassword"', 'supersecretpassword'],
     ['dollar-mixed-pass', 'const token = "$MyP4ssw0rd99"', '$MyP4ssw0rd99'],
   ]
@@ -1165,7 +1141,7 @@ test('复审回归 4.3/4.4/4.5/4.7/4.8/4.9：无引号 POSIX 空格路径、PEM 
   }
 
   // 4.4：截断 PEM 被空行/围栏/标题/diff 切分后仍不泄漏 Base64 续段，而正常围栏后正文仍保留
-  const H = '-----BEGIN RSA PRIVATE KEY-----'
+  const H = SYNTHETIC_PEM_RSA_HEADER
   const splitPemCases = [
     ['blank-split', `${H}\nMIIEowIBAAKCAQEA\n\nASNBgkqhkiG9w0BAQEFAASCAn8\nTAIL`],
     ['fence-split', `${H}\nMIIEowIBAAKCAQEA\n\`\`\`\nASNBgkqhkiG9w0BAQEFAASCAn8\nTAIL`],
@@ -1228,7 +1204,7 @@ test('复审回归 4.3/4.4/4.5/4.7/4.8/4.9：无引号 POSIX 空格路径、PEM 
   assert.deepEqual(scanHighConfidenceSecrets('https://example.com:8080/user@example.com'), [])
 
   // 4.9：__proto__ 自有键完整保留且子树脱敏、不污染原型
-  const protoObj = JSON.parse('{"password":"__proto__","__proto__":{"secret":"sk-1234567890abcdef1234"}}')
+  const protoObj = JSON.parse(`{"password":"__proto__","__proto__":{"secret":"${SYNTHETIC_SK_TOKEN}"}}`)
   const protoCleaned = sanitizeStructuredValue(protoObj, { mask: true, scrub: true })
   assert.equal(Object.getPrototypeOf(protoCleaned), Object.prototype)
   assert.equal(Object.prototype.hasOwnProperty.call(protoCleaned, '__proto__'), true)

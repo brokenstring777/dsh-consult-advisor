@@ -1,0 +1,20 @@
+# dsh-consult-advisor 的密钥扫描配置（gitleaks）。
+#
+# 规则集沿用 gitleaks 内置默认；这里只追加一条路径豁免：
+# tests/fixtures/synthetic-secrets.mjs 里全是测试用的合成凭据（编造字面量，
+# 不对应任何真实账号或服务），集中放在一个文件里，是为了让其余测试文件保持干净，
+# 安全门禁不被几十条误报噪声淹没。
+#
+# 约定：豁免范围只限这一个文件。新增合成凭据请继续放这里，不要散落到测试文件里；
+# 反过来，这里也不允许出现任何真实凭据。
+
+title = "dsh-consult-advisor"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "测试用合成凭据夹具（非真实密钥）"
+paths = [
+  '''tests[\\/]fixtures[\\/]synthetic-secrets\.mjs''',
+]
