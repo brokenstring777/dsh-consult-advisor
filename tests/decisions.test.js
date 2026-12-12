@@ -61,7 +61,7 @@ test('决策日志：超过字节阈值后轮转，且保留上限生效', () =>
     const file = join(dir, 'decisions.jsonl')
     const log = createDecisionLog({ path: file, maxBytes: 200, maxFiles: 2, now: () => 1 })
     for (let i = 0; i < 20; i += 1) {
-      log.append({ kind: 'decision', id: `d-${i}`, padding: 'x'.repeat(40) })
+      log.append({ kind: 'decision', id: `d-${i}`, sessionId: 's'.repeat(40) })
     }
     assert.ok(existsSync(file))
     assert.ok(existsSync(`${file}.1`), '应产生轮转文件')
@@ -118,6 +118,47 @@ test('决策日志：enabled=false 时完全不写盘', () => {
     const log = createDecisionLog({ enabled: false, path: file })
     assert.equal(log.append({ kind: 'decision', id: 'x' }), false)
     assert.equal(existsSync(file), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-8 决策日志整体白名单：剥离未登记字段与正文，拒绝未知记录类型', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1_700_000_000_000 })
+    assert.equal(log.append({ kind: 'unknown_kind', id: 'x' }), false)
+    assert.equal(log.append({
+      kind: 'decision',
+      id: 'd-wl-1',
+      sessionId: 's-1',
+      channel: 'tool',
+      status: 'ok',
+      outcome: 'advice',
+      protocol: 'solve',
+      compat: 'legacy_default',
+      nudgeExposure: 'candidate_only',
+      dispatched: true,
+      edited: false,
+      humanGeneration: 2,
+      strategyEpoch: 1,
+      advice: '绝对不能落盘的正文',
+      focus: '绝密问题原文',
+      prompt: '系统提示词',
+      padding: '未登记键',
+      day: '2026-12-13',
+    }), true)
+    const [rec] = log.readAll()
+    assert.equal(rec.protocol, 'solve')
+    assert.equal(rec.compat, 'legacy_default')
+    assert.equal(rec.nudgeExposure, 'candidate_only')
+    assert.equal(rec.humanGeneration, 2)
+    assert.equal(rec.strategyEpoch, 1)
+    assert.equal(rec.advice, undefined)
+    assert.equal(rec.focus, undefined)
+    assert.equal(rec.prompt, undefined)
+    assert.equal(rec.padding, undefined)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

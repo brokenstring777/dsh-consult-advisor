@@ -318,7 +318,7 @@ export function hasArtifactClaim(text) {
  */
 export function classifyTurnDelivery(calls, reply) {
   const list = Array.isArray(calls) ? calls : []
-  if (list.length === 0) return 'final'
+  if (list.length === 0) return hasArtifactClaim(reply) ? 'final' : 'answer'
   const summary = classifyToolCalls(list)
   // ① 交付类证据：写类工具。
   if (summary.mutating > 0) return 'final'

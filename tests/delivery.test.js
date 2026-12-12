@@ -138,8 +138,9 @@ test('分类分布统计', () => {
 })
 
 test('交付判定：区分实质交付（final）、纯只读回答（answer）与中途汇报（interim）', () => {
-  // 没有工具调用：按默认 final 语义。
-  assert.equal(classifyTurnDelivery([], '结论如下'), 'final')
+  // 没有工具调用且未声称改产物：纯文本回答走 answer 口径；零工具虚报产物仍升级为 final 严审。
+  assert.equal(classifyTurnDelivery([], '结论如下'), 'answer')
+  assert.equal(classifyTurnDelivery([], '已修改 src/a.js 并提交'), 'final')
   // 有写类动作：交付。
   assert.equal(classifyTurnDelivery([{ name: 'write' }], '已完成改写'), 'final')
   // 出现无法分类的工具（MCP）：**不再**默认按交付处理。

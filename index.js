@@ -258,7 +258,11 @@ export function apply(ctx, rawConfig) {
       runtime.recordSessionEvent(session, event, config.maxEvents)
       // 采纳推断：看主模型在这条建议之后做了什么。
       insights.observeEvent(session, event)
-      if (event?.type === 'turn/end') insights.settleTurn(session)
+      if (event?.type === 'turn/end') {
+        insights.settleTurn(session)
+        const skipReason = !live(session?.id) ? 'advisor_off' : undefined
+        runtime.flushTurnSummary?.(session, { strategy: config.strategy, skipReason })
+      }
     }
   })
 
@@ -369,7 +373,10 @@ export function apply(ctx, rawConfig) {
               if (runtime.successCountOf(turnKey) >= maxInTurn || runtime.requestCountOf(turnKey) >= maxAttempts) return ''
             }
             const stuck = runtime.stuckStateOf(session, config)
-            return stuck ? stuckNudge(stuck) : ''
+            if (!stuck) return ''
+            const text = stuckNudge(stuck)
+            if (text !== '') runtime.noteStuckNudgeInjected?.(session)
+            return text
           },
         })
       }
@@ -442,6 +449,8 @@ export function apply(ctx, rawConfig) {
       readConfig: () => current().config,
       readSession: sessionId => advisorState.get(sessionId),
       readStats: sessionId => runtime.statsOf(sessionId),
+      readRuntimeStatus: sessionId => runtime.sessionStatusOf?.(sessionId),
+      readAuditStatus: sessionId => auditState.statusOf?.(sessionId),
       writeSession: (sessionId, patch) => advisorState.set(sessionId, patch),
       resetSession: sessionId => advisorState.reset(sessionId),
       readCatalog,

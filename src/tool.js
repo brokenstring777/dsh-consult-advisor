@@ -42,7 +42,7 @@ const DESCRIPTION = [
   'Follow the active advisor strategy instructions for when to call it; if none are shown, reserve it for genuine impasses, high-stakes trade-offs, conflicting evidence, or risky multi-file plans.',
   'Pass an appropriate `phase` and a concise `focus` question stating what you want the advisor to weigh in on.',
   FOCUS_LIMIT_HINT,
-  'The advisor sees the conversation including tool results; it has no tools and cannot act.',
+  'The advisor sees the permitted conversation context according to your privacy settings; it has no tools and cannot act.',
   'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
 ].join(' ')
 
@@ -54,11 +54,11 @@ const PARAMETERS = {
     phase: {
       type: 'string',
       enum: [...PHASES],
-      description: 'Optional: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
+      description: 'Recommended: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
     },
     focus: {
       type: 'string',
-      description: `Optional: what you want the advisor to look at. Added as a note. ${FOCUS_LIMIT_HINT}`,
+      description: `Concise question stating what you want the advisor to look at (expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final). ${FOCUS_LIMIT_HINT}`,
     },
     profile: {
       type: 'string',
@@ -68,7 +68,7 @@ const PARAMETERS = {
     context: {
       type: 'string',
       enum: ['full', 'compact'],
-      description: 'Optional: full (default) sends the complete conversation; compact condenses older read-only tool dumps.',
+      description: 'Optional: full sends the permitted conversation; compact condenses older read-only tool dumps (default depends on strategy/config: compact in breakthrough, full in minimax).',
     },
   },
 }
@@ -159,8 +159,36 @@ export function createTool(
           route,
         })
       }
+      if (args?.focus !== undefined && typeof args.focus !== 'string') {
+        return buildResult('not_applicable', {
+          reason: 'invalid_focus',
+          failureText: 'focus 必须是字符串。未发送给顾问，本轮没有给出意见。',
+          route,
+        })
+      }
+      const missingPhase = rawPhase === undefined
       const phase = typeof rawPhase === 'string' ? rawPhase : 'plan'
       const focusText = typeof args?.focus === 'string' ? args.focus.trim() : ''
+      const focusRequired = (config.strategy === 'breakthrough' && phase !== 'final')
+        || phase === 'stuck' || phase === 'pivot' || phase === 'solve' || phase === 'decide'
+      const missingFocus = focusRequired && focusText === ''
+      if (config.strictPhaseContract === true) {
+        if (missingPhase) {
+          return buildResult('not_applicable', {
+            reason: 'missing_phase',
+            failureText: `当前契约要求显式传入 phase（${PHASES.join(', ')}）。未发送给顾问，本轮没有给出意见。`,
+            route,
+          })
+        }
+        if (missingFocus) {
+          return buildResult('not_applicable', {
+            reason: 'missing_focus',
+            failureText: `当前阶段（${phase}）要求提供非空 focus。未发送给顾问，本轮没有给出意见。`,
+            route,
+          })
+        }
+      }
+      const compat = (missingPhase || missingFocus) ? 'legacy_default' : undefined
       const reviewProfile = args?.profile === 'security' || (args?.profile === undefined && config.reviewProfile === 'security')
         ? 'security'
         : 'general'
@@ -168,6 +196,8 @@ export function createTool(
         || (config.strategy === 'breakthrough' && phase !== 'final')
         ? 'breakthrough'
         : 'review'
+      // 显式区分协议：solve（攻坚）/ checkpoint（节点把关），绝不把工具调用推断为 audit。
+      const protocol = advisorMode === 'breakthrough' ? 'solve' : 'checkpoint'
       const defaultContextMode = config.contextModeExplicit
         ? config.contextMode
         : (config.strategy === 'breakthrough' ? 'compact' : config.contextMode)
@@ -275,9 +305,32 @@ export function createTool(
       if ((runtime.declinedCountOf?.(turnKey) ?? 0) >= maxInTurn || runtime.promptCountOf(turnKey) >= maxAttempts) {
         return bail(buildResult('turn_limit', { reason: 'already_prompted_this_turn', route }))
       }
+      const injectedNudge = config.strategy === 'breakthrough' && runtime.wasStuckNudgeInjected?.(agent.session) === true
       const hadStuckSignal = config.strategy === 'breakthrough' && runtime.stuckStateOf?.(agent.session, config) !== null
-      const trigger = hadStuckSignal ? 'stuck_nudge' : 'manual'
+      const trigger = injectedNudge ? 'stuck_nudge' : 'manual'
+      const nudgeExposure = injectedNudge ? 'injected' : (hadStuckSignal ? 'candidate_only' : 'none')
       const workDelta = Math.max(0, runtime.reviewWorkState?.(agent.session)?.sinceReview ?? 0)
+      const snapshotCoverage = runtime.coverageSnapshot?.(agent.session)
+      const versionNow = runtime.versionOf?.(agent.session)
+      const baseMeta = {
+        strategy: config.strategy,
+        protocol,
+        phase,
+        trigger,
+        ...compat === undefined ? {} : { compat },
+        nudgeExposure,
+        contextMode,
+        workUnit: 'tools',
+        workDelta,
+        ...versionNow === undefined ? {} : {
+          humanGeneration: versionNow.humanGeneration,
+          strategyEpoch: versionNow.strategyEpoch,
+        },
+        ...snapshot.turn === undefined ? {} : { turn: snapshot.turn },
+      }
+      if (compat !== undefined) {
+        void writeDiag('tool:compat', { sessionId, strategy: config.strategy, phase, missingPhase, missingFocus, compat })
+      }
 
       // 本次逻辑请求的预占句柄：派发（首发 / 去图重试 / 换路重试）各一条，
       // 记完实际用量之后在 finally 里统一结算（B4）。
@@ -301,6 +354,14 @@ export function createTool(
 
         const outbound = prepareOutbound(conversation.messages)
         if (outbound.blocked) {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'blocked_content',
+            route,
+            proactive: false,
+            channel: 'tool',
+            dispatched: false,
+            ...baseMeta,
+          })
           return buildResult('blocked_content', { reason: 'conversation_contains_sensitive_content', route })
         }
         const { trim, images, payloadText } = outbound
@@ -315,6 +376,15 @@ export function createTool(
           }),
         }) ?? { allowed: true }
         if (budget.allowed !== true) {
+          runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'unavailable',
+            route,
+            proactive: false,
+            channel: 'tool',
+            dispatched: false,
+            ...baseMeta,
+          })
           void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
           return buildResult('unavailable', { reason: budget.reason ?? 'budget_exceeded', route })
         }
@@ -361,6 +431,17 @@ export function createTool(
           // 用户明确不发：同一任务里自动通道（巡检、收尾审阅）不再追问。
           if (isUserDeclined(prepared.status, prepared.reason)) {
             runtime.noteUserDeclined?.(agent.session, { channel: 'tool', reason: prepared.reason })
+            runtime.noteTurnSkipReason?.(agent.session, 'declined')
+          }
+          if (prepared.status === 'not_confirmed' || prepared.status === 'blocked_content') {
+            runtime.recordAdvisorCall?.(sessionId, {
+              status: prepared.status,
+              route,
+              proactive: false,
+              channel: 'tool',
+              dispatched: false,
+              ...baseMeta,
+            })
           }
           return buildResult(prepared.status, { reason: prepared.reason, route })
         }
@@ -370,6 +451,7 @@ export function createTool(
         if (beforeRequest) return buildResult(beforeRequest.status, { reason: beforeRequest.reason, route })
         if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
         runtime.noteRequest(turnKey)
+        if (injectedNudge) runtime.consumeStuckNudgeFollow?.(agent.session)
 
         const startedAt = Date.now()
         const requestWindow = makePhaseSignal([guard.signal], config.requestTimeoutMs, 'request')
@@ -415,12 +497,9 @@ export function createTool(
         }
 
         const callMeta = {
-          strategy: config.strategy,
-          phase,
-          trigger,
-          contextMode,
+          ...baseMeta,
           payloadBytes: response.payloadBytes,
-          workDelta,
+          edited: prepared.request.edited === true,
         }
         // 返回后复核任务版本与实际设置：顾问可能是在用户已经发完新消息之后才返回的，
         // 此时它的建议属于旧任务——零送达（不记成功额度、不推进覆盖），
@@ -500,9 +579,17 @@ export function createTool(
         const partial = partialReasons.length > 0
         const verdict = partial ? 'insufficient_evidence' : parsed.verdict
         const advice = partial && isNoConcerns(parsed.text) ? 'Incomplete review; no conclusion.' : parsed.text
-        // 已收到可用正文就计入成功额度；只有完整结论才推进覆盖。
+        // 已收到可用正文就计入成功额度；只有完整且未删减改稿的结论才按发包快照推进完整覆盖。
         runtime.noteSuccess?.(turnKey)
-        if (!partial) runtime.noteConsultCovered?.(agent.session)
+        if (!partial) {
+          runtime.noteConsultCovered?.(agent.session, {
+            coverage: snapshotCoverage,
+            phase,
+            protocol,
+            scope: outbound.tier ?? 'full',
+            limited: prepared.request.edited === true,
+          })
+        }
 
         // 改进轮次：顾问自评完成度低于阈值时附跟进提示，并放宽本轮额度。
         const confidence = readConfidence(parsed.text)

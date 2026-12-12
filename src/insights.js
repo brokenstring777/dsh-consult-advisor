@@ -21,14 +21,25 @@
 
 import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createBudgetGuard } from './budget.js'
+import { unwrapToolCall } from './conversation.js'
 import { PARTIAL_REASONS } from './advisor-protocol.js'
 import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
 
-/** 决策日志允许落盘的策略/阶段/触发/上下文白名单（只存固定枚举与非负数字，绝不落正文）。 */
+/** 决策日志允许落盘的策略/协议/阶段/触发/上下文白名单（只存固定枚举与非负数字，绝不落正文）。 */
 const ALLOWED_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
+const ALLOWED_PROTOCOLS = new Set(['solve', 'audit', 'checkpoint', 'silent-review'])
 const ALLOWED_PHASES = new Set(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide', 'review'])
-const ALLOWED_TRIGGERS = new Set(['manual', 'stuck_nudge', 'periodic', 'final', 'proactive_fallback'])
+const ALLOWED_TRIGGERS = new Set(['manual', 'stuck_nudge', 'periodic', 'final', 'proactive_fallback', 'explicit_audit'])
+const ALLOWED_COMPAT = new Set(['legacy_default'])
+const ALLOWED_NUDGE_EXPOSURE = new Set(['injected', 'candidate_only', 'none', 'unknown'])
 const ALLOWED_CONTEXT_MODES = new Set(['full', 'compact'])
+const ALLOWED_WORK_UNITS = new Set(['tools', 'activity'])
+
+function assistantHasText(event) {
+  const content = event?.data?.message?.content ?? event?.data?.content
+  if (!Array.isArray(content)) return undefined
+  return content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
+}
 
 /**
  * 创建观测层。
@@ -158,11 +169,23 @@ export function createInsights(deps) {
     if (config.decisionLogEnabled === false) return id
     const writer = decisionLog.writer()
     const strategy = typeof entry?.strategy === 'string' && ALLOWED_STRATEGIES.has(entry.strategy) ? entry.strategy : undefined
+    const protocol = typeof entry?.protocol === 'string' && ALLOWED_PROTOCOLS.has(entry.protocol) ? entry.protocol : undefined
     const phase = typeof entry?.phase === 'string' && ALLOWED_PHASES.has(entry.phase) ? entry.phase : undefined
     const trigger = typeof entry?.trigger === 'string' && ALLOWED_TRIGGERS.has(entry.trigger) ? entry.trigger : undefined
+    const compat = typeof entry?.compat === 'string' && ALLOWED_COMPAT.has(entry.compat) ? entry.compat : undefined
+    const nudgeExposure = typeof entry?.nudgeExposure === 'string' && ALLOWED_NUDGE_EXPOSURE.has(entry.nudgeExposure)
+      ? entry.nudgeExposure
+      : undefined
     const contextMode = typeof entry?.contextMode === 'string' && ALLOWED_CONTEXT_MODES.has(entry.contextMode) ? entry.contextMode : undefined
+    const workUnit = typeof entry?.workUnit === 'string' && ALLOWED_WORK_UNITS.has(entry.workUnit) ? entry.workUnit : undefined
     const payloadBytes = Number.isFinite(entry?.payloadBytes) && entry.payloadBytes >= 0 ? Math.floor(entry.payloadBytes) : undefined
     const workDelta = Number.isFinite(entry?.workDelta) && entry.workDelta >= 0 ? Math.floor(entry.workDelta) : undefined
+    const humanGeneration = Number.isFinite(entry?.humanGeneration) && entry.humanGeneration >= 0
+      ? Math.floor(entry.humanGeneration)
+      : undefined
+    const strategyEpoch = Number.isFinite(entry?.strategyEpoch) && entry.strategyEpoch >= 0
+      ? Math.floor(entry.strategyEpoch)
+      : undefined
     const partialReasons = PARTIAL_REASONS.filter(reason => Array.isArray(entry?.partialReasons) && entry.partialReasons.includes(reason))
     writer.append({
       kind: 'decision',
@@ -185,11 +208,19 @@ export function createInsights(deps) {
       // 失败类别：固定枚举之一（见 src/failure.js），不含上游原文。
       ...entry?.failureKind === undefined ? {} : { failureKind: entry.failureKind },
       ...strategy === undefined ? {} : { strategy },
+      ...protocol === undefined ? {} : { protocol },
       ...phase === undefined ? {} : { phase },
       ...trigger === undefined ? {} : { trigger },
+      ...compat === undefined ? {} : { compat },
+      ...nudgeExposure === undefined ? {} : { nudgeExposure },
       ...contextMode === undefined ? {} : { contextMode },
+      ...workUnit === undefined ? {} : { workUnit },
       ...payloadBytes === undefined ? {} : { payloadBytes },
       ...workDelta === undefined ? {} : { workDelta },
+      ...humanGeneration === undefined ? {} : { humanGeneration },
+      ...strategyEpoch === undefined ? {} : { strategyEpoch },
+      ...typeof entry?.dispatched === 'boolean' ? { dispatched: entry.dispatched } : {},
+      ...typeof entry?.edited === 'boolean' ? { edited: entry.edited } : {},
       ...entry?.turn === undefined ? {} : { turn: entry.turn },
       day: dayKey(ts),
     })
@@ -351,6 +382,35 @@ export function createInsights(deps) {
   }
 
   /**
+   * 记录一条回合级分母摘要（含零调用回合）：只写固定枚举与非负数字，正文不落盘。
+   * @param {object} entry 回合摘要。
+   * @returns {boolean} 是否落盘。
+   */
+  const recordTurnSummary = entry => {
+    const config = readConfig() ?? {}
+    if (config.decisionLogEnabled === false) return false
+    return decisionLog.writer().append({
+      kind: 'turn',
+      sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
+      ...entry?.turn === undefined ? {} : { turn: entry.turn },
+      ...entry?.humanGeneration === undefined ? {} : { humanGeneration: entry.humanGeneration },
+      ...entry?.strategy === undefined ? {} : { strategy: entry.strategy },
+      ...entry?.strategyEpoch === undefined ? {} : { strategyEpoch: entry.strategyEpoch },
+      calls: entry?.calls ?? 0,
+      dispatched: entry?.dispatched ?? 0,
+      delivered: entry?.delivered ?? 0,
+      workTools: entry?.workTools ?? 0,
+      mutatingTools: entry?.mutatingTools ?? 0,
+      ...entry?.deliveryClass === undefined ? {} : { deliveryClass: entry.deliveryClass },
+      nudgeInjected: entry?.nudgeInjected ?? 0,
+      nudgeFollowed: entry?.nudgeFollowed ?? 0,
+      declined: entry?.declined === true,
+      skipReason: entry?.skipReason ?? 'none',
+      day: dayKey(now()),
+    })
+  }
+
+  /**
    * 观察一次会话事件，产出采纳结论。
    *
    * @param {{id?: string, sessionId?: string}} session 会话对象。
@@ -359,15 +419,24 @@ export function createInsights(deps) {
   const observeEvent = (session, event) => {
     const sessionId = typeof session?.id === 'string' ? session.id : undefined
     if (sessionId === undefined) return
+    if (event?.type === 'user/message' && event.data?.source?.kind === 'user') {
+      // 用户发起新任务：上一任务未观察到采纳的建议立即结清为 none，
+      // 绝不把新任务里的写操作算成旧建议的采纳。
+      settleTurn(session)
+      return
+    }
     if (event?.type === 'tool/call') {
-      const args = event.data?.arguments ?? event.data?.args ?? event.data?.input
-      for (const hit of adoption.observeToolCall(sessionId, event.data?.name, args)) {
+      const rawArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
+      const effective = unwrapToolCall(event.data?.name, rawArgs)
+      if (effective.name === 'consult_advisor') return
+      for (const hit of adoption.observeToolCall(sessionId, effective.name, effective.args)) {
         noteResponse({ id: hit.id, response: hit.response, sessionId })
       }
       return
     }
     if (event?.type === 'assistant/message') {
-      for (const hit of adoption.observeAssistantMessage(sessionId)) {
+      const hasText = assistantHasText(event)
+      for (const hit of adoption.observeAssistantMessage(sessionId, { hasText })) {
         noteResponse({ id: hit.id, response: hit.response, sessionId })
       }
     }
@@ -398,6 +467,7 @@ export function createInsights(deps) {
     reserveId: nextId,
     recordFallback,
     recordIgnore,
+    recordTurnSummary,
     noteResponse,
     observeEvent,
     settleTurn,

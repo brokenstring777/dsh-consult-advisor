@@ -224,6 +224,7 @@ export function createFinalReviewHook(deps) {
     // 独立复核接管本轮：让位给它。audit 通道先注册并在同步段 claim，
     // 同一轮只留一个收尾顾问调用（普通终审不是第四档，也不与复核并行）。
     if (auditBlocks?.(agent.session.id, turn) === true) {
+      runtime.noteTurnSkipReason?.(agent.session, 'audit_only')
       void writeDiag('final-review:yield-to-audit', { sessionId: agent.session.id, turn })
       return
     }
@@ -245,6 +246,7 @@ export function createFinalReviewHook(deps) {
     // 不跨通道重弹同一请求——用户拒过一次之后，巡检与收尾审阅都不该再拿同一批活去问。
     // 用户发新消息即新任务，标记自动失效。
     if (runtime.autoChannelDeclined?.(agent.session) === true) {
+      runtime.noteTurnSkipReason?.(agent.session, 'declined')
       void writeDiag('final-review:declined-suppressed', { sessionId, turn })
       return
     }
@@ -262,12 +264,19 @@ export function createFinalReviewHook(deps) {
     const sessionOverride = advisorState?.get?.(sessionId)
     if (!matchesMainModel(mainModel, config, sessionOverride)) return
 
-    // 值不值得审：模型这一轮真干了活（不是只答了一句话），且顾问还没看过这批活。
-    const work = runtime.reviewWorkState(agent.session)
-    if (!work.hasWork) return
-    if (work.sinceReview <= 0) return
+    // 值不值得审：模型这一轮真干了活（不是只答了一句话），且顾问还没看过这批活（含候选答版本与可见范围匹配）。
+    const work = runtime.reviewWorkState(agent.session, { scope: config.privacyTier })
+    if (!work.hasWork) {
+      runtime.noteTurnSkipReason?.(agent.session, 'no_work')
+      return
+    }
+    if (work.sinceReview <= 0) {
+      runtime.noteTurnSkipReason?.(agent.session, 'covered')
+      return
+    }
     // 二审重武装条件：一审之后若只是只读查证（没有显式产物变更），不再触发二审。
     if (done > 0 && (work.mutationsSinceReview ?? 0) <= 0) {
+      runtime.noteTurnSkipReason?.(agent.session, 'covered')
       void writeDiag('final-review:skipped-readonly-followup', {
         sessionId,
         turn,
@@ -276,11 +285,17 @@ export function createFinalReviewHook(deps) {
       })
       return
     }
-    // 模型自己问过顾问且此后没再干活 → 顾问已经看过这批工作，不必再问。
-    if (work.advisorSawAllWork) return
+    // 模型自己问过顾问且此后没再干新活、未改答复且可见范围不更窄 → 同版去重跳过。
+    if (work.advisorSawAllWork) {
+      runtime.noteTurnSkipReason?.(agent.session, 'covered')
+      return
+    }
     // proactive 兜底只补「巡检没覆盖过」的那一批活：同一批工作不审两遍。
     if (proactiveFallback && config.finalReview !== true) {
-      if ((runtime.proactiveReviewCountSinceUser?.(agent.session) ?? 0) > 0) return
+      if ((runtime.proactiveReviewCountSinceUser?.(agent.session) ?? 0) > 0) {
+        runtime.noteTurnSkipReason?.(agent.session, 'covered')
+        return
+      }
     }
 
     // 这一轮是「实质交付」「纯只读回答」还是「中途汇报」？
@@ -296,6 +311,7 @@ export function createFinalReviewHook(deps) {
       const interimMode = config.finalReviewInterimMode ?? 'skip'
       if (interimMode === 'skip') {
         // 跳过时不消耗本轮审阅配额，也不写审阅基线：后面的真交付仍然会被审。
+        runtime.noteTurnSkipReason?.(agent.session, 'interim_skipped')
         void writeDiag('final-review:skipped-interim', { sessionId, turn })
         return
       }
@@ -313,6 +329,7 @@ export function createFinalReviewHook(deps) {
     // 预算闸门：越线则本轮不审（回合照常关闭，不打扰主模型）。
     const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
     if (budget.allowed !== true) {
+      runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
       void writeDiag('budget:blocked', { sessionId, turn, route, reason: budget.reason, scope: budget.scope })
       return
     }
@@ -354,6 +371,22 @@ export function createFinalReviewHook(deps) {
       const contextMode = config.contextModeExplicit
         ? config.contextMode
         : config.strategy === 'breakthrough' ? 'compact' : config.contextMode
+      const snapshotCoverage = runtime.coverageSnapshot?.(agent.session)
+      const versionNow = runtime.versionOf?.(agent.session)
+      const reviewMeta = {
+        strategy: config.strategy,
+        protocol: 'silent-review',
+        phase: 'review',
+        trigger,
+        contextMode,
+        workUnit: 'tools',
+        workDelta,
+        ...versionNow === undefined ? {} : {
+          humanGeneration: versionNow.humanGeneration,
+          strategyEpoch: versionNow.strategyEpoch,
+        },
+        turn,
+      }
       // 阶段说明之后追加**严重度格式段**：它只在 user 消息末尾，system prompt 与
       // 四段阶段说明都逐字不变（provider 的前缀缓存断点不受影响）。
       const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
@@ -378,11 +411,8 @@ export function createFinalReviewHook(deps) {
           route,
           finalReview: true,
           finalOutcome: 'blocked',
-          strategy: config.strategy,
-          phase: 'review',
-          trigger,
-          contextMode,
-          workDelta,
+          dispatched: false,
+          ...reviewMeta,
         })
         void writeDiag('final-review:blocked', { sessionId, turn, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return
@@ -411,12 +441,7 @@ export function createFinalReviewHook(deps) {
           finalReview: true,
           finalOutcome: 'superseded',
           failureKind: blocked.status === 'timeout' ? 'timeout' : 'cancelled',
-          strategy: config.strategy,
-          phase: 'review',
-          trigger,
-          contextMode,
-          workDelta,
-          turn,
+          ...reviewMeta,
           ...extra,
         })
         void writeDiag('final-review:superseded', {
@@ -437,6 +462,15 @@ export function createFinalReviewHook(deps) {
           }),
         }) ?? { allowed: true }
         if (pendingBudget.allowed !== true) {
+          runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'unavailable',
+            route,
+            finalReview: true,
+            finalOutcome: 'blocked',
+            dispatched: false,
+            ...reviewMeta,
+          })
           void writeDiag('budget:blocked', {
             sessionId, turn, route, reason: pendingBudget.reason, scope: pendingBudget.scope,
           })
@@ -464,10 +498,13 @@ export function createFinalReviewHook(deps) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: prepared.status, route, finalReview: true,
             finalOutcome: prepared.status === 'not_confirmed' ? 'not_confirmed' : 'blocked',
+            dispatched: false,
+            ...reviewMeta,
           })
           // 用户明确不发：同一任务里巡检与收尾审阅都别再问了（不跨通道重弹同一请求）。
           if (isUserDeclined(prepared.status, prepared.reason)) {
             runtime.noteUserDeclined?.(agent.session, { channel: 'finalReview', reason: prepared.reason })
+            runtime.noteTurnSkipReason?.(agent.session, 'declined')
           }
           void writeDiag('final-review:blocked', { sessionId, turn, status: prepared.status, reason: prepared.reason })
           return
@@ -527,12 +564,9 @@ export function createFinalReviewHook(deps) {
             failureKind: response.failureKind,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
             ...response.usage === undefined ? {} : { usage: response.usage },
-            strategy: config.strategy,
-            phase: 'review',
-            trigger,
-            contextMode,
+            ...reviewMeta,
             payloadBytes,
-            workDelta,
+            edited: prepared.request.edited === true,
           })
           void writeDiag('final-review:failed', {
             sessionId,
@@ -561,12 +595,9 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'failed',
             failureKind: 'unparsable_output',
             ...response.usage === undefined ? {} : { usage: response.usage },
-            strategy: config.strategy,
-            phase: 'review',
-            trigger,
-            contextMode,
+            ...reviewMeta,
             payloadBytes,
-            workDelta,
+            edited: prepared.request.edited === true,
           })
           void writeDiag('final-review:invalid', { sessionId, turn, durationMs })
           noticeReviewFailure(runtime, agent, {
@@ -609,15 +640,13 @@ export function createFinalReviewHook(deps) {
               gate: gate.gate,
               injected: false,
             },
-            strategy: config.strategy,
-            phase: 'review',
-            trigger,
-            contextMode,
+            ...reviewMeta,
             payloadBytes,
-            workDelta,
-            turn,
+            edited: prepared.request.edited === true,
           })
-          if (outcome !== 'partial') runtime.noteReviewAttempted(agent.session)
+          if (outcome !== 'partial' && prepared.request.edited !== true) {
+            runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: outbound.tier ?? 'full' })
+          }
           return
         }
 
@@ -647,13 +676,9 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'handoff_failed',
             failureKind: 'unknown',
             ...response.usage === undefined ? {} : { usage: response.usage },
-            strategy: config.strategy,
-            phase: 'review',
-            trigger,
-            contextMode,
+            ...reviewMeta,
             payloadBytes,
-            workDelta,
-            turn,
+            edited: prepared.request.edited === true,
           })
           if (decisionId !== '') {
             runtime.recordDelivery?.({ id: decisionId, sessionId, channel: 'finalReview', state: 'failed', reason })
@@ -700,15 +725,13 @@ export function createFinalReviewHook(deps) {
             gate: gate.gate,
             injected: true,
           },
-          strategy: config.strategy,
-          phase: 'review',
-          trigger,
-          contextMode,
+          ...reviewMeta,
           payloadBytes,
-          workDelta,
-          turn,
+          edited: prepared.request.edited === true,
         })
-        if (outcome !== 'partial') runtime.noteReviewAttempted(agent.session)
+        if (outcome !== 'partial' && prepared.request.edited !== true) {
+          runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: outbound.tier ?? 'full' })
+        }
         if (decisionId !== '') {
           runtime.recordDelivery?.({ id: decisionId, sessionId, channel: 'finalReview', state: 'committed' })
         }

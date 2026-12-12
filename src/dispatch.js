@@ -119,6 +119,7 @@ export async function prepareDispatch(ctx, options) {
     maxTokens: config.maxOutputTokens, fallbackRoute: config.fallbackRoute,
     payloadText: outbound.payloadText, images: snapshot(outbound.images),
     payloadTruncated: outbound.payloadTruncated,
+    edited: false,
     imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
   })
   const blocked = guard(request)
@@ -137,7 +138,7 @@ export async function prepareDispatch(ctx, options) {
         : []
       const edited = applyEditedPayload(answer.editedText, { ...config, requiredTail })
       if (edited.blocked) return { status: 'blocked_content', reason: 'edited_payload_contains_sensitive_content' }
-      request = Object.freeze({ ...request, payloadText: edited.text, payloadTruncated: edited.truncated })
+      request = Object.freeze({ ...request, payloadText: edited.text, payloadTruncated: edited.truncated, edited: true })
       const final = await ask(request, window.signal, edited.truncated ? '改稿已裁剪。' : '改稿已检查。')
       if (!final.confirmed) return declined(final)
     }

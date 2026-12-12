@@ -66,6 +66,8 @@ export const DEFAULTS = Object.freeze({
   maxConsultationsPerTurn: 4,
   // 难题突破模式下单轮默认上限（默认 2 次：一次破局 + 一次必要复核）。
   breakthroughMaxPerTurn: 2,
+  // phase / focus 阶段契约：false 兼容旧调用并记录 legacy_default；true 严格拦截缺失项（零外发、不计额度）。
+  strictPhaseContract: false,
   requireOwnerSource: true,
   // 改进轮次（取自 OpenHands Critic 的 iterative refinement）：
   // 顾问自评完成度低于阈值时，工具结果附跟进提示，并放宽本轮额度允许再咨询。
@@ -303,6 +305,7 @@ export function normalizeConfig(raw) {
   config.maxConcurrentPerProfile = positiveInt(read('maxConcurrentPerProfile', DEFAULTS.maxConcurrentPerProfile), DEFAULTS.maxConcurrentPerProfile)
   config.maxConsultationsPerTurn = positiveInt(read('maxConsultationsPerTurn', DEFAULTS.maxConsultationsPerTurn), DEFAULTS.maxConsultationsPerTurn)
   config.breakthroughMaxPerTurn = positiveInt(read('breakthroughMaxPerTurn', DEFAULTS.breakthroughMaxPerTurn), DEFAULTS.breakthroughMaxPerTurn)
+  config.strictPhaseContract = bool(read('strictPhaseContract', DEFAULTS.strictPhaseContract), DEFAULTS.strictPhaseContract)
   config.refineEnabled = read('refineEnabled', DEFAULTS.refineEnabled) === true
   const threshold = read('refineThreshold', DEFAULTS.refineThreshold)
   config.refineThreshold = typeof threshold === 'number' && Number.isFinite(threshold)

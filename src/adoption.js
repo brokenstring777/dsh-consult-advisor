@@ -132,10 +132,13 @@ export function createAdoptionTracker(options = {}) {
 
   /**
    * 观察到一条助手回复：只对收尾审阅通道判为「改写」。
+   * 仅含工具调用而无正文回复的 assistant 消息不算改写。
    * @param {string|undefined} sessionId 会话 id。
+   * @param {{hasText?: boolean}} [options] 助手消息特征。
    * @returns {object[]} 本次被判定为采纳的记录。
    */
-  const observeAssistantMessage = sessionId => {
+  const observeAssistantMessage = (sessionId, options) => {
+    if (options?.hasText === false) return []
     const list = listOf(sessionId)
     if (list.length === 0) return []
     const hit = []

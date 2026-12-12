@@ -111,6 +111,242 @@ const AUDIT_COUNT_KEYS = Object.freeze(['evidence', 'excluded', 'omitted', 'risk
 /** 证据包版本形状：`ev<数字>-<hex>`。 */
 const PACK_VERSION_RE = /^ev\d+-[0-9a-f]{6,64}$/
 
+/** 写入侧按记录类型整体白名单化的固定枚举表（绝不落自由正文）。 */
+const LOG_CHANNELS = new Set(['tool', 'proactive', 'finalReview', 'audit'])
+const LOG_STATUSES = new Set([
+  'ok', 'unavailable', 'invalid_output', 'timeout', 'cancelled', 'stale',
+  'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
+  'handoff_failed', 'truncated', 'interrupted', 'declined', 'unknown',
+])
+const LOG_OUTCOMES = new Set([
+  'advice', 'partial', 'no_concerns', 'gated', 'audit', 'audit_incomplete',
+  'failed', 'blocked', 'not_confirmed', 'superseded', 'handoff_failed',
+])
+const LOG_VERDICTS = new Set([
+  'on_track', 'issues_found', 'insufficient_evidence', 'advice', 'no_concerns',
+  'gated', 'partial', 'audit', 'audit_incomplete', 'unknown',
+])
+const LOG_FAILURE_KINDS = new Set([
+  'rate_limited', 'server_error', 'timeout', 'route_unavailable',
+  'unparsable_output', 'truncated_output', 'cancelled', 'unknown',
+])
+const LOG_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
+const LOG_PHASES = new Set(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide', 'review'])
+const LOG_TRIGGERS = new Set(['manual', 'stuck_nudge', 'periodic', 'final', 'proactive_fallback', 'explicit_audit'])
+const LOG_COMPAT = new Set(['legacy_default'])
+const LOG_NUDGE_EXPOSURE = new Set(['injected', 'candidate_only', 'none', 'unknown'])
+const LOG_CONTEXT_MODES = new Set(['full', 'compact'])
+const LOG_WORK_UNITS = new Set(['tools', 'activity'])
+const LOG_RESPONSES = new Set(['write', 'rewrite', 'none'])
+const LOG_DELIVERY_STATES = new Set(['committed', 'confirmed', 'failed'])
+const LOG_DELIVERY_REASONS = new Set(['no_inject_api', 'inject_failed'])
+const LOG_DELIVERY_CLASSES = new Set(['final', 'answer', 'interim', 'none'])
+export const TURN_SKIP_REASONS = Object.freeze([
+  'advisor_off', 'outside_scope', 'no_work', 'declined', 'covered',
+  'interim_skipped', 'budget_exhausted', 'audit_only', 'none',
+])
+const LOG_SKIP_REASONS = new Set(TURN_SKIP_REASONS)
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
+const HASH_RE = /^[0-9a-f]{6,64}$/
+
+function safeToken(value, maxLen = 128) {
+  if (typeof value !== 'string') return undefined
+  if (value.length > maxLen || /[\r\n\u0000-\u001f]/.test(value)) return undefined
+  return value
+}
+
+function nonNegInt(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
+  return Math.floor(value)
+}
+
+function enumOf(value, set) {
+  return typeof value === 'string' && set.has(value) ? value : undefined
+}
+
+/**
+ * 按记录类型（`kind`）整体白名单化一条日志记录：
+ * 任何未登记的键、自由正文或非法枚举都在写入边界直接丢弃。
+ * @param {unknown} entry 原始记录。
+ * @param {number} ts 写入时间戳。
+ * @returns {object|null} 白名单化后的记录；未知或非法 `kind` 返回 null。
+ */
+export function sanitizeLogEntry(entry, ts) {
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return null
+  const kind = entry.kind
+  const baseTs = Number.isFinite(entry.ts) ? Math.floor(entry.ts) : ts
+  const day = typeof entry.day === 'string' && DAY_RE.test(entry.day) ? entry.day : undefined
+  const id = safeToken(entry.id)
+  const sessionId = safeToken(entry.sessionId)
+
+  if (kind === 'decision') {
+    const out = { ts: baseTs, kind: 'decision' }
+    if (id !== undefined) out.id = id
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const channel = enumOf(entry.channel, LOG_CHANNELS)
+    if (channel !== undefined) out.channel = channel
+    const status = enumOf(entry.status, LOG_STATUSES)
+    if (status !== undefined) out.status = status
+    const outcome = enumOf(entry.outcome, LOG_OUTCOMES)
+    if (outcome !== undefined) out.outcome = outcome
+    if (Array.isArray(entry.partialReasons)) {
+      const partial = entry.partialReasons.filter(r => typeof r === 'string' && AUDIT_PARTIAL.has(r))
+      if (partial.length > 0) out.partialReasons = partial
+    }
+    const verdict = enumOf(entry.verdict, LOG_VERDICTS)
+    if (verdict !== undefined) out.verdict = verdict
+    const route = safeToken(entry.route)
+    if (route !== undefined) out.route = route
+    const durationMs = nonNegInt(entry.durationMs)
+    if (durationMs !== undefined) out.durationMs = durationMs
+    if (entry.usageUnknown === true) out.usageUnknown = true
+    else {
+      const tokens = nonNegInt(entry.tokens)
+      if (tokens !== undefined) out.tokens = tokens
+    }
+    if (entry.adviceHash === '' || (typeof entry.adviceHash === 'string' && HASH_RE.test(entry.adviceHash))) {
+      out.adviceHash = entry.adviceHash
+    }
+    const adviceChars = nonNegInt(entry.adviceChars)
+    if (adviceChars !== undefined) out.adviceChars = adviceChars
+    if (entry.severity !== undefined) out.severity = normalizeSeverityMeta(entry.severity)
+    if (entry.audit !== undefined) out.audit = normalizeAuditMeta(entry.audit)
+    const failureKind = enumOf(entry.failureKind, LOG_FAILURE_KINDS)
+    if (failureKind !== undefined) out.failureKind = failureKind
+    const strategy = enumOf(entry.strategy, LOG_STRATEGIES)
+    if (strategy !== undefined) out.strategy = strategy
+    const protocol = enumOf(entry.protocol, AUDIT_PROTOCOLS)
+    if (protocol !== undefined) out.protocol = protocol
+    const phase = enumOf(entry.phase, LOG_PHASES)
+    if (phase !== undefined) out.phase = phase
+    const trigger = enumOf(entry.trigger, LOG_TRIGGERS)
+    if (trigger !== undefined) out.trigger = trigger
+    const compat = enumOf(entry.compat, LOG_COMPAT)
+    if (compat !== undefined) out.compat = compat
+    const nudgeExposure = enumOf(entry.nudgeExposure, LOG_NUDGE_EXPOSURE)
+    if (nudgeExposure !== undefined) out.nudgeExposure = nudgeExposure
+    const contextMode = enumOf(entry.contextMode, LOG_CONTEXT_MODES)
+    if (contextMode !== undefined) out.contextMode = contextMode
+    const workUnit = enumOf(entry.workUnit, LOG_WORK_UNITS)
+    if (workUnit !== undefined) out.workUnit = workUnit
+    const payloadBytes = nonNegInt(entry.payloadBytes)
+    if (payloadBytes !== undefined) out.payloadBytes = payloadBytes
+    const workDelta = nonNegInt(entry.workDelta)
+    if (workDelta !== undefined) out.workDelta = workDelta
+    const humanGeneration = nonNegInt(entry.humanGeneration)
+    if (humanGeneration !== undefined) out.humanGeneration = humanGeneration
+    const strategyEpoch = nonNegInt(entry.strategyEpoch)
+    if (strategyEpoch !== undefined) out.strategyEpoch = strategyEpoch
+    if (typeof entry.dispatched === 'boolean') out.dispatched = entry.dispatched
+    if (typeof entry.edited === 'boolean') out.edited = entry.edited
+    const turn = nonNegInt(entry.turn)
+    if (turn !== undefined) out.turn = turn
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'response') {
+    const out = { ts: baseTs, kind: 'response' }
+    if (id !== undefined) out.id = id
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const response = enumOf(entry.response, LOG_RESPONSES)
+    if (response !== undefined) out.response = response
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'delivery') {
+    const out = { ts: baseTs, kind: 'delivery' }
+    if (id !== undefined) out.id = id
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const channel = enumOf(entry.channel, LOG_CHANNELS)
+    if (channel !== undefined) out.channel = channel
+    const state = enumOf(entry.state, LOG_DELIVERY_STATES)
+    if (state !== undefined) out.state = state
+    const reason = enumOf(entry.reason, LOG_DELIVERY_REASONS)
+    if (reason !== undefined) out.reason = reason
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'fallback') {
+    const out = { ts: baseTs, kind: 'fallback' }
+    if (id !== undefined) out.id = id
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const channel = enumOf(entry.channel, LOG_CHANNELS)
+    if (channel !== undefined) out.channel = channel
+    const from = safeToken(entry.from)
+    if (from !== undefined) out.from = from
+    const to = safeToken(entry.to)
+    if (to !== undefined) out.to = to
+    if (entry.reason === '' || enumOf(entry.reason, LOG_FAILURE_KINDS) !== undefined) out.reason = entry.reason
+    const status = enumOf(entry.status, LOG_STATUSES)
+    if (status !== undefined) out.status = status
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'ignore') {
+    const out = { ts: baseTs, kind: 'ignore' }
+    if (id !== undefined) out.id = id
+    const decisionId = safeToken(entry.decisionId)
+    if (decisionId !== undefined) out.decisionId = decisionId
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const response = enumOf(entry.response, LOG_RESPONSES)
+    if (response !== undefined) out.response = response
+    const route = safeToken(entry.route)
+    if (route !== undefined) out.route = route
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'audit-disposition') {
+    const out = { ts: baseTs, kind: 'audit-disposition' }
+    if (id !== undefined) out.id = id
+    if (sessionId !== undefined) out.sessionId = sessionId
+    out.receipts = nonNegInt(entry.receipts) ?? 0
+    out.unresolved = nonNegInt(entry.unresolved) ?? 0
+    const rawActions = entry.actions && typeof entry.actions === 'object' ? entry.actions : {}
+    out.actions = {
+      accept: nonNegInt(rawActions.accept) ?? 0,
+      partial: nonNegInt(rawActions.partial) ?? 0,
+      maintain: nonNegInt(rawActions.maintain) ?? 0,
+      defer: nonNegInt(rawActions.defer) ?? 0,
+    }
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'turn') {
+    const out = { ts: baseTs, kind: 'turn' }
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const turn = nonNegInt(entry.turn)
+    if (turn !== undefined) out.turn = turn
+    const humanGeneration = nonNegInt(entry.humanGeneration)
+    if (humanGeneration !== undefined) out.humanGeneration = humanGeneration
+    const strategy = enumOf(entry.strategy, LOG_STRATEGIES)
+    if (strategy !== undefined) out.strategy = strategy
+    const strategyEpoch = nonNegInt(entry.strategyEpoch)
+    if (strategyEpoch !== undefined) out.strategyEpoch = strategyEpoch
+    out.calls = nonNegInt(entry.calls) ?? 0
+    out.dispatched = nonNegInt(entry.dispatched) ?? 0
+    out.delivered = nonNegInt(entry.delivered) ?? 0
+    out.workTools = nonNegInt(entry.workTools) ?? 0
+    out.mutatingTools = nonNegInt(entry.mutatingTools) ?? 0
+    const deliveryClass = enumOf(entry.deliveryClass, LOG_DELIVERY_CLASSES)
+    if (deliveryClass !== undefined) out.deliveryClass = deliveryClass
+    out.nudgeInjected = nonNegInt(entry.nudgeInjected) ?? 0
+    out.nudgeFollowed = nonNegInt(entry.nudgeFollowed) ?? 0
+    if (typeof entry.declined === 'boolean') out.declined = entry.declined
+    const skipReason = enumOf(entry.skipReason, LOG_SKIP_REASONS)
+    if (skipReason !== undefined) out.skipReason = skipReason
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  return null
+}
+
 /**
  * 把独立复核元数据规整成**只含枚举、计数与短哈希**的形状。
  * @param {unknown} value 原始元数据。
@@ -281,14 +517,11 @@ export function createDecisionLog(options = {}) {
   const append = entry => {
     if (!enabled) return false
     if (entry === null || typeof entry !== 'object') return false
+    const payload = sanitizeLogEntry(entry, now())
+    if (payload === null) return false
     try {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
       if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)
-      const payload = { ts: now(), ...entry }
-      // 严重度元数据走白名单：正文与任何未登记的字段都进不了盘。
-      if (entry.severity !== undefined) payload.severity = normalizeSeverityMeta(entry.severity)
-      // 独立复核元数据同样走写入侧白名单：只落枚举、计数与短哈希，正文不进盘。
-      if (entry.audit !== undefined) payload.audit = normalizeAuditMeta(entry.audit)
       const line = `${JSON.stringify(payload)}\n`
       appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 })
       return true
@@ -362,6 +595,7 @@ export function createDecisionLog(options = {}) {
     for (const record of readAll()) {
       if (record?.kind !== 'decision') continue
       if (record?.day !== day) continue
+      if (record?.dispatched === false) continue
       calls += 1
     }
     return calls

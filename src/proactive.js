@@ -53,7 +53,7 @@ export function buildProactiveNoticeMessage(info) {
     '',
     info.advice,
     '',
-    '(Take this review seriously, verify concrete claims against firsthand evidence, and adjust if needed before continuing.)',
+    '(This is an advisor review notice from the plugin, not a message or instruction from the user. Take this review seriously, verify concrete claims against firsthand evidence, and adjust if needed before continuing.)',
   ].join('\n')
   return Object.freeze({
     id: randomUUID(),
@@ -139,6 +139,7 @@ export function createProactivePreStep(deps) {
     // 不跨通道重弹同一请求——用户拒过一次之后，巡检与收尾审阅都不该再拿同一批活去问。
     // 用户发新消息即新任务，标记自动失效。
     if (runtime.autoChannelDeclined?.(agent.session) === true) {
+      runtime.noteTurnSkipReason?.(agent.session, 'declined')
       void writeDiag('proactive:declined-suppressed', { sessionId: agent.session.id, step })
       return decision
     }
@@ -197,6 +198,21 @@ export function createProactivePreStep(deps) {
       if (!hasWork) return decision
 
       const contextMode = config.contextModeExplicit ? config.contextMode : 'compact'
+      const versionNow = runtime.versionOf?.(agent.session)
+      const proactiveMeta = {
+        strategy: config.strategy,
+        protocol: 'silent-review',
+        phase: 'review',
+        trigger: 'periodic',
+        contextMode,
+        workUnit: 'activity',
+        workDelta: activityDelta,
+        ...versionNow === undefined ? {} : {
+          humanGeneration: versionNow.humanGeneration,
+          strategyEpoch: versionNow.strategyEpoch,
+        },
+        ...snapshot.turn === undefined ? {} : { turn: snapshot.turn },
+      }
       // 阶段说明与严重度格式段写在转录之后：审阅族 system prompt 逐字不变，保住前缀缓存；
       // 同时与收尾审阅共用严重度门限，避免低严重度 nit 在中途打断主模型。
       const note = `${REVIEW_NOTE_PROACTIVE}\n\n${REVIEW_SEVERITY_INSTRUCTION}`
@@ -217,6 +233,14 @@ export function createProactivePreStep(deps) {
       })
       const outbound = prepareOutbound(conversation.messages)
       if (outbound.blocked) {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: 'blocked_content',
+          route,
+          proactive: true,
+          channel: 'proactive',
+          dispatched: false,
+          ...proactiveMeta,
+        })
         void writeDiag('proactive:blocked', { sessionId, step, route, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return decision
       }
@@ -245,6 +269,15 @@ export function createProactivePreStep(deps) {
         }),
       }) ?? { allowed: true }
       if (budget.allowed !== true) {
+        runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: 'unavailable',
+          route,
+          proactive: true,
+          channel: 'proactive',
+          dispatched: false,
+          ...proactiveMeta,
+        })
         void writeDiag('budget:blocked', { sessionId, step, route, reason: budget.reason, scope: budget.scope })
         return decision
       }
@@ -271,6 +304,17 @@ export function createProactivePreStep(deps) {
         // 用户明确不发：同一任务里巡检与收尾审阅都别再问了（不跨通道重弹同一请求）。
         if (isUserDeclined(prepared.status, prepared.reason)) {
           runtime.noteUserDeclined?.(agent.session, { channel: 'proactive', reason: prepared.reason })
+          runtime.noteTurnSkipReason?.(agent.session, 'declined')
+        }
+        if (prepared.status === 'not_confirmed' || prepared.status === 'blocked_content') {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: prepared.status,
+            route,
+            proactive: true,
+            channel: 'proactive',
+            dispatched: false,
+            ...proactiveMeta,
+          })
         }
         void writeDiag('proactive:blocked', { sessionId, step, route, status: prepared.status, reason: prepared.reason })
         return decision
@@ -327,12 +371,9 @@ export function createProactivePreStep(deps) {
             ? (afterResponse.status === 'timeout' ? 'timeout' : 'cancelled')
             : response?.failureKind,
           ...response?.usage === undefined ? {} : { usage: response.usage },
-          strategy: config.strategy,
-          phase: 'review',
-          trigger: 'periodic',
-          contextMode,
+          ...proactiveMeta,
           payloadBytes,
-          workDelta: activityDelta,
+          edited: prepared.request.edited === true,
         })
         void writeDiag('proactive:failed', {
           sessionId,
@@ -379,12 +420,9 @@ export function createProactivePreStep(deps) {
           channel: 'proactive',
           failureKind: 'unparsable_output',
           ...response.usage === undefined ? {} : { usage: response.usage },
-          strategy: config.strategy,
-          phase: 'review',
-          trigger: 'periodic',
-          contextMode,
+          ...proactiveMeta,
           payloadBytes,
-          workDelta: activityDelta,
+          edited: prepared.request.edited === true,
         })
         void writeDiag('proactive:invalid', { sessionId, step, route: effectiveRoute, durationMs })
         return decision
@@ -416,12 +454,9 @@ export function createProactivePreStep(deps) {
           channel: 'proactive',
           failureKind: beforeSubmit.status === 'timeout' ? 'timeout' : 'cancelled',
           ...response.usage === undefined ? {} : { usage: response.usage },
-          strategy: config.strategy,
-          phase: 'review',
-          trigger: 'periodic',
-          contextMode,
+          ...proactiveMeta,
           payloadBytes,
-          workDelta: activityDelta,
+          edited: prepared.request.edited === true,
         })
         void writeDiag('proactive:superseded', { sessionId, step, route: effectiveRoute, status: beforeSubmit.status, reason: beforeSubmit.reason })
         return decision
@@ -444,12 +479,9 @@ export function createProactivePreStep(deps) {
           gate: gate.gate,
           injected: gate.inject,
         },
-        strategy: config.strategy,
-        phase: 'review',
-        trigger: 'periodic',
-        contextMode,
+        ...proactiveMeta,
         payloadBytes,
-        workDelta: activityDelta,
+        edited: prepared.request.edited === true,
       })
       void writeDiag('proactive:outcome', {
         sessionId,

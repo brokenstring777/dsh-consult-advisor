@@ -88,8 +88,70 @@ export function renderAdvisorStatus(state, isDefault = true) {
     headline = `Advisor: on · ${state.provider}/${state.model}${suffix}${meta}`
   }
 
+  const lines = [headline]
+  const effectiveParts = []
+  if (typeof state.strategy === 'string' && state.strategy !== '') {
+    effectiveParts.push(`strategy=${state.strategy}`)
+  }
+  if (typeof state.contextMode === 'string' && state.contextMode !== '') {
+    const effectiveContext = state.contextModeExplicit === true
+      ? state.contextMode
+      : (state.strategy === 'breakthrough' ? 'compact' : state.contextMode)
+    effectiveParts.push(`context=${effectiveContext}`)
+  }
+  if (typeof state.privacyTier === 'string' && state.privacyTier !== '') {
+    effectiveParts.push(`privacy=${state.privacyTier}`)
+  }
+  if (typeof state.confirmBeforeSend === 'boolean') {
+    effectiveParts.push(`confirm=${state.confirmBeforeSend ? 'on' : 'off'}`)
+  }
+  if (typeof state.finalReview === 'boolean') {
+    const fallbackNote = state.strategy === 'proactive' && !state.finalReview && state.finalReviewProactiveFallback === true
+      ? '+early-stop-fallback'
+      : ''
+    effectiveParts.push(`finalReview=${state.finalReview ? 'on' : 'off'}${fallbackNote}`)
+  }
+  if (typeof state.auditPolicy === 'string' && state.auditPolicy !== '') {
+    effectiveParts.push(`audit=${state.auditPolicy}`)
+  }
+  if (typeof state.fallbackRoute === 'string' && state.fallbackRoute.trim() !== '') {
+    effectiveParts.push(`fallback=${state.fallbackRoute.trim()}`)
+  }
+  if (state.strictPhaseContract === true) {
+    effectiveParts.push('phaseContract=strict')
+  }
+  if (effectiveParts.length > 0) {
+    lines.push(`Effective settings: ${effectiveParts.join(' · ')}`)
+  }
+
+  const runtimeParts = []
+  const audit = state.auditStatus
+  if (audit && typeof audit.state === 'string' && audit.state !== 'none') {
+    if (audit.state === 'delivered') {
+      runtimeParts.push(`audit=delivered (${audit.unresolved ?? 0}/${audit.riskCount ?? 0} unresolved)`)
+    } else if (audit.state === 'closed' && audit.terminal) {
+      const unresolvedSuffix = (audit.unresolved ?? 0) > 0 ? ` (${audit.unresolved} unresolved)` : ''
+      runtimeParts.push(`audit=${audit.terminal}${unresolvedSuffix}`)
+    } else {
+      runtimeParts.push(`audit=${audit.state}`)
+    }
+  }
+  const rt = state.runtimeStatus
+  if (rt?.declined === true) {
+    runtimeParts.push('auto-channels=paused (user declined this task)')
+  }
+  if (typeof rt?.strategyEpoch === 'number' && rt.strategyEpoch > 0) {
+    runtimeParts.push(`epoch=${rt.strategyEpoch}`)
+  }
+  if (state.stats?.budget?.exceeded === true) {
+    runtimeParts.push(`budget=stopped (${state.stats.budget.reason ?? 'exceeded'})`)
+  }
+  if (runtimeParts.length > 0) {
+    lines.push(`Disposition & runtime: ${runtimeParts.join(' · ')}`)
+  }
+
   const stats = state.stats
-  if (!stats || typeof stats.totalCalls !== 'number' || stats.totalCalls <= 0) return headline
+  if (!stats || typeof stats.totalCalls !== 'number' || stats.totalCalls <= 0) return lines.join('\n')
   const parts = [`${stats.totalCalls} call${stats.totalCalls > 1 ? 's' : ''} (${stats.okCalls ?? 0} ok, ${stats.failedCalls ?? 0} failed)`]
   if (stats.proactiveCalls > 0) parts.push(`${stats.proactiveCalls} proactive`)
   if (typeof stats.totalDurationMs === 'number' && stats.totalCalls > 0) {
@@ -102,7 +164,8 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (stats.hasUsage) {
     parts.push(`tokens: ${stats.inputTokens} in / ${stats.outputTokens} out`)
   }
-  return `${headline}\nSession stats: ${parts.join(' · ')}`
+  lines.push(`Session stats: ${parts.join(' · ')}`)
+  return lines.join('\n')
 }
 
 /**
@@ -129,6 +192,12 @@ export function createAdvisorCommand(io) {
       const global = io.readConfig()
       const session = typeof sessionId === 'string' ? (io.readSession(sessionId) ?? {}) : {}
       const stats = typeof sessionId === 'string' && typeof io.readStats === 'function' ? io.readStats(sessionId) : undefined
+      const runtimeStatus = typeof sessionId === 'string' && typeof io.readRuntimeStatus === 'function'
+        ? io.readRuntimeStatus(sessionId)
+        : undefined
+      const auditStatus = typeof sessionId === 'string' && typeof io.readAuditStatus === 'function'
+        ? io.readAuditStatus(sessionId)
+        : undefined
       const current = {
         enabled: global.enabled === true,
         provider: session.provider || global.provider,
@@ -137,6 +206,17 @@ export function createAdvisorCommand(io) {
         reviewEverySteps: global.reviewEverySteps,
         scope: global.scope,
         mainModels: global.mainModels,
+        contextMode: global.contextMode,
+        contextModeExplicit: global.contextModeExplicit,
+        privacyTier: global.privacyTier,
+        confirmBeforeSend: global.confirmBeforeSend,
+        finalReview: global.finalReview,
+        finalReviewProactiveFallback: global.finalReviewProactiveFallback,
+        auditPolicy: global.auditPolicy,
+        fallbackRoute: global.fallbackRoute,
+        strictPhaseContract: global.strictPhaseContract,
+        runtimeStatus,
+        auditStatus,
         stats,
       }
       const isDefault = !session.provider && !session.model

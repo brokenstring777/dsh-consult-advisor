@@ -93,6 +93,7 @@ export function summarize(records) {
   const deliveries = records.filter(r => r?.kind === 'delivery')
   const auditDispositions = records.filter(r => r?.kind === 'audit-disposition')
   const fallbackRecords = records.filter(r => r?.kind === 'fallback')
+  const turnRecords = records.filter(r => r?.kind === 'turn')
   // 用户显式忽略（`kind:'ignore'`）：用户亲口说「这条我不采纳」。
   // 它比采纳**推断**更强，所以覆盖推断给出的结论；单独统计条数，
   // 这样「用户主动否掉」和「没观察到信号」在报告里分得开。
@@ -126,8 +127,13 @@ export function summarize(records) {
 
   const byChannel = new Map()
   const byStrategy = new Map()
+  const byProtocol = new Map()
   const durations = []
   let succeeded = 0
+  let earlyExits = 0
+  let legacyDefault = 0
+  let nudgeInjectedDecisions = 0
+  let nudgeCandidateOnlyDecisions = 0
   let noConcerns = 0
   let rawAdvice = 0
   let delivered = 0
@@ -164,35 +170,54 @@ export function summarize(records) {
       stratBucket = byStrategy.get(strategyName)
       stratBucket.calls += 1
     }
+    const protocolName = typeof decision.protocol === 'string' && decision.protocol !== ''
+      ? decision.protocol
+      : (typeof decision.audit?.protocol === 'string' ? decision.audit.protocol : '')
+    let protoBucket = null
+    if (protocolName !== '') {
+      if (!byProtocol.has(protocolName)) byProtocol.set(protocolName, makeBucket())
+      protoBucket = byProtocol.get(protocolName)
+      protoBucket.calls += 1
+    }
+    if (decision.dispatched === false) earlyExits += 1
+    if (decision.compat === 'legacy_default') legacyDefault += 1
+    if (decision.nudgeExposure === 'injected') nudgeInjectedDecisions += 1
+    else if (decision.nudgeExposure === 'candidate_only') nudgeCandidateOnlyDecisions += 1
     bucket.calls += 1
     if (channel === 'audit') auditSummary.calls += 1
     if (decision.usageUnknown === true) {
       usageUnknown += 1
       bucket.usageUnknown += 1
       if (stratBucket) stratBucket.usageUnknown += 1
+      if (protoBucket) protoBucket.usageUnknown += 1
     }
     if (decision.status === 'ok') {
       succeeded += 1
       bucket.succeeded += 1
       if (stratBucket) stratBucket.succeeded += 1
+      if (protoBucket) protoBucket.succeeded += 1
       const outcome = decision.outcome
       if (outcome === 'no_concerns') {
         noConcerns += 1
         bucket.noConcerns += 1
         if (stratBucket) stratBucket.noConcerns += 1
+        if (protoBucket) protoBucket.noConcerns += 1
       } else if (outcome === 'gated') {
         // 顾问给了 findings，但全被严重度门限丢弃：没打扰主模型，也**不是**顾问沉默。
         gated += 1
         bucket.gated += 1
         if (stratBucket) stratBucket.gated += 1
+        if (protoBucket) protoBucket.gated += 1
       } else if (outcome === 'audit_incomplete') {
         // 独立复核证据不足或未结构化：未交付给主模型，不计入 advice 也不计入 delivered。
         bucket.auditIncomplete += 1
         if (stratBucket) stratBucket.auditIncomplete += 1
+        if (protoBucket) protoBucket.auditIncomplete += 1
         if (channel === 'audit') auditSummary.incomplete += 1
       } else if (outcome === 'audit') {
         bucket.audit += 1
         if (stratBucket) stratBucket.audit += 1
+        if (protoBucket) protoBucket.audit += 1
         if (channel === 'audit') auditSummary.delivered += 1
         delivered += 1
         if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
@@ -203,11 +228,16 @@ export function summarize(records) {
           stratBucket.partial += 1
           stratBucket.advice += 1
         }
+        if (protoBucket) {
+          protoBucket.partial += 1
+          protoBucket.advice += 1
+        }
         delivered += 1
         if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
       } else {
         bucket.advice += 1
         if (stratBucket) stratBucket.advice += 1
+        if (protoBucket) protoBucket.advice += 1
         if (isDelivered(decision)) {
           delivered += 1
           if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
@@ -219,15 +249,18 @@ export function summarize(records) {
         totalTokens += decision.tokens
         bucket.tokens += decision.tokens
         if (stratBucket) stratBucket.tokens += decision.tokens
+        if (protoBucket) protoBucket.tokens += decision.tokens
       }
       if (Number.isFinite(decision.durationMs)) {
         durations.push(decision.durationMs)
         bucket.durations.push(decision.durationMs)
         if (stratBucket) stratBucket.durations.push(decision.durationMs)
+        if (protoBucket) protoBucket.durations.push(decision.durationMs)
       }
     } else {
       bucket.failed += 1
       if (stratBucket) stratBucket.failed += 1
+      if (protoBucket) protoBucket.failed += 1
       if (channel === 'audit') auditSummary.failed += 1
     }
     const meta = decision.severity
@@ -326,12 +359,43 @@ export function summarize(records) {
   const strategies = {}
   for (const [strategyName, bucket] of byStrategy) strategies[strategyName] = serializeBucket(bucket)
 
+  const protocols = {}
+  for (const [protocolName, bucket] of byProtocol) protocols[protocolName] = serializeBucket(bucket)
+
+  // 回合分母汇总（含零调用回合）：只按固定枚举与数字统计。
+  const turns = {
+    total: 0,
+    zeroCall: 0,
+    withCalls: 0,
+    withDelivered: 0,
+    nudgeInjected: 0,
+    nudgeFollowed: 0,
+    bySkipReason: {},
+  }
+  for (const record of turnRecords) {
+    turns.total += 1
+    const calls = Number.isFinite(record?.calls) ? record.calls : 0
+    const deliv = Number.isFinite(record?.delivered) ? record.delivered : 0
+    if (calls <= 0) turns.zeroCall += 1
+    else turns.withCalls += 1
+    if (deliv > 0) turns.withDelivered += 1
+    if (Number.isFinite(record?.nudgeInjected)) turns.nudgeInjected += record.nudgeInjected
+    if (Number.isFinite(record?.nudgeFollowed)) turns.nudgeFollowed += record.nudgeFollowed
+    if (calls <= 0 && typeof record?.skipReason === 'string' && record.skipReason !== '' && record.skipReason !== 'none') {
+      turns.bySkipReason[record.skipReason] = (turns.bySkipReason[record.skipReason] ?? 0) + 1
+    }
+  }
+
   const finalReview = channels.finalReview ?? null
   return {
     records: records.length,
     decisions: decisions.length,
     succeeded,
     failed: decisions.length - succeeded,
+    earlyExits,
+    compat: { legacyDefault },
+    nudge: { injected: nudgeInjectedDecisions, candidateOnly: nudgeCandidateOnlyDecisions },
+    turns,
     noConcerns,
     rawAdvice,
     delivered,
@@ -368,6 +432,7 @@ export function summarize(records) {
       : { calls: finalReview.calls, tokens: finalReview.tokens, advice: finalReview.advice, gated: finalReview.gated },
     channels,
     strategies,
+    protocols,
   }
 }
 
@@ -449,6 +514,13 @@ export function renderMarkdown(data, file) {
   if (data.delivery && (data.delivery.committed + data.delivery.confirmed + data.delivery.failed > 0 || (data.fallbacks ?? 0) > 0)) {
     lines.push('', '## 送达确认与降级换路', '',
       `- 送达事件：committed=${data.delivery.committed}，confirmed=${data.delivery.confirmed}，failed=${data.delivery.failed}；降级换路 ${data.fallbacks ?? 0} 次。`)
+  }
+  if (data.turns && data.turns.total > 0) {
+    const t = data.turns
+    const skipParts = Object.entries(t.bySkipReason ?? {}).map(([k, v]) => `${k}=${v}`).join(', ')
+    lines.push('', '## 回合分母（含零调用回合）', '',
+      `- 共 ${t.total} 轮：零调用 ${t.zeroCall} 轮，有调用 ${t.withCalls} 轮，有送达 ${t.withDelivered} 轮${skipParts ? `（未触发原因：${skipParts}）` : ''}。`,
+      `- 实注 nudge：注入 ${t.nudgeInjected} 次，随后跟进 ${t.nudgeFollowed} 次；旧契约兼容（legacy_default）${data.compat?.legacyDefault ?? 0} 次，未派发早退 ${data.earlyExits ?? 0} 次。`)
   }
   if (data.finalReviewIncrement !== null) {
     lines.push('', '## 终审增量', '',
