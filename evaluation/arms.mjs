@@ -28,6 +28,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { advisorOutcome, summarize } from './arms-metrics.mjs'
+import { unwrapToolCall } from '../src/conversation.js'
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -196,11 +197,12 @@ function multiplierOf(modelId) {
  * @returns {number} 估算成本（CNY）。
  */
 function priceCost(usage, band) {
-  if (usage === null || usage === undefined) return undefined
-  const miss = usage.uncachedInputTokens
-  const hit = usage.cacheReadTokens
-  const raw = (miss * band.input + hit * band.cacheHit + usage.outputTokens * band.output) / 1e6
-  return raw
+  if (usage === null || usage === undefined || band === null || band === undefined) return undefined
+  const miss = usage.uncachedInputTokens ?? 0
+  const hit = usage.cacheReadTokens ?? 0
+  const out = usage.outputTokens ?? 0
+  if (!Number.isFinite(band.input) || !Number.isFinite(band.cacheHit) || !Number.isFinite(band.output)) return undefined
+  return (miss * band.input + hit * band.cacheHit + out * band.output) / 1e6
 }
 
 /**
@@ -362,9 +364,12 @@ async function runArm(arm, task, workspace) {
   const priceBand = prices === undefined ? undefined : prices[catalogKey]?.[band]
   const costCny = priceCost(usage, priceBand)
 
+  const endedReason = ended ? 'turn_end' : (initError ? 'init_error' : 'budget_timeout')
+
   return {
     sessionId,
     turnEnded: ended,
+    endedReason,
     initError,
     durationMs: Date.now() - started,
     usage,
@@ -452,7 +457,9 @@ function toolCallsOf(notifications, sessionId) {
   for (const frame of notifications) {
     if (frame.method !== 'session.event' || frame.params?.sessionId !== sessionId) continue
     const event = frame.params.event
-    if (event.type === 'tool/call' && typeof event.data?.name === 'string') names.push(event.data.name)
+    if (event.type === 'tool/call' && typeof event.data?.name === 'string') {
+      names.push(unwrapToolCall(event.data.name, event.data.arguments).name)
+    }
   }
   return { names, count: names.length }
 }
@@ -621,12 +628,13 @@ async function main() {
   console.log('\n================ SUMMARY ================')
   console.table(summary.rows)
   console.log('\n--- by task ---')
+  const fmtCost = v => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(4)}CNY` : 'NA')
   console.table(Object.entries(summary.byTask).map(([task, entry]) => ({
     task,
-    F0: entry.flash === undefined ? '-' : `${entry.flash.passRate * 100}% (${entry.flash.n}) ${entry.flash.costCny.toFixed(4)}CNY`,
-    F1: entry['flash-advisor'] === undefined ? '-' : `${entry['flash-advisor'].passRate * 100}% (${entry['flash-advisor'].n}) ${entry['flash-advisor'].costCny.toFixed(4)}CNY adv=${entry['flash-advisor'].advisor?.initiated ?? 0}/${entry['flash-advisor'].advisor?.delivered ?? 0}`,
-    F2: entry['flash-proactive'] === undefined ? '-' : `${entry['flash-proactive'].passRate * 100}% (${entry['flash-proactive'].n}) ${entry['flash-proactive'].costCny.toFixed(4)}CNY adv=${entry['flash-proactive'].advisor?.initiated ?? 0}/${entry['flash-proactive'].advisor?.delivered ?? 0}`,
-    S0: entry.strong === undefined ? '-' : `${entry.strong.passRate * 100}% (${entry.strong.n}) ${entry.strong.costCny.toFixed(4)}CNY`,
+    F0: entry.flash === undefined ? '-' : `${entry.flash.passRate * 100}% (${entry.flash.n}) ${fmtCost(entry.flash.costCny)}`,
+    F1: entry['flash-advisor'] === undefined ? '-' : `${entry['flash-advisor'].passRate * 100}% (${entry['flash-advisor'].n}) ${fmtCost(entry['flash-advisor'].costCny)} adv=${entry['flash-advisor'].advisor?.initiated ?? 0}/${entry['flash-advisor'].advisor?.delivered ?? 0}`,
+    F2: entry['flash-proactive'] === undefined ? '-' : `${entry['flash-proactive'].passRate * 100}% (${entry['flash-proactive'].n}) ${fmtCost(entry['flash-proactive'].costCny)} adv=${entry['flash-proactive'].advisor?.initiated ?? 0}/${entry['flash-proactive'].advisor?.delivered ?? 0}`,
+    S0: entry.strong === undefined ? '-' : `${entry.strong.passRate * 100}% (${entry.strong.n}) ${fmtCost(entry.strong.costCny)}`,
   })))
   console.log(JSON.stringify(summary.verdict, null, 2))
 }

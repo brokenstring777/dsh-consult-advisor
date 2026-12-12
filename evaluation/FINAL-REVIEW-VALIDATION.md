@@ -92,6 +92,9 @@ hostSchemaErrors     []
 - 插件通过 `uiConversation.events.register` 独占认领自己的 `<advisor-review>` 注入消息，
   在 `conversation.chat.node`（`key: 'advisor-review'`）绘制可展开的「顾问审阅建议」折叠行，
   并在 `conversation.chat.turnTail`（`id: 'consult-advisor'`）于收尾回复下方标注「已按顾问意见修订」（支持点击查看审阅建议）。
+  > **2026-12-12 更新（P0-1c / B8）**：尾注不再断言「已按顾问意见修订」，改为「已附顾问审阅意见 · 主模型已回应」；
+  > 顾问本轮没给出意见时该行**单列**为「顾问本轮未给出意见」并标出失败类别，且不提供「引用 / 忽略」。
+  > 上面这句是 2026-12-09 实机验收时的口径，保留作为历史记录。
 - **为什么不能强行删掉或合并初答**：DSH 的聊天记录按 `append` 源事件投影（`isAppendSurfaceEvent`），
   插件不能篡改或屏蔽宿主已落库的 `assistant/message`，也不应擅自覆盖用户全局的 Chat `foldedReplies` 设置。
   （桌面端默认折叠已完成回合的过程步骤；若希望平时也只看最终回复，可在 Chat 设置里将 `foldedReplies` 设为 `final`。）
