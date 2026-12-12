@@ -25,7 +25,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 ```
 
 > Enable it in **Plugins**, then click the **Advisor capsule** in the composer to pick your advisor model.
-> Jump to: [Discover Market](#option-3-discover-plugin-market) · [Three Strategies](#three-collaboration-strategies) · [Three Entry Points](#three-entry-points-one-live-config) · [Core Features](#core-features) · [DSH Go (Phone)](#dsh-go-phone) · [Data & Privacy](#data-and-privacy) · [Config Reference](#configuration-reference) · [Design](docs/DESIGN.md) · [Roadmap](docs/ROADMAP.md)
+> Jump to: [Discover Market](#option-3-discover-plugin-market) · [Three Strategies](#three-collaboration-strategies) · [Three Entry Points](#three-entry-points-one-live-config) · [Explicit Independent Audit](#explicit-independent-audit-advisor-audit) · [Core Features](#core-features) · [DSH Go (Phone)](#dsh-go-phone) · [Data & Privacy](#data-and-privacy) · [Config Reference](#configuration-reference) · [Design](docs/DESIGN.md) · [Roadmap](docs/ROADMAP.md)
 
 ## Quick directory & use cases
 
@@ -36,6 +36,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **Hands-off periodic patrol on long runs** | `proactive` (hides tool, checks every N steps) | [Three collaboration strategies](#three-collaboration-strategies) |
 | **Attach an advisor only to selected main models** | `scope: selected` + `mainModels` filter | [Configuration reference](#configuration-reference) |
 | **Toggle, probe routes, or list host models via CLI** | `/advisor` (`on\|off\|status\|test\|models\|reset`) | [Three entry points](#three-entry-points-one-live-config) |
+| **Ask for one explicit independent review of your next turn** | `/advisor audit` (register / cancel / status) | [Explicit independent audit](#explicit-independent-audit-advisor-audit) |
 | **Use across Desktop & mobile** | Composer capsule / Settings + DSH Go cards & pickers | [DSH Go (phone)](#dsh-go-phone) |
 | **Outbound redaction, secret blocking & preview** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [Data and privacy](#data-and-privacy) |
 
@@ -83,7 +84,22 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 |---|---|---|
 | Settings → **Advisor (Beta)** global switch | Settings → Advisor section (switch, model, reasoning effort, three strategies, scope, test response) | `client.js` registers `settings.section` |
 | Composer model menu → Advisor → pick a model | Composer toolbar Advisor capsule + floating control popover (switch, model picker, reasoning effort, mode, scope, probe, session stats) | `client.js` registers `conversation.input.right` |
-| `/advisor` slash command | `/advisor`, `/advisor on|off|status|test|models|reset|provider/model` | `src/advisor-command.js` |
+| `/advisor` slash command | `/advisor`, `/advisor on\|off\|status\|test\|models\|reset\|provider/model`, `/advisor audit [off\|status]` | `src/advisor-command.js` |
+
+### Explicit independent audit (`/advisor audit`)
+
+`/advisor audit` registers **one independent review for your next human message**; `/advisor audit off|cancel|revoke|clear` cancels the registration, and `/advisor audit status|show` only reads its state. The command **only registers**: it does not dispatch anything, does not change the global switch, and is not consumed by background notifications. Registration is refused when the advisor switch is off, when no advisor route is configured, or when `auditPolicy` is `off`; the mark expires after 30 minutes by default (`auditMarkTtlMs=1800000`).
+
+- **Channel and ordering**: at turn close the audit channel diverges on its own — it is registered **before** the ordinary final review and claims the turn in the synchronous segment, so the ordinary final review yields and does not run in that turn. Audit is an explicit entry point **orthogonal to the three strategies**: it is not a fourth strategy and not a seventh stage, and the fixed system prompts of silent-review and of the ordinary final review are unchanged.
+- **Evidence pack (deterministic, selected by source)**: this turn's human request = the last human message, and everything after it belongs to this turn; task anchor = the first human message of the session (not selected again when it is this turn's request); this turn's tool results are included under `privacyTier=full` (dropped as a whole under `summary`), while tool call arguments and images never leave the machine (images are stripped with counts kept even if global image outbound is on); the main model's own replies and drafts, runtime notices, earlier advisor opinions, earlier human messages and earlier tool results are excluded and counted by category. The pack version looks like `ev1-<12 hex>` and changes only with the selected material — **rewriting the main reply does not change the pack version**.
+- **Dispatch**: structurally zero tools (`tools: []`); the advisor returns a single JSON object of `audit-v1` (stage `blind`); the existing confirmation card is reused to preview the whole pack before sending.
+- **Delivery**: the review row is injected into the main model, which must post one public receipt per risk id — `[audit-disposition] <ID> accept|partial|maintain|defer | reason | refs=… | check=…`. At turn end a disposition report is posted; an item with no receipt is shown as **not addressed** and stays unresolved.
+- **Unfinished is never endorsed**: policy off, the switch being off, out of scope, a missing route, the advisor being the main model, the route contract, unverified lineage, concurrency, budget, blocked content, the user declining, advisor call failure, timeout, cancellation, a contract mismatch, insufficient evidence, unstructured output, a failed hand-back and an interrupted/ended turn all close as a terminal state and hang a user-visible row with `outcome=failed`, whose body states that **no independent opinion was obtained, so it does not constitute a pass**. When the advisor declares the evidence insufficient, or its output is not structured, the readable text is kept but **not delivered to the main model**.
+- **Lineage and isolation are labelled as they are**: the first version always reports lineage as `unknown` (the host cannot verify model families); isolation is `assisted_main` (the main model asked the advisor in this turn) / `selected_evidence` (the pack contains tool results) / `input_isolated`. The plugin never claims that both sides formed the judgment independently.
+- **Config** (not exposed in the settings page yet — the defaults and a profile patch are the only ways to change it): `auditPolicy` (`off`|`explicit`, default `explicit`), `auditDepth` (fixed `blind` in the first version), `auditTemplate` (fixed `general` in the first version), `auditFamilyPolicy` (`require_verified_different`|`prefer_different`, default `prefer_different`; `require_verified_different` does not send when the lineage cannot be verified locally and closes as `family_unverified`), `auditTimeoutMs` (default `100000`) and `auditMarkTtlMs` (default `1800000`).
+- **Not in the first version**: the A2 verification request, cross-lineage constraints, domain templates and automatic queueing by risk.
+
+Status: implemented in the working tree (uncommitted, unreleased); real-host acceptance passed on `advisor-pilot` (`dsh-web-app`) and `advisor-arm` (`HOST_SCHEMA_ERRORS: 0`). The offline unit tests are 612/612.
 
 ## Three collaboration strategies
 
@@ -102,17 +118,24 @@ the deliverable. If there is advice, the advice goes back to the main model so i
 rewrite its reply; if the advisor has nothing to say (`NO_CONCERNS`), it stays silent.
 
 > **Boundary & host-iteration note**: Because DSH's `agent/turn-stopping` fires after the initial
-> reply is already committed, the initial draft remains in the session transcript. On the client,
-> the plugin claims its `<advisor-review>` notice as a collapsible "Advisor review" row and marks
-> the closing reply with a "Revised after advisor review" tail indicator (without deleting host
-> messages or overriding the user's Chat `foldedReplies` setting). Because DSH continues to
-> iterate rapidly and `turn-stopping` or client slot semantics may change, re-run
-> `node evaluation/probe-final-review.mjs` and verify the UI after host upgrades.
+> reply is already committed, the initial draft remains in the session transcript (the final review
+> runs **after the first reply is shown** — it is a post-delivery re-check, not a pre-delivery gate).
+> On the client, the plugin claims its `<advisor-review>` notice as a collapsible "Advisor review" row
+> and marks the closing reply with an "Advisor review attached · main model responded" tail indicator
+> (without deleting host messages or overriding the user's Chat `foldedReplies` setting). The tail
+> **no longer claims** "Revised after advisor review" — a later reply does not prove the main model
+> revised anything per the advice. When the advisor produced no advice this turn (failure / timeout /
+> not confirmed), the row is rendered **separately** as "Advisor gave no advice this turn" with the
+> failure kind: there is no advice to quote or ignore, so neither action is offered and the tail never
+> says "attached". Because DSH continues to iterate rapidly and `turn-stopping` or client slot
+> semantics may change, re-run `node evaluation/probe-final-review.mjs` and verify the UI after host
+> upgrades.
 
 ## Core features
 
 - **Full conversation + tool arguments**: rebuilds user messages, assistant text, tool call arguments and results, and non-offloaded image blocks; `compact` compresses early read-only output but keeps argument summaries.
 - **Final review before delivery** (upstream 0.8.5): the runtime asks the advisor once at turn close and hands any advice back to the main model so it rewrites its reply; silence by default (`NO_CONCERNS` does not disturb), with a per-turn cap that prevents feedback loops.
+- **Coverage watermarks and strategy epoch**: a coverage baseline only advances when the advisor **actually returns successfully** (one watermark each for the tool channel and the final review); failures, timeouts and unconfirmed sends never advance it, otherwise unreviewed work would be recorded as "the advisor saw it". Switching strategy mid-flight increments `strategyEpoch`, which voids in-flight dispatches with zero delivery — but **already spent call quota is not refunded**.
 - **A dedicated review prompt family**: reviews and tool consultations deliberately use two different prompts — the review family is silence-first and only reports what must change or be checked now; the mid-turn review and the final review share one byte-identical system prompt, with the stage note written after the transcript so the provider's prefix cache still hits.
 - **Reviews are not user words**: advice handed back to the main model is wrapped in `<advisor-review>` tags and says plainly that it came from the runtime, not the user.
 - **Unified outbound pipeline (`src/outbound.js`)**: applies path/email/long-number redaction and high-confidence credential handling to both text and tool arguments (`secretPolicy: 'mask' | 'block'`); `focus` hard-rejects on high-confidence credentials; optional per-send confirmation preview.
@@ -125,7 +148,10 @@ rewrite its reply; if the advisor has nothing to say (`NO_CONCERNS`), it stays s
 - **Adoption inference**: what the main model does after delivery decides whether the advice counted — a mutating action records `write`, a rewrite after a final review records `rewrite`, and a turn that ends without either records `none`.
 - **Budget gate**: per-session and per-day caps on advisor calls (0 = unlimited); crossing a cap stops sending rather than blocking only the next call, the daily cap survives restarts, and the status panel says when sending stopped.
 - **Effectiveness report**: `npm run report` summarizes the NO_CONCERNS rate, delivery rate, p50/p90 latency, tokens per delivered advice, adoption rate and a per-channel breakdown, with the final-review increment called out separately.
-- **Visible failures**: every failure collapses into a decidable kind (rate-limited / 5xx / timeout / route unavailable / unparsable output / truncated output / cancelled / unknown), and each one says "no advice was given this turn" — an unrecognised failure is never silent.
+- **Visible failures**: every failure collapses into a decidable kind (rate-limited / 5xx / timeout / route unavailable / unparsable output / truncated output / cancelled / unknown), and each one says "no advice was given this turn" — an unrecognised failure is never silent. Failure rows are rendered **separately** on the client, with the quote / ignore actions and the "attached / revised after advisor review" wording disabled.
+- **Failure notices: first one visible, same-cause repeats merged**: within one task, the same failure kind produces exactly one visible notice; repeats are merged into a count (diagnostics record `*-failure-notice-merged`). The cooldown clears on a new task, a different failure kind, or any successful advisor call.
+- **No re-asking after the user declines**: once the user explicitly picks "do not send" (or types instead of choosing) on the confirmation card, the automatic channels (periodic patrol, final review) stop asking for **that task** and never re-prompt the same request across channels. A new human message is a new task and restores them. An unanswered card (`no_answer`) or a host without a confirmation surface (`no_answerer`) is not a user decision.
+- **Patrol request timeout**: one periodic patrol request is bounded to 120s (`proactiveTimeoutMs`, patchable); a timeout is classified as `timeout` and fails open, never blocking the main loop.
 - **Fallback route**: with `fallbackRoute` set, a rate-limited / 5xx / unavailable main route is retried once on that route (timeouts, unparsable output and cancellation never fall back; observable routes never fall back, so the single-dispatch contract holds).
 - **Review row actions**: the review row can quote the advice into the composer or ignore it; "ignore" writes the user's explicit verdict to the decision log (metadata only) and takes precedence over inference in the report.
 - **Privacy tiers and image gates**: `privacyTier=summary` sends only user and assistant text turns; in `full` tier images pass a master switch, a count cap and a per-image size cap.
@@ -162,7 +188,7 @@ The advisor model receives your conversation content (redacted by default). Conf
 |---|---|---|
 | `redactBeforeSend` | `true` | Redact paths, emails, and long numbers before sending |
 | `secretPolicy` | `mask` | Mask high-confidence credentials; `block` rejects the whole send |
-| `confirmBeforeSend` | `false` | When `true`, every send requires your confirmation preview |
+| `confirmBeforeSend` | `false` written by the install patch (code default is `true`) | When `true`, every send requires your confirmation preview. Fresh installs ship silent via the patch; check your actual profile after upgrades |
 | `maxConversationBytes` | `120000` | Maximum bytes per outbound request |
 
 See [SECURITY.md](.github/SECURITY.md) for details.
@@ -177,6 +203,7 @@ See [SECURITY.md](.github/SECURITY.md) for details.
 | `strategy` | Yes | `minimax` / `breakthrough` / `proactive` |
 | `reviewEverySteps` | Yes | Patrol interval for `proactive`, default `10` (1–100) |
 | `finalReview` | Yes | Final review before delivery, default `true` (upstream 0.8.5 final review) |
+| `finalReviewProactiveFallback` | No (patch) | Early-stop backstop for `proactive`, default `true`: review once at turn close when the turn ended before reaching the patrol interval and no patrol covered it this turn; turning it off leaves such short turns unreviewed |
 | `scope` / `mainModels` | Yes | `all` or `selected` (only listed main models) |
 | `decisionLogEnabled` | Yes | Decision log switch, default `true` (metadata only, never text) |
 | `privacyTier` | Yes | `full` sends the whole turn; `summary` sends only user/assistant text turns (tool results, tool args and runtime notices never leave the machine) |
@@ -186,11 +213,12 @@ See [SECURITY.md](.github/SECURITY.md) for details.
 | `pilotPreset` | No (patch) | Pilot preset; empty means no filtering |
 | `maxConversationBytes` / `maxEvents` | No (patch) | Conversation byte budget / local event window limit |
 | `redactBeforeSend` / `secretPolicy` | No (patch) | Redaction switch and credential policy |
-| `contextMode` / `reviewProfile` | No (patch) | `full` / `compact`; `general` / `security` |
-| `confirmBeforeSend` | No (patch) | Per-send confirmation preview |
+| `contextMode` / `reviewProfile` | No (patch) | `full` / `compact`; `general` / `security`. **Actual source**: tool channel uses `args.context` → an explicitly configured `contextMode` → `compact` under the `breakthrough` strategy → otherwise `full`; the periodic patrol uses `compact` unless `contextMode` is set explicitly; the final review follows the tool channel |
+| `confirmBeforeSend` | No (patch) | Per-send confirmation preview. **Actual source**: the code default is `true`, the install patch (`cordis.patch.yml`) writes `false`; once the user explicitly declines, automatic channels stop asking for that task |
 | `routeContract` / `routeTransport` / `routeSandbox` | No (patch) | Single-dispatch contract, CLI transport pinning, sandbox toggle |
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | No (patch) | Log path and rotation thresholds |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | No (patch) | Per-session / per-day advisor token caps, `0` = unlimited |
+| `auditPolicy` / `auditDepth` / `auditTemplate` / `auditFamilyPolicy` / `auditTimeoutMs` / `auditMarkTtlMs` | No (patch) | Explicit independent audit channel settings (`off`\|`explicit`, fixed `blind`/`general`, lineage policy, 100s timeout, 30 min mark TTL); see [Explicit independent audit](#explicit-independent-audit-advisor-audit) |
 
 ## Contributing
 

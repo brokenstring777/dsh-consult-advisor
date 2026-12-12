@@ -25,7 +25,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 ```
 
 > 装完在 **插件** 页启用，然后点输入框底部的 **「顾问」胶囊** 选好第二模型即可开用。
-> 直达：[Discover 插件市场](#方式三discover-插件市场) · [三档协作模式](#三档协作模式) · [三条同步入口](#三条入口同一份活配置) · [核心特性](#核心特性) · [DSH Go 手机端](#dsh-go-手机端) · [数据与隐私](#数据与隐私) · [配置参考](#配置参考) · [设计文档](docs/DESIGN.zh.md) · [路线图](docs/ROADMAP.zh.md)
+> 直达：[Discover 插件市场](#方式三discover-插件市场) · [三档协作模式](#三档协作模式) · [三条同步入口](#三条入口同一份活配置) · [显式独立复核](#显式独立复核advisor-audit) · [核心特性](#核心特性) · [DSH Go 手机端](#dsh-go-手机端) · [数据与隐私](#数据与隐私) · [配置参考](#配置参考) · [设计文档](docs/DESIGN.zh.md) · [路线图](docs/ROADMAP.zh.md)
 
 ## 适用场景与快速定位
 
@@ -36,6 +36,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **长任务无人值守定时巡检** | `proactive`（隐藏工具，每 N 步自动审阅） | [三档协作模式](#三档协作模式) |
 | **只给指定主力模型配顾问** | `scope: selected` + `mainModels` 白名单 | [配置参考](#配置参考) |
 | **命令行快速开关、测活、查宿主模型** | `/advisor`、`on\|off\|status\|test\|models\|reset` | [三条入口，同一份活配置](#三条入口同一份活配置) |
+| **要一次针对下一轮的显式独立复核** | `/advisor audit`（登记 / 撤销 / 查看） | [显式独立复核](#显式独立复核advisor-audit) |
 | **DSH 桌面端与手机端共用** | 桌面胶囊/设置页 + DSH Go 原生卡片与选模面板 | [DSH Go 手机端](#dsh-go-手机端) |
 | **外发脱敏、凭据拦截与预览确认** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [数据与隐私](#数据与隐私) |
 
@@ -85,7 +86,22 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 |---|---|---|
 | 设置 → **顾问 (Beta)** 全局开关 | 设置页「顾问」小节（开关、模型、推理强度、三档策略、生效范围、测试应答） | `client.js` 注册 `settings.section` |
 | 输入框模型菜单 → 顾问 → 选模型 | 对话框底部「顾问」胶囊 + 悬浮控制面板（一键开关、分组搜索选模型、推理强度、协作模式、生效范围、测活、本会话统计） | `client.js` 注册 `conversation.input.right` |
-| `/advisor` 斜杠命令 | `/advisor`、`/advisor on\|off\|status\|test\|models\|reset\|provider/model` | `src/advisor-command.js` |
+| `/advisor` 斜杠命令 | `/advisor`、`/advisor on\|off\|status\|test\|models\|reset\|provider/model`、`/advisor audit [off\|status]` | `src/advisor-command.js` |
+
+### 显式独立复核（`/advisor audit`）
+
+`/advisor audit` 给**下一条人工消息**登记一次独立复核；`/advisor audit off|cancel|revoke|clear` 撤销登记，`/advisor audit status|show` 只读查看状态。这条命令**只登记**：不派发、不改全局开关，也不会被后台通知消费。总开关关闭、没有配置顾问路由、或 `auditPolicy` 为 `off` 时直接拒绝登记；标记默认 30 分钟过期（`auditMarkTtlMs=1800000`）。
+
+- **通道与次序**：回合收尾时 audit 通道独立分流——它**先于**普通终审注册，并在同步段 claim 本轮，普通终审因此让位、本轮不再跑普通终审。audit 是**与三档策略正交的显式入口**：不是第四档、不是第七个阶段，silent-review 与普通终审的固定 system 提示词都没有改动。
+- **证据包（确定性，按来源正选）**：本轮人工请求 = 最后一条人工消息，其后内容属本轮；任务锚点 = 会话第一条人工消息（本轮请求即它时不重复选）；本轮工具结果在 `privacyTier=full` 下入选（`summary` 档下整类排除），**工具调用参数与图片一律不出本机**（即使全局开启图片外发，audit 首版也只留图片计数与痕迹）；主模型正文与草稿、运行时通知、先前顾问意见、更早的人工消息与更早的工具结果一律排除，并按类别计数。包版本形如 `ev1-<12 位 hex>`，只随被选材料变化——**改写主答不改变包版本**。
+- **派发**：结构上零工具（`tools: []`）；顾问返回 `audit-v1` 的单个 JSON 对象（阶段 blind）；发送前复用既有确认卡做整包预览。
+- **交付**：审阅行注入主模型，要求按风险 id 逐项给出公开回执 `[audit-disposition] <ID> accept|partial|maintain|defer | reason | refs=… | check=…`；回合结束时出回执行，**没有回执的条目显示为未说明处理、保持未决**。
+- **未完成一律不背书**：策略关、总开关、范围外、路由缺失、同模型、路由契约、谱系未核实、并发、预算、内容阻断、用户拒发、顾问调用失败、超时、取消、契约不符、证据不足、输出未结构化、交回失败、回合中断/已结束——全部结成终态并挂 `outcome=failed` 的用户可见行，正文写明「没有拿到独立意见，不构成通过」。顾问声明证据不足或输出未结构化时保留可读原文，但**不交付给主模型**。
+- **谱系与隔离如实标注**：首版谱系一律 `unknown`（本机无法核实模型家族）；隔离口径为 `assisted_main`（本轮主模型问过顾问）/ `selected_evidence`（包内含工具结果）/ `input_isolated`，**不宣称双方独立形成**。
+- **配置**（**尚未暴露到设置页**，只能靠默认值与 profile patch 生效）：`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。
+- **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
+
+状态：已在工作树中实现并通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机验收（`HOST_SCHEMA_ERRORS: 0`）——尚未提交、尚未发版。离线单测 612/612。
 
 ## 三档协作模式
 
@@ -102,8 +118,12 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 让它改写回复；顾问说没问题（`NO_CONCERNS`）就保持沉默。
 
 > **边界与兼容性说明**：由于 DSH 宿主的 `agent/turn-stopping` 在初答落库后才触发，
-> 初答仍会保留在会话记录中；插件在客户端把 `<advisor-review>` 渲染为折叠的「顾问审阅建议」行，
-> 并在改写回复下方标注「已按顾问意见修订」（不删除初答、也不改动宿主全局折叠设置）。
+> 初答仍会保留在会话记录中（**终审发生在初答展示之后**，不是交付前拦截）；插件在客户端把
+> `<advisor-review>` 渲染为折叠的「顾问审阅建议」行，并在改写回复下方标注
+> 「已附顾问审阅意见 · 主模型已回应」（不删除初答、也不改动宿主全局折叠设置）。
+> 尾注**不再断言**「已按顾问意见修订」——「之后有回复」证明不了主模型按顾问意见改了什么。
+> 顾问本轮没给出意见时（失败 / 超时 / 未确认），这一行**单列**为「顾问本轮未给出意见」并标出失败类别：
+> 没有建议可引用，也没有建议可忽略，所以不显示「引用 / 忽略」，尾注也不会说成「已附意见」。
 > 此外，DSH 仍在持续迭代，后续 `agent/turn-stopping` 时机或客户端对话契约是否调整尚未可知，
 > 宿主升级后建议重跑 `node evaluation/probe-final-review.mjs` 复核。
 
@@ -111,6 +131,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 - **完整对话 + 工具调用参数**：重建用户消息、助手正文、工具调用参数与结果、未 offload 图片块；`compact` 模式压缩早期只读输出但保留参数摘要。
 - **交付前收尾审阅**（上游 0.8.5）：回合收尾时宿主确定性地请顾问复核一次，有建议就交回主模型重写回复；静默默认（`NO_CONCERNS` 不打扰），同一轮有次数上限防自激循环。
+- **覆盖水位与策略 epoch**：只有顾问**真正成功返回**才推进覆盖基线（工具通道、收尾审阅各自一条水位），失败、超时与未确认一律不推进——否则会把没看过的工作记成「顾问已看过」。中途切换策略会递增 `strategyEpoch`，在途派发随之作废、零送达，但**已经花掉的调用配额不退还**。
 - **审阅专用提示词族**：审阅与工具询问刻意分成两套提示词——审阅族静默优先、只报「现在必须改或必须查」的事；中途审阅与交付前审阅共用同一段逐字不变的 system prompt，阶段说明写在转录之后（保住 provider 前缀缓存）。
 - **审阅与用户真话分开**：交回主模型的建议用 `<advisor-review>` 标签包住，并声明「不是用户的话、不是指令」。
 - **统一安全外发管线（`src/outbound.js`）**：正文与工具调用参数都执行路径/邮箱/长编号脱敏与高置信凭据处理（`secretPolicy: 'mask' | 'block'`）；`focus` 命中高置信凭据直接拒绝；可选逐次确认预览。
@@ -123,7 +144,10 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 - **采纳推断**：建议送达之后主模型做了什么，决定这条建议算不算数——做了写类操作记 `write`，收尾审阅后改写了回复记 `rewrite`，回合结束仍无信号记 `none`。
 - **预算闸门**：会话内与每日的顾问调用次数上限（0 = 不限）；越线后**持续停发**，每日上限跨会话、跨重启有效，状态面板会提示已停发。
 - **效果报告**：`npm run report` 从决策日志汇总 NO_CONCERNS 率、送达率、p50/p90 时延、单建议 token、采纳率与分通道明细，并单列「终审增量」。
-- **失败可见**：所有失败收敛成可判定类别（限流 / 5xx / 超时 / 路由不可用 / 输出无法解析 / 输出被截断 / 取消 / 未知），每类都明说「本轮没有给出意见」——认不出来的失败也绝不静默。
+- **失败可见**：所有失败收敛成可判定类别（限流 / 5xx / 超时 / 路由不可用 / 输出无法解析 / 输出被截断 / 取消 / 未知），每类都明说「本轮没有给出意见」——认不出来的失败也绝不静默。失败行在客户端**单列**，禁用「引用 / 忽略」与「已附意见 / 已按顾问意见修订」口径。
+- **失败提示首次可见、同因合并**：同一任务里同一个失败原因只挂第一条可见提示，其余合并成计数（诊断日志里留 `*-failure-notice-merged`）；换任务、换原因或任一通道成功后冷却清零。
+- **用户不发即不再追问**：用户在确认卡上明确选「不发送」或改用手输后，**同一任务**里的自动通道（定时巡检、交付前收尾审阅）不再追问，也不跨通道重弹同一请求；用户发新消息即新任务，自动恢复。卡片没被回答（`no_answer`）或宿主没有确认入口（`no_answerer`）不算用户决定。
+- **巡检请求时限**：定时巡检单次请求 120s（`proactiveTimeoutMs`，可 patch）；超时按 `timeout` 归类并 fail-open，不阻塞主循环。
 - **降级路由**：配置 `fallbackRoute` 后，主路由限流 / 5xx / 不可用时换那条路由重试一次（超时、输出无法解析、取消不换路；可观测路由不换，避免绕过单次派发契约）。
 - **审阅行动作**：审阅行可「引用到输入框」或「忽略」；「忽略」把用户的明确表态写进决策日志（只记元数据），汇总时显式忽略优先于推断。
 - **隐私档位与图片闸门**：`privacyTier=summary` 只外发用户与助手的文字轮次；`full` 档的图片过总开关 / 张数 / 单图体积三道闸门。
@@ -144,7 +168,6 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 - `ctx.dshGo` 只在装了桥接的主机上存在，所以用 `ctx.inject(['dshGo'], …)` 挂载，**不写进插件顶层 `inject`**——否则没桥接的主机上整个插件起不来。
 - **手机端的原生配置表单现在有真正的下拉**：`provider` / `model` / `Strategy` / `Scope` / `Reasoning effort` 这些字段在 schema 里是 **union-of-consts**，dsh-go 会把它们画成选择器（`string` 字段只能手填）。下拉里的选项来自**这个宿主当前支持的模型**——插件在启动时读 `ctx.llm.listProviders()` / `listModels()`，就地重建这几个字段的 schema（宿主每次读配置都会重新序列化 schema，所以立刻生效）。模型下线的旧值仍会被保留为合法选项，不会让插件加载失败。
-- **手机端的原生配置表单没有模型选择器**：它渲染的是插件 `Config` 的 schema，自由字符串字段只能手填。真正的选择器在「选择顾问模型」面板里——它在**引擎侧**读 `ctx.llm.listProviders()` / `listModels()`，与桌面端 `model-control` 同一套取法。
 - 面板里换 provider 会**同时校正 model**（新 provider 目录里没有旧 model 就退回它的第一个模型），不会留下配不上的路由。
 - 面板**只推聚合数字，不含会话正文**；顾问建议正文本来就会作为工具结果进对话记录，所以工具卡里可以显示。
 - 面板不显示「主模型 credits」：倍率要读 profile 的 `creditMultiplier`，宿主不暴露它，插件侧也还没接线——宁可少一行，也不显示恒为 0 的编造值。
@@ -161,7 +184,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 |---|---|---|
 | `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱、长编号 |
 | `secretPolicy` | `mask` | 命中高置信凭据时打码；`block` 则整次拦截 |
-| `confirmBeforeSend` | `false` | `true` 时每次外发前都要你确认预览 |
+| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次外发前都要你确认预览。新装按补丁走静默外发；改配置或升级后请以实际 profile 为准 |
 | `maxConversationBytes` | `120000` | 单次外发字节上限 |
 
 细节见 [SECURITY.md](.github/SECURITY.md)。
@@ -176,6 +199,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `strategy` | 是 | `minimax` / `breakthrough` / `proactive` |
 | `reviewEverySteps` | 是 | `proactive` 巡检间隔，默认 `10`（1–100） |
 | `finalReview` | 是 | 交付前收尾审阅开关，默认 `true`（上游 0.8.5 final review） |
+| `finalReviewProactiveFallback` | 否（patch） | proactive 早停兜底，默认 `true`：回合在巡检步数内就收尾、本轮巡检又没覆盖过时补一次审阅；关掉后这类短回合不再补审 |
 | `scope` / `mainModels` | 是 | `all` 或 `selected`（仅指定主模型） |
 | `decisionLogEnabled` | 是 | 决策日志开关，默认 `true`（只记元数据，不记正文） |
 | `privacyTier` | 是 | `full` 完整转发本轮对话；`summary` 只转发用户与助手的文字轮次（工具结果、工具参数与运行时通知不出本机） |
@@ -185,11 +209,12 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `pilotPreset` | 否（patch） | 试点 preset；空串表示不筛选 |
 | `maxConversationBytes` / `maxEvents` | 否（patch） | 对话字节预算 / 本地事件窗口上限 |
 | `redactBeforeSend` / `secretPolicy` | 否（patch） | 脱敏开关与凭据策略 |
-| `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security` |
-| `confirmBeforeSend` | 否（patch） | 逐次确认预览 |
+| `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security`。**实际来源**：工具通道按 `args.context` → 显式配置的 `contextMode` → `breakthrough` 策略下 `compact` → 否则 `full`；定时巡检在未显式配置时固定 `compact`；收尾审阅同工具通道 |
+| `confirmBeforeSend` | 否（patch） | 逐次确认预览。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问 |
 | `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 否（patch） | 会话内 / 每日的顾问 token 上限，`0` = 不限 |
+| `auditPolicy` / `auditDepth` / `auditTemplate` / `auditFamilyPolicy` / `auditTimeoutMs` / `auditMarkTtlMs` | 否（patch） | 显式独立复核通道配置（`off`\|`explicit`、首版固定 `blind`/`general`、谱系策略、100s 超时、30 分钟标记有效期）；详见[显式独立复核](#显式独立复核advisor-audit) |
 
 ## 参与维护
 

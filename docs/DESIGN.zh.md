@@ -65,10 +65,15 @@
 | `src/delivery.js` | 工具语义分类（写类 / 只读 / 挂起 / 未知）、三类交付判定（`final` / `answer` / `interim`）、防零写入谎报与二审显式产物变更判定 |
 | `src/review.js` | 审阅专用提示词族的阶段说明（巡检 / 产物交付 / 纯只读回答 / 二审聚焦）、`NO_CONCERNS` 结局解析、`<advisor-review>` 标签与首轮增量更正指令 |
 | `src/final-review.js` | `agent/turn-stopping` 交付前收尾审阅引擎（上游 `createFinalReviewHook` 的 DSH 落点）与防环守卫 |
+| `src/audit.js` | 显式独立复核通道：登记、回合收尾独立分流、交回主模型、处置回执收集与用户可见终态行 |
+| `src/audit-protocol.js` | `audit-v1` 输出契约、严格解析与主模型处置回执解析 |
+| `src/evidence-pack.js` | 按来源正选审计证据包、包版本与可见的遗漏计数 |
+| `src/dispatch.js` | 共用单次派发：确认卡、发送前的版本复核与预算预留 |
+| `src/turn-guard.js` | 三通道共用的取消与版本守卫（派发前、写覆盖前、提交前三个复核点） |
 | `src/probe.js` | 连通性探活、`POST /plugins/consult-advisor/test` 与只读 `GET /plugins/consult-advisor/stats`（含来源/CSRF 校验） |
 | `src/advisor-protocol.js` | 散文建议解析（单外层围栏剥离、O(1) 字节截断、中英文 verdict 归类） |
 | `src/advisor-client.js` | 独立路由单次派发、有界消费、跨厂商多模态降级重试 |
-| `src/advisor-state.js` | 会话级模型覆盖表（`/advisor provider/model`） |
+| `src/advisor-state.js` | 会话级模型覆盖表（`/advisor provider/model`）与 audit 登记状态机（标记 / 认领 / 交付 / 撤销） |
 | `src/advisor-command.js` | `/advisor` 斜杠命令（含 `test` 与会话级轻量统计展示） |
 | `src/route-observer.js` | `antigravity` 单次派发 / 零原生工具契约观测 |
 | `src/consent.js` | 外发确认预览与哈希防篡改 |
@@ -102,7 +107,7 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（407/407）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、UI 交互、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
+- **离线验证**：`npm test`（612/612）与 `npm run check` 全绿，覆盖三档策略、交付前收尾审阅（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、显式独立复核通道（`audit-v1`）、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活、全局/会话统计、在途活动追踪、UI 交互、失败行单列与提示合并、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
 - **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
   - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。
@@ -131,3 +136,71 @@
   - **隐私档位与图片闸门**（`privacyTier` / `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes`）：`summary` 档在扫描与脱敏**之前**就丢掉工具结果、工具参数与运行时通知（图片也一并丢，因为承诺是「只发对话文字」）；`full` 档的图片过三道闸门（总开关 → 张数 → 单图体积），被丢的图只是不发，正文里的 `[image]` 占位仍在。
   - **focus 上限显式化**（`src/tool.js`）：删掉 `.slice(0, 500)` 的静默截断。上限改为去首尾空白后 2048 个 Unicode 码点，工具描述与参数描述同步明示；超限直接 `not_applicable` + `focus_too_long`，不发送、不计次、不回显原文。
   - **截断可见性**（`src/conversation.js` / `src/outbound.js`）：单条消息 24KB、工具参数 2KB、锚点压预算被截时，载荷头部加语言无关声明；`omitted` 与 `clipped` / `compacted` 按**最终保留的转录消息**去重计数（`compactedMessages` 是 `clippedMessages` 的子集），三路诊断均已接入。用户改稿被截时留痕并透传 `payloadTruncated`。响应超长时**先收下已收到的正文**再标 `truncated`，不再整段丢弃。
+
+- **失败显示与提示合并（P0-1c，2026-12-12 已落地，552/552 单测绿）**：
+  - **失败行单列**（`client-src/review-row.js` / `i18n.js` / `styles.js`）：结局判定**结构化优先**——`source.outcome` → 摘要里的 `outcome=` → 正文标记（`<failure kind="…">` / `[Partial review:`）→ 兜底按「有建议」。失败行标题是「顾问本轮未给出意见」并标出失败类别，**不渲染**「引用 / 忽略」（没有建议可引用，也没有建议可供用户表态）；审阅不完整的行标「审阅不完整」。
+  - **尾注不再误标**：turnTail 只说「已附顾问审阅意见 · 主模型已回应」，失败行说「顾问本轮未给出意见」并给原因；**彻底移除**「已按顾问意见修订」——「之后有助手回复」证明不了主模型按顾问意见改了什么（`data-revised` 一并去掉，改记 `data-outcome` / `data-responded` / `data-failures`）。
+  - **失败提示首次可见、同因合并**（`runtime.noteFailureNotice` / `clearFailureNotice`）：按「任务（人工输入代次）+ 失败类别」去重，同一任务里同一原因只挂第一条可见提示，其余合并成计数并写诊断（`final-review:failure-notice-merged` / `proactive:failure-notice-merged`）。复位三条：新人工输入、换失败类别、任一通道成功返回（恢复后清冷却）。
+  - **用户不发即不再追问**（`dispatch.isUserDeclined` + `runtime.noteUserDeclined` / `autoChannelDeclined`）：只有确认卡上选「不发送」（`not_selected`）与改用手输（`custom_answer`）算**用户决定**；同一任务里定时巡检与收尾审阅直接跳过（诊断 `proactive:declined-suppressed` / `final-review:declined-suppressed`），不跨通道重弹同一请求；用户发新消息即新任务，自动恢复。`no_answer` / `no_answerer` 不是用户决定，自动通道照常尝试。
+  - **口径补全**：巡检单次请求 120s（`proactiveTimeoutMs`）；覆盖水位只在顾问真正成功返回后推进，中途切策略递增 `strategyEpoch` 作废在途派发但**不退配额**；`confirmBeforeSend` 代码默认 `true`、安装补丁写 `false`，`contextMode` 按通道取不同默认（工具 / 收尾审阅按 `breakthrough` 走 `compact`，巡检未显式配置时固定 `compact`）；终审发生在**初答展示之后**（宿主 `turn-stopping` 时机），`finalReviewProactiveFallback` 是 proactive 的早停兜底开关。
+
+---
+
+## 显式独立复核（`audit-v1`）：协议与通道
+
+显式独立复核是**与三档策略正交的入口**：不是第四档、不是第七个阶段，`silent-review` 与普通终审的固定 system 提示词都没有改动。
+
+### 命令与登记
+
+- `/advisor audit` 给**下一条人工消息**登记一次独立复核；`/advisor audit off|cancel|revoke|clear` 撤销登记；`/advisor audit status|show` 只读查看状态。
+- 这条命令**只登记**：不派发、不改全局开关，也不会被后台通知消费。
+- 总开关关闭、没有配置顾问路由、或 `auditPolicy` 为 `off` 时直接拒绝登记。标记在 `auditMarkTtlMs`（默认 `1800000`，即 30 分钟）后过期。
+
+### 通道与次序
+
+audit 钩子在 `agent/turn-stopping` 上**先于**普通终审钩子注册，并在**同步段**认领本轮（`src/advisor-state.js` 的 `createAuditState`）。普通终审随后让位（诊断 `final-review:yield-to-audit`），本轮不再跑普通终审。audit 这一轮由自己的观察器收口：`user/message` 认领标记（新的人工消息会让上一轮的复核作废），`assistant/message` 收集逐项回执，`turn/end` 挂出回执行。
+
+### 证据包（`src/evidence-pack.js`）
+
+选择规则只看来源，是确定性的：
+
+- 本轮人工请求 = **最后**一条人工消息，其后内容属本轮；
+- 任务锚点 = 会话**第一条**人工消息（本轮请求即它时不重复选）；
+- 本轮**工具结果在 `privacyTier=full` 下入选（`summary` 档下整类排除），工具调用参数与图片一律不出本机**（即使全局开启图片外发，audit 首版也只留图片计数与痕迹）；
+- 主模型正文与草稿、运行时通知、先前顾问意见、更早的人工消息与更早的工具结果一律排除，并按类别计数。
+
+包版本形如 `ev1-<12 位 hex>`：只对被选条目取 SHA-256 前缀。换掉任何一条被选证据它就变，**主模型改写自己的答复它不变**（主答根本不在包里）。包头只说明「本包是什么、不是什么」并列出被排除的计数；选完之后被上下文窗口裁掉的证据逐个列出（`droppedEvidenceIds`）。
+
+### 派发与协议（`src/audit-protocol.js`）
+
+- 派发结构上零工具（`tools: []`）；顾问一旦发出工具调用，输出即判为无效。
+- 顾问必须返回 `audit-v1` 契约（阶段 `blind`）的单个 JSON 对象：首选判断与最强竞争解释、不可漏的风险、关键缺口、可推翻条件与时间窗口。
+- 发送前复用既有确认卡做整包预览（`src/dispatch.js` + `src/consent.js`）；`confirmBeforeSend` 语义不变。
+- 证据包走统一外发管线（脱敏、凭据策略、字节预算）。
+
+### 交付与处置回执
+
+审阅行注入主模型，要求按风险 id 逐项给出公开回执：`[audit-disposition] <ID> accept|partial|maintain|defer | reason | refs=… | check=…`。回合结束时挂出回执行；没有回执的条目显示为**未说明处理**并保持未决，本轮终态为 `resolved` 或 `unresolved`。
+
+### 未完成一律不背书
+
+所有未完成路径都结成终态，并挂 `outcome=failed` 的用户可见行，正文写明「没有拿到独立意见，不构成通过」：`policy_off`、`advisor_disabled`、`out_of_scope`、`route_missing`、`not_applicable`（顾问就是主模型）、`route_blocked`、`family_unverified`、`busy`、`budget_exhausted`、`blocked_content`、`declined`、`confirmation_timeout`、`not_confirmed`、`advisor_failed`、`timeout`、`cancelled`、`superseded`、`invalid_output`、`insufficient_evidence`、`unstructured_output`、`handoff_failed`、`no_evidence`、`interrupted`。顾问声明证据不足或输出未结构化时，保留可读原文给用户看，但**不交付给主模型**，也不产生风险 id。
+
+### 谱系与隔离
+
+首版一律把谱系记为 `unknown`（本机拿不到模型家族证明），绝不宣称双方独立形成判断。隔离口径标注为 `assisted_main`（本轮主模型问过顾问）/ `selected_evidence`（包内含工具结果）/ `input_isolated`。
+
+### 决策日志
+
+audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeAuditMeta`）：协议、阶段、隔离与谱系枚举、非负计数、partial 原因枚举、终态原因，以及证据包版本（本身就是哈希）。意见正文与任何被排除的内容都不落盘。
+
+### 配置与首版范围
+
+`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。**这些都还没暴露到设置页**：只能靠默认值与 profile patch 生效。
+
+首版不做：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
+
+### 状态
+
+- 已在工作树中实现并通过实机验收——尚未提交、尚未发版。
+- 离线单测 612/612（`tests/audit.test.js` 35 条），覆盖登记流程、回合收尾独立分流与普通终审让位、确定性证据包及其版本（含 `summary` 档、图片剥离、窗口裁剪与 `agy_tool` 桥接拆包）、`audit-v1` 契约与处置回执、宿主事件回调重入 `session.append` 退微任务，以及核心未完成路径与改题作废边界；并已通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机端到端验收（`HOST_SCHEMA_ERRORS: 0`）。
