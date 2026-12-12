@@ -49,13 +49,85 @@ function extractAdviceBody(text) {
 }
 
 function parseReviewSummaryMeta(summary) {
-  if (typeof summary !== 'string') return { route: '', outcome: 'advice' }
+  if (typeof summary !== 'string') return { route: '', outcome: 'advice', hasOutcome: false, unresolved: null }
   var routeMatch = summary.match(/route=([^,)\s]+)/)
   var outcomeMatch = summary.match(/outcome=([^,)\s]+)/)
+  var unresolvedMatch = summary.match(/unresolved=(\d+)/)
   return {
     route: routeMatch ? routeMatch[1] : '',
     outcome: outcomeMatch ? outcomeMatch[1] : 'advice',
+    hasOutcome: outcomeMatch !== null,
+    unresolved: unresolvedMatch ? Number(unresolvedMatch[1]) : null,
   }
+}
+
+/**
+ * 从正文里读出失败类别（`<failure kind="...">`，由 `src/review.js` 写入）。
+ * @param {unknown} text 消息正文。
+ * @returns {string} 失败类别；没有则空串。
+ */
+function extractFailureKind(text) {
+  if (typeof text !== 'string') return ''
+  var match = text.match(/<failure\s+kind="([^"\r\n]{1,64})"/)
+  return match ? match[1] : ''
+}
+
+/**
+ * 取出失败提示的正文（`<failure>` 与 `</failure>` 之间），没有就返回空串。
+ * @param {unknown} text 消息正文。
+ * @returns {string} 失败说明。
+ */
+function extractFailureBody(text) {
+  if (typeof text !== 'string') return ''
+  var open = text.indexOf('<failure')
+  var close = text.lastIndexOf('</failure>')
+  if (open === -1 || close <= open) return ''
+  var tagEnd = text.indexOf('>', open)
+  if (tagEnd === -1 || tagEnd >= close) return ''
+  return text.slice(tagEnd + 1, close).trim()
+}
+
+/**
+ * 判定这一行的结局：**结构化优先，兼容旧文本**。
+ *
+ * 顺序固定：
+ * 1. `source.outcome`（宿主透传的结构化结局）；
+ * 2. `source.summary` 里的 `outcome=`（现行 notice 摘要，语言无关）；
+ * 3. 正文标记：`<failure kind=…>` → 失败；`[Partial review:` → 不完整；
+ * 4. 都没有就按「有建议」处理（老版本只发过建议）。
+ *
+ * 失败与不完整必须与「有建议」分开：把「顾问没应答」显示成「已附意见」，
+ * 用户就会把一次调用失败读成「顾问看过没问题」。
+ * @param {object} source 消息的 source 对象。
+ * @param {string} text 消息正文。
+ * @returns {{outcome: string, failureKind: string}} 结局与失败类别。
+ */
+function resolveReviewOutcome(source, text) {
+  var structured = source && typeof source.outcome === 'string' ? source.outcome.trim() : ''
+  var failureKind = extractFailureKind(text)
+  var meta = parseReviewSummaryMeta(source && typeof source.summary === 'string' ? source.summary : '')
+  var unresolved = source && typeof source.unresolved === 'number' && Number.isFinite(source.unresolved) && source.unresolved >= 0
+    ? Math.floor(source.unresolved)
+    : meta.unresolved
+  if (structured === 'disposition' || (structured === 'audit' && meta.outcome === 'disposition')) {
+    return { outcome: 'disposition', failureKind: '', unresolved: unresolved }
+  }
+  if (structured === 'audit') {
+    return { outcome: 'audit', failureKind: '', unresolved: unresolved }
+  }
+  if (structured === 'failed' || structured === 'partial' || structured === 'advice' || structured === 'no_concerns') {
+    return { outcome: structured, failureKind: failureKind, unresolved: null }
+  }
+  if (meta.hasOutcome && (meta.outcome === 'failed' || meta.outcome === 'partial' || meta.outcome === 'audit' || meta.outcome === 'disposition')) {
+    return { outcome: meta.outcome, failureKind: failureKind, unresolved: unresolved }
+  }
+  if (failureKind !== '' || (typeof text === 'string' && text.indexOf('</failure>') !== -1)) {
+    return { outcome: 'failed', failureKind: failureKind, unresolved: null }
+  }
+  if (typeof text === 'string' && text.indexOf('[Partial review:') !== -1) {
+    return { outcome: 'partial', failureKind: '', unresolved: null }
+  }
+  return { outcome: meta.outcome, failureKind: '', unresolved: null }
 }
 
 /**
@@ -112,14 +184,23 @@ function createAdvisorReviewDefinition() {
       var source = data.source || {}
       var text = extractMessageText(data.content)
       var meta = parseReviewSummaryMeta(source.summary)
+      var resolved = resolveReviewOutcome(source, text)
+      var adviceBody = extractAdviceBody(text)
+      var failureBody = resolved.outcome === 'failed' ? extractFailureBody(text) : ''
       return {
         id: String(data.id),
         seq: event.seq,
         time: event.time,
         route: meta.route,
-        outcome: meta.outcome,
+        outcome: resolved.outcome,
+        failureKind: resolved.failureKind,
+        unresolved: resolved.unresolved,
+        failed: resolved.outcome === 'failed',
+        partial: resolved.outcome === 'partial',
         summary: typeof source.summary === 'string' ? source.summary : '',
-        advice: extractAdviceBody(text),
+        // 失败行显示的是**失败原因**，不是「建议」：正文里没有 `<advice>`，
+        // 硬套建议解析会把运行时声明当成顾问意见展示出来。
+        advice: failureBody !== '' ? failureBody : adviceBody,
         decisionId: extractDecisionId(source),
       }
     },
@@ -189,7 +270,12 @@ function hasPostReviewAssistant(snapshot, turnNumber) {
     var node = snapshot.nodes.get(keys[i])
     if (!node) continue
     nodes.push(node)
-    if (node.kind === ADVISOR_REVIEW_NODE_KIND && typeof node.anchorSeq === 'number' && node.anchorSeq > lastReviewSeq) {
+    // 处置回执行挂在 turn/end 之后，不是等待主模型回应的意见行；计算「主模型是否回应过」时跳过它。
+    var nodeOutcome = node.data && typeof node.data.outcome === 'string' ? node.data.outcome : ''
+    if (node.kind === ADVISOR_REVIEW_NODE_KIND
+      && nodeOutcome !== 'disposition'
+      && typeof node.anchorSeq === 'number'
+      && node.anchorSeq > lastReviewSeq) {
       lastReviewSeq = node.anchorSeq
     }
   }
@@ -205,6 +291,22 @@ function hasPostReviewAssistant(snapshot, turnNumber) {
     }
   }
   return false
+}
+
+function countAdvisorReviewFailures(snapshot, turnNumber) {
+  if (!snapshot || !snapshot.locations || typeof snapshot.locations.getTurn !== 'function' || !snapshot.nodes) {
+    return 0
+  }
+  var keys = snapshot.locations.getTurn(turnNumber)
+  if (!keys || typeof keys.length !== 'number') return 0
+  var failed = 0
+  for (var i = 0; i < keys.length; i++) {
+    var node = snapshot.nodes.get(keys[i])
+    if (node && node.kind === ADVISOR_REVIEW_NODE_KIND && node.data && node.data.outcome === 'failed') {
+      failed += 1
+    }
+  }
+  return failed
 }
 
 function createAdvisorReviewComponents(deps) {
@@ -253,8 +355,30 @@ function createAdvisorReviewComponents(deps) {
     var lang = useLang()
     var data = props && props.node && props.node.data ? props.node.data : null
     if (!data) return null
+    var outcome = typeof data.outcome === 'string' && data.outcome !== '' ? data.outcome : 'advice'
+    // 失败行**单列**：标题说「本轮未给出意见」，不给「引用 / 忽略」——
+    // 没有建议可引用，也没有一条建议可供用户表态忽略。
+    var failed = outcome === 'failed'
+    var partial = outcome === 'partial'
+    var isAudit = outcome === 'audit'
+    var isDisposition = outcome === 'disposition'
+    var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
     var bodyText = data.advice || data.summary || ''
     var preview = firstLinePreview(bodyText, 88)
+    var titleText = failed
+      ? lang.reviewRowFailedTitle
+      : partial
+        ? lang.reviewRowPartialTitle
+        : isAudit
+          ? lang.reviewRowAuditTitle
+          : isDisposition ? lang.reviewRowDispositionTitle : lang.reviewRowTitle
+    var auditBadge = ''
+    if ((isAudit || isDisposition) && unresolved !== null) {
+      auditBadge = unresolved > 0
+        ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+        : (isDisposition ? lang.reviewRowAllResolved : '')
+    }
+    var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
     // 「忽略」需要关联令牌（决策 id）；没有令牌就不显示这个按钮——
     // 不能让用户点一个注定挂不上的动作。
     var decisionId = typeof data.decisionId === 'string' ? data.decisionId : ''
@@ -310,8 +434,10 @@ function createAdvisorReviewComponents(deps) {
       : ''
 
     return h('div', {
-      className: 'ca-reviewRow',
+      className: failed ? 'ca-reviewRow ca-reviewRowFailed'
+        : partial ? 'ca-reviewRow ca-reviewRowPartial' : 'ca-reviewRow',
       'data-advisor-review-row': data.id || 'true',
+      'data-advisor-review-outcome': outcome,
       'data-open': open ? 'true' : undefined,
     },
     h('button', {
@@ -321,9 +447,20 @@ function createAdvisorReviewComponents(deps) {
       onClick: function () { setOpen(!open) },
     },
     renderReviewIcon(14),
-    h('span', { className: 'ca-reviewTitle' }, lang.reviewRowTitle),
+    h('span', { className: 'ca-reviewTitle' }, titleText),
     data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
+    auditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+    auditBadge !== '' ? h('span', {
+      className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
+      'data-advisor-audit-unresolved': String(unresolved),
+    }, auditBadge) : null,
+    failed && failureKind !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+    failed && failureKind !== '' ? h('span', {
+      className: 'ca-reviewFailureKind',
+      'data-advisor-review-failure-kind': failureKind,
+      title: failureKind,
+    }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
     !open && preview ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     !open && preview ? h('span', { className: 'ca-reviewPreview' }, preview) : null,
     renderChevron(open)),
@@ -331,7 +468,7 @@ function createAdvisorReviewComponents(deps) {
       className: 'ca-reviewBody',
       'data-advisor-review-body': 'true',
     }, bodyText) : null,
-    open && (decisionId !== '' || bodyText !== '') ? h('div', {
+    open && !failed && !isDisposition && (decisionId !== '' || bodyText !== '') ? h('div', {
       className: 'ca-reviewActions',
       'data-advisor-review-actions': 'true',
     },
@@ -363,9 +500,12 @@ function createAdvisorReviewComponents(deps) {
     var keysStr = hasTurn
       ? props.useChat(function (snapshot) { return selectAdvisorReviewKeys(snapshot, turnNumber) })
       : ''
-    var revised = hasTurn
+    var responded = hasTurn
       ? props.useChat(function (snapshot) { return hasPostReviewAssistant(snapshot, turnNumber) })
       : false
+    var failedCount = hasTurn
+      ? props.useChat(function (snapshot) { return countAdvisorReviewFailures(snapshot, turnNumber) })
+      : 0
     var parts = keysStr ? keysStr.split('\n') : []
     var lastKey = parts.length > 0 ? parts[parts.length - 1] : ''
     var latestNode = hasTurn
@@ -377,24 +517,67 @@ function createAdvisorReviewComponents(deps) {
     if (!hasTurn || !keysStr || !latestNode || !latestNode.data) return null
     var data = latestNode.data
     var adviceText = data.advice || data.summary || ''
+    var outcome = typeof data.outcome === 'string' && data.outcome !== '' ? data.outcome : 'advice'
+    var failed = outcome === 'failed'
+    var partial = outcome === 'partial'
+    var isAudit = outcome === 'audit'
+    var isDisposition = outcome === 'disposition'
+    var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
+    var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
+    // 尾注**不许把失败说成已附意见**：失败与不完整各有自己的口径，
+    // 「已按顾问意见修订」这类断言一律不再出现——「之后有助手回复」只说明主模型
+    // 回应过，证明不了它按顾问意见改了什么。
+    var labelText = failed
+      ? lang.reviewTailFailed
+      : partial
+        ? lang.reviewTailPartial
+        : isAudit
+          ? lang.reviewTailAudit
+          : isDisposition ? lang.reviewTailDisposition : lang.reviewTailReceived
+    var tailAuditBadge = ''
+    if ((isAudit || isDisposition) && unresolved !== null) {
+      tailAuditBadge = unresolved > 0
+        ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+        : (isDisposition ? lang.reviewRowAllResolved : '')
+    }
+    var respondedText = !failed && responded ? lang.reviewTailResponded : ''
+    var failuresChip = failedCount > 0 && !failed
+      ? lang.reviewTailFailuresCount.replace('{n}', String(failedCount))
+      : ''
 
     return h('div', {
-      className: 'ca-revisionTail',
+      className: failed ? 'ca-revisionTail ca-revisionTailFailed' : 'ca-revisionTail',
       'data-advisor-revision-tail': 'true',
-      'data-revised': revised ? 'true' : 'false',
+      'data-outcome': outcome,
+      'data-responded': responded ? 'true' : 'false',
+      'data-failures': String(failedCount),
     },
     h('div', { className: 'ca-revisionHeader' },
     renderReviewIcon(13),
-    h('span', { className: 'ca-revisionLabel' }, revised ? lang.reviewTailRevised : lang.reviewTailReceived),
+    h('span', { className: 'ca-revisionLabel' }, labelText),
+    tailAuditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+    tailAuditBadge !== '' ? h('span', {
+      className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-revisionRoute',
+      'data-advisor-tail-unresolved': String(unresolved),
+    }, tailAuditBadge) : null,
+    respondedText ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+    respondedText ? h('span', { className: 'ca-revisionResponded' }, respondedText) : null,
     data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     data.route ? h('span', { className: 'ca-revisionRoute', title: data.route }, data.route) : null,
+    failed && failureKind !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+    failed && failureKind !== '' ? h('span', {
+      className: 'ca-reviewFailureKind',
+      'data-advisor-review-failure-kind': failureKind,
+      title: failureKind,
+    }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
     parts.length > 1 ? h('span', { className: 'ca-revisionCount' }, '×' + parts.length) : null,
+    failuresChip ? h('span', { className: 'ca-revisionFailures' }, failuresChip) : null,
     adviceText ? h('button', {
       type: 'button',
       className: 'ca-revisionToggle',
       'aria-expanded': open,
       onClick: function () { setOpen(!open) },
-    }, open ? lang.reviewTailHide : lang.reviewTailShow) : null),
+    }, open ? lang.reviewTailHide : (failed ? lang.reviewTailShowReason : lang.reviewTailShow)) : null),
     open && adviceText ? h('div', {
       className: 'ca-revisionBody',
       'data-advisor-revision-body': 'true',

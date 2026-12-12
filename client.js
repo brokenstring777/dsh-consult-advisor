@@ -53,6 +53,14 @@ window.__ModuleLoader__.load({
         finalReviewOn: '已开启',
         finalReviewOff: '已关闭',
         reviewRowTitle: '顾问审阅建议',
+        reviewRowPartialTitle: '顾问审阅建议（审阅不完整）',
+        reviewRowFailedTitle: '顾问本轮未给出意见',
+        reviewRowAuditTitle: '独立复核意见',
+        reviewRowDispositionTitle: '独立复核处置回执',
+        reviewRowUnresolved: '未决 {n} 项',
+        reviewRowAllResolved: '全部已回应',
+        reviewRowFailureKind: '原因',
+        reviewRowFailureSep: '：',
         reviewActionIgnore: '忽略',
         reviewActionQuote: '引用到输入框',
         reviewActionIgnored: '已忽略',
@@ -60,9 +68,15 @@ window.__ModuleLoader__.load({
         reviewActionQuoted: '已引用到输入框',
         reviewActionPending: '处理中…',
         reviewActionFailed: '操作失败',
-        reviewTailRevised: '已按顾问意见修订',
         reviewTailReceived: '已附顾问审阅意见',
+        reviewTailPartial: '已附顾问意见（审阅不完整）',
+        reviewTailFailed: '顾问本轮未给出意见',
+        reviewTailAudit: '已附独立复核意见',
+        reviewTailDisposition: '独立复核回执',
+        reviewTailResponded: '主模型已回应',
+        reviewTailFailuresCount: '本轮另有 {n} 次未完成',
         reviewTailShow: '查看建议',
+        reviewTailShowReason: '查看原因',
         reviewTailHide: '收起',
         stepsUnit: '步',
         scope: '生效范围',
@@ -94,6 +108,19 @@ window.__ModuleLoader__.load({
         statsFinalReview: '交付前审阅',
         statsFinalAdviceLabel: '有建议',
         statsFinalSilentLabel: '无需改',
+        statsBudgetStopped: '已达预算上限，顾问已暂停外发',
+        statsActivityTitle: '在途活动',
+        statsActivityActive: '活跃',
+        statsActivityQuiet: '安静（仍在途）',
+        statsActivityThinking: '推理中',
+        statsActivityOutput: '输出中',
+        statsActivityConnecting: '连接中',
+        statsActivityClosing: '收尾中',
+        statsActivityTimeoutActive: '超时前仍有活动',
+        statsActivityTimeoutUnobserved: '超时前未观察到活动',
+        statsBudgetDay: '每日上限',
+        statsBudgetSession: '会话上限',
+        statsUnknownUsageLabel: '次用量未知',
         allProviders: '全部',
         searchPlaceholder: '搜索顾问模型…',
         searchEmpty: '没有匹配的模型。',
@@ -130,6 +157,7 @@ window.__ModuleLoader__.load({
         capsuleStatsPrefix: '本会话 ',
         capsuleStatsCalls: ' 次',
         capsuleStatsEmpty: '本会话尚无顾问调用',
+        capsuleBudgetStopped: '已达预算上限',
         capsuleClose: '关闭面板',
         heroReadyPrefix: '顾问已就绪 · ',
         heroPausedPrefix: '已暂停（记住上次：',
@@ -217,6 +245,14 @@ window.__ModuleLoader__.load({
         finalReviewOn: 'On',
         finalReviewOff: 'Off',
         reviewRowTitle: 'Advisor review',
+        reviewRowPartialTitle: 'Advisor review (incomplete)',
+        reviewRowFailedTitle: 'Advisor gave no advice this turn',
+        reviewRowAuditTitle: 'Independent audit',
+        reviewRowDispositionTitle: 'Audit disposition',
+        reviewRowUnresolved: '{n} unresolved',
+        reviewRowAllResolved: 'all addressed',
+        reviewRowFailureKind: 'Reason',
+        reviewRowFailureSep: ': ',
         reviewActionIgnore: 'Ignore',
         reviewActionQuote: 'Quote to input',
         reviewActionIgnored: 'Ignored',
@@ -224,9 +260,15 @@ window.__ModuleLoader__.load({
         reviewActionQuoted: 'Quoted to input',
         reviewActionPending: 'Working…',
         reviewActionFailed: 'Action failed',
-        reviewTailRevised: 'Revised after advisor review',
         reviewTailReceived: 'Advisor review attached',
+        reviewTailPartial: 'Advisor advice attached (incomplete review)',
+        reviewTailFailed: 'Advisor gave no advice this turn',
+        reviewTailAudit: 'Independent audit attached',
+        reviewTailDisposition: 'Audit disposition',
+        reviewTailResponded: 'main model responded',
+        reviewTailFailuresCount: '{n} more incomplete this turn',
         reviewTailShow: 'View advice',
+        reviewTailShowReason: 'View reason',
         reviewTailHide: 'Hide',
         stepsUnit: 'steps',
         scope: 'Active main models',
@@ -258,6 +300,19 @@ window.__ModuleLoader__.load({
         statsFinalReview: 'Final review',
         statsFinalAdviceLabel: 'advice',
         statsFinalSilentLabel: 'silent',
+        statsBudgetStopped: 'Budget cap reached — advisor paused',
+        statsActivityTitle: 'In-flight activity',
+        statsActivityActive: 'Active',
+        statsActivityQuiet: 'Quiet (still in flight)',
+        statsActivityThinking: 'Thinking',
+        statsActivityOutput: 'Output',
+        statsActivityConnecting: 'Connecting',
+        statsActivityClosing: 'Closing',
+        statsActivityTimeoutActive: 'Activity before timeout',
+        statsActivityTimeoutUnobserved: 'No observed activity before timeout',
+        statsBudgetDay: 'daily cap',
+        statsBudgetSession: 'session cap',
+        statsUnknownUsageLabel: 'unknown usage',
         allProviders: 'All',
         searchPlaceholder: 'Search advisor models…',
         searchEmpty: 'No matching models.',
@@ -294,6 +349,7 @@ window.__ModuleLoader__.load({
         capsuleStatsPrefix: 'This chat ',
         capsuleStatsCalls: ' calls',
         capsuleStatsEmpty: 'No calls in this chat yet',
+        capsuleBudgetStopped: 'Budget cap reached',
         capsuleClose: 'Close panel',
         heroReadyPrefix: 'Advisor ready · ',
         heroPausedPrefix: 'Paused (last: ',
@@ -509,6 +565,10 @@ window.__ModuleLoader__.load({
       '.ca-menuCheck{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-state-business-primary,#4c78ff)}',
       '.ca-menuNotice{flex:none;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11px;line-height:15px;padding:4px 6px}',
       '.ca-reviewRow{min-width:0;margin:2px 0}',
+      '.ca-reviewRowFailed .ca-reviewTitle{color:var(--dsw-alias-state-danger,#b42318)}',
+      '.ca-reviewRowFailed .ca-reviewIcon{color:var(--dsw-alias-state-danger,#b42318)}',
+      '.ca-reviewRowPartial .ca-reviewTitle{color:var(--dsw-alias-state-warning,#9a6700)}',
+      '.ca-reviewFailureKind{flex:none;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px}',
       '.ca-reviewRowBtn{display:flex;align-items:center;width:100%;min-width:0;gap:6px;padding:0;border:0;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));text-align:left;cursor:pointer}',
       '.ca-reviewRowBtn:hover{color:var(--dsw-alias-label-primary,inherit)}',
       '.ca-reviewIcon{flex:none;color:var(--dsw-alias-state-business-primary,#4c78ff)}',
@@ -525,6 +585,9 @@ window.__ModuleLoader__.load({
       '.ca-revisionTail{display:flex;flex-direction:column;gap:6px;padding:7px 10px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.18));border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.04));font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#4b5563)}',
       '.ca-revisionHeader{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}',
       '.ca-revisionLabel{font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-revisionTailFailed .ca-revisionLabel{color:var(--dsw-alias-state-danger,#b42318)}',
+      '.ca-revisionResponded{color:var(--dsw-alias-label-tertiary,#6b7280)}',
+      '.ca-revisionFailures{color:var(--dsw-alias-state-warning,#9a6700);font-variant-numeric:tabular-nums}',
       '.ca-revisionRoute{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280)}',
       '.ca-revisionCount{color:var(--dsw-alias-label-tertiary,#6b7280);font-variant-numeric:tabular-nums}',
       '.ca-revisionToggle{margin-left:auto;padding:1px 8px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.24));border-radius:999px;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:11.5px;line-height:18px;cursor:pointer}',
@@ -1095,6 +1158,7 @@ window.__ModuleLoader__.load({
       var mutateOps = deps.mutateOps
       var renderCatalogBrowser = deps.renderCatalogBrowser
       var renderEffortStrip = deps.renderEffortStrip
+      var fetchStats = deps.fetchStats
 
       function renderStatsBody(t, statsState) {
         if (statsState.status === 'idle') return null
@@ -1105,8 +1169,41 @@ window.__ModuleLoader__.load({
           return h('div', { className: 'ca-probeResult ca-probePending', role: 'status', 'data-stats-status': 'unavailable' }, t.statsUnavailable)
         }
         var g = statsState.data
+        var activities = g && Array.isArray(g.activeRequests) ? g.activeRequests : []
+        var activityRows = activities.map(function (item) {
+          var activityLabel = item.activity === 'quiet' ? t.statsActivityQuiet : t.statsActivityActive
+          var phaseLabel = item.phase === 'thinking' ? t.statsActivityThinking
+            : item.phase === 'output' ? t.statsActivityOutput
+              : item.phase === 'closing' ? t.statsActivityClosing : t.statsActivityConnecting
+          var timeoutLabel = item.timeoutClass === 'timed_out_active' ? t.statsActivityTimeoutActive
+            : item.timeoutClass === 'timed_out_unobserved' ? t.statsActivityTimeoutUnobserved : ''
+          return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
+            h('span', { className: 'ca-activityPhase' }, phaseLabel),
+            h('span', { className: 'ca-activityState' }, activityLabel),
+            h('span', { className: 'ca-activityMeta' }, item.channel + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
+            timeoutLabel ? h('span', { className: 'ca-activityTimeout' }, timeoutLabel) : null)
+        })
+        var budgetExceeded = Boolean(g && g.budget && g.budget.exceeded === true)
+        var budgetScope = budgetExceeded
+          ? (g.budget.dayTripped || g.budget.scope === 'day' ? t.statsBudgetDay : t.statsBudgetSession)
+          : ''
+        var budgetBanner = budgetExceeded
+          ? h('div', {
+            className: 'ca-probeResult ca-probeFail',
+            role: 'status',
+            'data-budget-exceeded': 'true',
+          }, t.statsBudgetStopped + (budgetScope !== '' ? ' · ' + budgetScope : ''))
+          : null
+        var activityPanel = activities.length > 0
+          ? h('div', { className: 'ca-activityPanel', 'data-activity-count': String(activities.length) },
+            h('div', { className: 'ca-popSectionHead' }, t.statsActivityTitle),
+            activityRows)
+          : null
         if (!g || typeof g.totalCalls !== 'number' || g.totalCalls <= 0) {
-          return h('div', { className: 'ca-hint', role: 'status', 'data-stats-status': 'empty' }, t.statsEmpty)
+          return h('div', { 'data-stats-status': 'empty' },
+            budgetBanner,
+            activityPanel,
+            h('div', { className: 'ca-hint', role: 'status' }, t.statsEmpty))
         }
         var avgMs = g.totalCalls > 0 ? (g.totalDurationMs / g.totalCalls) : 0
         var callSubParts = [
@@ -1116,7 +1213,12 @@ window.__ModuleLoader__.load({
         if (g.proactiveCalls > 0) callSubParts.push(g.proactiveCalls + ' ' + t.statsProactiveLabel)
         if (g.sessionCount > 0) callSubParts.push(g.sessionCount + ' ' + t.statsSessionsLabel)
         var tokenValue = g.hasUsage ? (String(g.inputTokens || 0) + ' / ' + String(g.outputTokens || 0)) : '—'
-        var tokenSub = g.hasUsage && typeof g.totalTokens === 'number' ? ('total ' + g.totalTokens) : ''
+        var tokenSubParts = []
+        if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push('total ' + g.totalTokens)
+        if (typeof g.usageUnknownCalls === 'number' && g.usageUnknownCalls > 0) {
+          tokenSubParts.push(String(g.usageUnknownCalls) + ' ' + t.statsUnknownUsageLabel)
+        }
+        var tokenSub = tokenSubParts.join(' · ')
         var lastParts = [g.lastStatus || '—']
         if (g.lastVerdict) lastParts.push(g.lastVerdict)
         var lastSubParts = []
@@ -1139,31 +1241,34 @@ window.__ModuleLoader__.load({
           if ((g.finalReviewNoConcerns || 0) > 0) finalSubParts.push(g.finalReviewNoConcerns + ' ' + t.statsFinalSilentLabel)
         }
 
-        return h('div', { className: 'ca-statsGrid', 'data-stats-status': 'ready' },
-          h('div', { className: 'ca-statTile' },
-            h('div', { className: 'ca-statLabel' }, t.statsCalls),
-            h('div', { className: 'ca-statValue' }, String(g.totalCalls)),
-            h('div', { className: 'ca-statSub' }, callSubParts.join(' · '))),
-          h('div', { className: 'ca-statTile' },
-            h('div', { className: 'ca-statLabel' }, t.statsAvgLatency),
-            h('div', { className: 'ca-statValue' }, formatDurationMs(avgMs)),
-            h('div', { className: 'ca-statSub' }, formatDurationMs(g.totalDurationMs || 0))),
-          h('div', { className: 'ca-statTile' },
-            h('div', { className: 'ca-statLabel' }, t.statsTokens),
-            h('div', { className: 'ca-statValue' }, tokenValue),
-            tokenSub ? h('div', { className: 'ca-statSub' }, tokenSub) : null),
-          h('div', { className: 'ca-statTile' },
-            h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
-            h('div', { className: 'ca-statValue' }, mainValue),
-            mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
-          h('div', { className: 'ca-statTile' },
-            h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
-            h('div', { className: 'ca-statValue' }, String(finalCalls)),
-            finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
-          h('div', { className: 'ca-statTile' },
-            h('div', { className: 'ca-statLabel' }, t.statsLast),
-            h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),
-            lastSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, lastSubParts.join(' · ')) : null))
+        return h('div', { 'data-stats-status': 'ready' },
+          budgetBanner,
+          activityPanel,
+          h('div', { className: 'ca-statsGrid' },
+            h('div', { className: 'ca-statTile' },
+              h('div', { className: 'ca-statLabel' }, t.statsCalls),
+              h('div', { className: 'ca-statValue' }, String(g.totalCalls)),
+              h('div', { className: 'ca-statSub' }, callSubParts.join(' · '))),
+            h('div', { className: 'ca-statTile' },
+              h('div', { className: 'ca-statLabel' }, t.statsAvgLatency),
+              h('div', { className: 'ca-statValue' }, formatDurationMs(avgMs)),
+              h('div', { className: 'ca-statSub' }, formatDurationMs(g.totalDurationMs || 0))),
+            h('div', { className: 'ca-statTile' },
+              h('div', { className: 'ca-statLabel' }, t.statsTokens),
+              h('div', { className: 'ca-statValue' }, tokenValue),
+              tokenSub ? h('div', { className: 'ca-statSub' }, tokenSub) : null),
+            h('div', { className: 'ca-statTile' },
+              h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
+              h('div', { className: 'ca-statValue' }, mainValue),
+              mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
+            h('div', { className: 'ca-statTile' },
+              h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
+              h('div', { className: 'ca-statValue' }, String(finalCalls)),
+              finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
+            h('div', { className: 'ca-statTile' },
+              h('div', { className: 'ca-statLabel' }, t.statsLast),
+              h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),
+              lastSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, lastSubParts.join(' · ')) : null)))
       }
 
       return function AdvisorSection() {
@@ -1239,6 +1344,19 @@ window.__ModuleLoader__.load({
         var statsStateHook = useState({ status: 'idle', data: null })
         var statsState = statsStateHook[0]
         var setStatsState = statsStateHook[1]
+
+        useEffect(function () {
+          if (!remoteReady || statsState.status !== 'ready' || !statsState.data || !Array.isArray(statsState.data.activeRequests) || statsState.data.activeRequests.length === 0) return
+          var live = true
+          if (typeof setInterval !== 'function') return
+          var timer = setInterval(function () {
+            fetchStats().then(function (result) {
+              if (!live || !result || result.ok !== true || !result.global || typeof result.global !== 'object') return
+              setStatsState({ status: 'ready', data: result.global })
+            })
+          }, 1000)
+          return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
+        }, [remoteReady, statsState.status, statsState.data && statsState.data.activeRequests ? statsState.data.activeRequests.length : 0])
 
         useEffect(function () {
           if (!remoteReady) return
@@ -1890,6 +2008,7 @@ window.__ModuleLoader__.load({
       var useRemoteReady = deps.useRemoteReady
       var getForm = deps.getForm
       var loadCatalog = deps.loadCatalog
+      var fetchStats = deps.fetchStats
       var valueOf = deps.valueOf
       var mutateOps = deps.mutateOps
       var write = deps.write
@@ -2010,20 +2129,37 @@ window.__ModuleLoader__.load({
         }, [remoteReady, open])
 
         useEffect(function () {
-          if (!open) return
+          if (!open || typeof fetchStats !== 'function') return
           var live = true
-          fetchStats(sessionId).then(function (result) {
-            if (!live) return
-            if (result && result.ok === true) {
-              var target = (result.session && typeof result.session === 'object') ? result.session : result.global
-              if (target && typeof target === 'object') {
-                setStatsState({ status: 'ready', data: target })
-                return
+          var timer = null
+          var inFlight = false
+          var hasSuccess = false
+          var refresh = function () {
+            if (!live || inFlight) return
+            inFlight = true
+            fetchStats(sessionId).then(function (result) {
+              if (!live) return
+              if (result && result.ok === true) {
+                var target = (result.session && typeof result.session === 'object') ? result.session : result.global
+                if (target && typeof target === 'object') {
+                  hasSuccess = true
+                  setStatsState({ status: 'ready', data: target })
+                }
+              } else if (!hasSuccess) {
+                setStatsState({ status: 'unavailable', data: null })
               }
-            }
-            setStatsState({ status: 'unavailable', data: null })
-          })
-          return function () { live = false }
+            }).catch(function () {
+              if (live && !hasSuccess) setStatsState({ status: 'unavailable', data: null })
+            }).then(function () {
+              inFlight = false
+              if (live && typeof setTimeout === 'function') timer = setTimeout(refresh, 1000)
+            })
+          }
+          refresh()
+          return function () {
+            live = false
+            if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer)
+          }
         }, [open, sessionId])
 
         useEffect(function () {
@@ -2504,7 +2640,23 @@ window.__ModuleLoader__.load({
           }
 
           var footerText = ''
+          var activityNode = null
+          var capsuleBudgetExceeded = false
+          if (statsState.status === 'ready' && statsState.data && Array.isArray(statsState.data.activeRequests)) {
+            var activeRequests = statsState.data.activeRequests
+            if (activeRequests.length > 0) {
+              activityNode = h('div', { className: 'ca-popSection ca-activitySection', 'data-activity-count': activeRequests.length },
+                h('div', { className: 'ca-popSectionHead' }, t.statsActivityTitle),
+                activeRequests.map(function (item) {
+                  var stateLabel = item.activity === 'quiet' ? t.statsActivityQuiet : t.statsActivityActive
+                  return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
+                    h('span', { className: 'ca-activityState' }, stateLabel),
+                    h('span', { className: 'ca-activityMeta' }, (item.channel || '') + ' · ' + (item.route || '') + ' · ' + formatDurationMs(item.elapsedMs || 0)))
+                }))
+            }
+          }
           if (statsState.status === 'ready' && statsState.data) {
+            capsuleBudgetExceeded = Boolean(statsState.data.budget && statsState.data.budget.exceeded === true)
             var calls = typeof statsState.data.totalCalls === 'number' ? statsState.data.totalCalls : 0
             if (calls > 0) {
               var parts = [t.capsuleStatsPrefix + calls + t.capsuleStatsCalls]
@@ -2514,9 +2666,10 @@ window.__ModuleLoader__.load({
               if (typeof statsState.data.totalTokens === 'number' && statsState.data.totalTokens > 0) {
                 parts.push(statsState.data.totalTokens + ' tok')
               }
+              if (capsuleBudgetExceeded) parts.push(t.capsuleBudgetStopped)
               footerText = parts.join(' · ')
             } else {
-              footerText = t.capsuleStatsEmpty
+              footerText = capsuleBudgetExceeded ? t.capsuleBudgetStopped : t.capsuleStatsEmpty
             }
           }
 
@@ -2535,9 +2688,14 @@ window.__ModuleLoader__.load({
           },
           h('div', { className: 'ca-popHeader' }, headerLeft, headerRight),
           bodyNode,
+          activityNode,
           footerText !== '' && pane === 'home'
-            ? h('div', { className: 'ca-popFooter', 'data-capsule-stats': 'true' },
-              h('span', null, footerText))
+            ? h('div', {
+              className: 'ca-popFooter',
+              'data-capsule-stats': 'true',
+              'data-budget-exceeded': capsuleBudgetExceeded ? 'true' : undefined,
+            },
+            h('span', null, footerText))
             : null)
 
           popoverNode = typeof createPortal === 'function' && typeof document !== 'undefined' && document.body
@@ -2627,13 +2785,85 @@ window.__ModuleLoader__.load({
     }
 
     function parseReviewSummaryMeta(summary) {
-      if (typeof summary !== 'string') return { route: '', outcome: 'advice' }
+      if (typeof summary !== 'string') return { route: '', outcome: 'advice', hasOutcome: false, unresolved: null }
       var routeMatch = summary.match(/route=([^,)\s]+)/)
       var outcomeMatch = summary.match(/outcome=([^,)\s]+)/)
+      var unresolvedMatch = summary.match(/unresolved=(\d+)/)
       return {
         route: routeMatch ? routeMatch[1] : '',
         outcome: outcomeMatch ? outcomeMatch[1] : 'advice',
+        hasOutcome: outcomeMatch !== null,
+        unresolved: unresolvedMatch ? Number(unresolvedMatch[1]) : null,
       }
+    }
+
+    /**
+     * 从正文里读出失败类别（`<failure kind="...">`，由 `src/review.js` 写入）。
+     * @param {unknown} text 消息正文。
+     * @returns {string} 失败类别；没有则空串。
+     */
+    function extractFailureKind(text) {
+      if (typeof text !== 'string') return ''
+      var match = text.match(/<failure\s+kind="([^"\r\n]{1,64})"/)
+      return match ? match[1] : ''
+    }
+
+    /**
+     * 取出失败提示的正文（`<failure>` 与 `</failure>` 之间），没有就返回空串。
+     * @param {unknown} text 消息正文。
+     * @returns {string} 失败说明。
+     */
+    function extractFailureBody(text) {
+      if (typeof text !== 'string') return ''
+      var open = text.indexOf('<failure')
+      var close = text.lastIndexOf('</failure>')
+      if (open === -1 || close <= open) return ''
+      var tagEnd = text.indexOf('>', open)
+      if (tagEnd === -1 || tagEnd >= close) return ''
+      return text.slice(tagEnd + 1, close).trim()
+    }
+
+    /**
+     * 判定这一行的结局：**结构化优先，兼容旧文本**。
+     *
+     * 顺序固定：
+     * 1. `source.outcome`（宿主透传的结构化结局）；
+     * 2. `source.summary` 里的 `outcome=`（现行 notice 摘要，语言无关）；
+     * 3. 正文标记：`<failure kind=…>` → 失败；`[Partial review:` → 不完整；
+     * 4. 都没有就按「有建议」处理（老版本只发过建议）。
+     *
+     * 失败与不完整必须与「有建议」分开：把「顾问没应答」显示成「已附意见」，
+     * 用户就会把一次调用失败读成「顾问看过没问题」。
+     * @param {object} source 消息的 source 对象。
+     * @param {string} text 消息正文。
+     * @returns {{outcome: string, failureKind: string}} 结局与失败类别。
+     */
+    function resolveReviewOutcome(source, text) {
+      var structured = source && typeof source.outcome === 'string' ? source.outcome.trim() : ''
+      var failureKind = extractFailureKind(text)
+      var meta = parseReviewSummaryMeta(source && typeof source.summary === 'string' ? source.summary : '')
+      var unresolved = source && typeof source.unresolved === 'number' && Number.isFinite(source.unresolved) && source.unresolved >= 0
+        ? Math.floor(source.unresolved)
+        : meta.unresolved
+      if (structured === 'disposition' || (structured === 'audit' && meta.outcome === 'disposition')) {
+        return { outcome: 'disposition', failureKind: '', unresolved: unresolved }
+      }
+      if (structured === 'audit') {
+        return { outcome: 'audit', failureKind: '', unresolved: unresolved }
+      }
+      if (structured === 'failed' || structured === 'partial' || structured === 'advice' || structured === 'no_concerns') {
+        return { outcome: structured, failureKind: failureKind, unresolved: null }
+      }
+      if (meta.hasOutcome && (meta.outcome === 'failed' || meta.outcome === 'partial' || meta.outcome === 'audit' || meta.outcome === 'disposition')) {
+        return { outcome: meta.outcome, failureKind: failureKind, unresolved: unresolved }
+      }
+      if (failureKind !== '' || (typeof text === 'string' && text.indexOf('</failure>') !== -1)) {
+        return { outcome: 'failed', failureKind: failureKind, unresolved: null }
+      }
+      if (typeof text === 'string' && text.indexOf('[Partial review:') !== -1) {
+        return { outcome: 'partial', failureKind: '', unresolved: null }
+      }
+      return { outcome: meta.outcome, failureKind: '', unresolved: null }
     }
 
     /**
@@ -2690,14 +2920,23 @@ window.__ModuleLoader__.load({
           var source = data.source || {}
           var text = extractMessageText(data.content)
           var meta = parseReviewSummaryMeta(source.summary)
+          var resolved = resolveReviewOutcome(source, text)
+          var adviceBody = extractAdviceBody(text)
+          var failureBody = resolved.outcome === 'failed' ? extractFailureBody(text) : ''
           return {
             id: String(data.id),
             seq: event.seq,
             time: event.time,
             route: meta.route,
-            outcome: meta.outcome,
+            outcome: resolved.outcome,
+            failureKind: resolved.failureKind,
+            unresolved: resolved.unresolved,
+            failed: resolved.outcome === 'failed',
+            partial: resolved.outcome === 'partial',
             summary: typeof source.summary === 'string' ? source.summary : '',
-            advice: extractAdviceBody(text),
+            // 失败行显示的是**失败原因**，不是「建议」：正文里没有 `<advice>`，
+            // 硬套建议解析会把运行时声明当成顾问意见展示出来。
+            advice: failureBody !== '' ? failureBody : adviceBody,
             decisionId: extractDecisionId(source),
           }
         },
@@ -2767,7 +3006,12 @@ window.__ModuleLoader__.load({
         var node = snapshot.nodes.get(keys[i])
         if (!node) continue
         nodes.push(node)
-        if (node.kind === ADVISOR_REVIEW_NODE_KIND && typeof node.anchorSeq === 'number' && node.anchorSeq > lastReviewSeq) {
+        // 处置回执行挂在 turn/end 之后，不是等待主模型回应的意见行；计算「主模型是否回应过」时跳过它。
+        var nodeOutcome = node.data && typeof node.data.outcome === 'string' ? node.data.outcome : ''
+        if (node.kind === ADVISOR_REVIEW_NODE_KIND
+          && nodeOutcome !== 'disposition'
+          && typeof node.anchorSeq === 'number'
+          && node.anchorSeq > lastReviewSeq) {
           lastReviewSeq = node.anchorSeq
         }
       }
@@ -2783,6 +3027,22 @@ window.__ModuleLoader__.load({
         }
       }
       return false
+    }
+
+    function countAdvisorReviewFailures(snapshot, turnNumber) {
+      if (!snapshot || !snapshot.locations || typeof snapshot.locations.getTurn !== 'function' || !snapshot.nodes) {
+        return 0
+      }
+      var keys = snapshot.locations.getTurn(turnNumber)
+      if (!keys || typeof keys.length !== 'number') return 0
+      var failed = 0
+      for (var i = 0; i < keys.length; i++) {
+        var node = snapshot.nodes.get(keys[i])
+        if (node && node.kind === ADVISOR_REVIEW_NODE_KIND && node.data && node.data.outcome === 'failed') {
+          failed += 1
+        }
+      }
+      return failed
     }
 
     function createAdvisorReviewComponents(deps) {
@@ -2831,8 +3091,30 @@ window.__ModuleLoader__.load({
         var lang = useLang()
         var data = props && props.node && props.node.data ? props.node.data : null
         if (!data) return null
+        var outcome = typeof data.outcome === 'string' && data.outcome !== '' ? data.outcome : 'advice'
+        // 失败行**单列**：标题说「本轮未给出意见」，不给「引用 / 忽略」——
+        // 没有建议可引用，也没有一条建议可供用户表态忽略。
+        var failed = outcome === 'failed'
+        var partial = outcome === 'partial'
+        var isAudit = outcome === 'audit'
+        var isDisposition = outcome === 'disposition'
+        var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
         var bodyText = data.advice || data.summary || ''
         var preview = firstLinePreview(bodyText, 88)
+        var titleText = failed
+          ? lang.reviewRowFailedTitle
+          : partial
+            ? lang.reviewRowPartialTitle
+            : isAudit
+              ? lang.reviewRowAuditTitle
+              : isDisposition ? lang.reviewRowDispositionTitle : lang.reviewRowTitle
+        var auditBadge = ''
+        if ((isAudit || isDisposition) && unresolved !== null) {
+          auditBadge = unresolved > 0
+            ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+            : (isDisposition ? lang.reviewRowAllResolved : '')
+        }
+        var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
         // 「忽略」需要关联令牌（决策 id）；没有令牌就不显示这个按钮——
         // 不能让用户点一个注定挂不上的动作。
         var decisionId = typeof data.decisionId === 'string' ? data.decisionId : ''
@@ -2888,8 +3170,10 @@ window.__ModuleLoader__.load({
           : ''
 
         return h('div', {
-          className: 'ca-reviewRow',
+          className: failed ? 'ca-reviewRow ca-reviewRowFailed'
+            : partial ? 'ca-reviewRow ca-reviewRowPartial' : 'ca-reviewRow',
           'data-advisor-review-row': data.id || 'true',
+          'data-advisor-review-outcome': outcome,
           'data-open': open ? 'true' : undefined,
         },
         h('button', {
@@ -2899,9 +3183,20 @@ window.__ModuleLoader__.load({
           onClick: function () { setOpen(!open) },
         },
         renderReviewIcon(14),
-        h('span', { className: 'ca-reviewTitle' }, lang.reviewRowTitle),
+        h('span', { className: 'ca-reviewTitle' }, titleText),
         data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
+        auditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        auditBadge !== '' ? h('span', {
+          className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
+          'data-advisor-audit-unresolved': String(unresolved),
+        }, auditBadge) : null,
+        failed && failureKind !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        failed && failureKind !== '' ? h('span', {
+          className: 'ca-reviewFailureKind',
+          'data-advisor-review-failure-kind': failureKind,
+          title: failureKind,
+        }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
         !open && preview ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         !open && preview ? h('span', { className: 'ca-reviewPreview' }, preview) : null,
         renderChevron(open)),
@@ -2909,7 +3204,7 @@ window.__ModuleLoader__.load({
           className: 'ca-reviewBody',
           'data-advisor-review-body': 'true',
         }, bodyText) : null,
-        open && (decisionId !== '' || bodyText !== '') ? h('div', {
+        open && !failed && !isDisposition && (decisionId !== '' || bodyText !== '') ? h('div', {
           className: 'ca-reviewActions',
           'data-advisor-review-actions': 'true',
         },
@@ -2941,9 +3236,12 @@ window.__ModuleLoader__.load({
         var keysStr = hasTurn
           ? props.useChat(function (snapshot) { return selectAdvisorReviewKeys(snapshot, turnNumber) })
           : ''
-        var revised = hasTurn
+        var responded = hasTurn
           ? props.useChat(function (snapshot) { return hasPostReviewAssistant(snapshot, turnNumber) })
           : false
+        var failedCount = hasTurn
+          ? props.useChat(function (snapshot) { return countAdvisorReviewFailures(snapshot, turnNumber) })
+          : 0
         var parts = keysStr ? keysStr.split('\n') : []
         var lastKey = parts.length > 0 ? parts[parts.length - 1] : ''
         var latestNode = hasTurn
@@ -2955,24 +3253,67 @@ window.__ModuleLoader__.load({
         if (!hasTurn || !keysStr || !latestNode || !latestNode.data) return null
         var data = latestNode.data
         var adviceText = data.advice || data.summary || ''
+        var outcome = typeof data.outcome === 'string' && data.outcome !== '' ? data.outcome : 'advice'
+        var failed = outcome === 'failed'
+        var partial = outcome === 'partial'
+        var isAudit = outcome === 'audit'
+        var isDisposition = outcome === 'disposition'
+        var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
+        var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
+        // 尾注**不许把失败说成已附意见**：失败与不完整各有自己的口径，
+        // 「已按顾问意见修订」这类断言一律不再出现——「之后有助手回复」只说明主模型
+        // 回应过，证明不了它按顾问意见改了什么。
+        var labelText = failed
+          ? lang.reviewTailFailed
+          : partial
+            ? lang.reviewTailPartial
+            : isAudit
+              ? lang.reviewTailAudit
+              : isDisposition ? lang.reviewTailDisposition : lang.reviewTailReceived
+        var tailAuditBadge = ''
+        if ((isAudit || isDisposition) && unresolved !== null) {
+          tailAuditBadge = unresolved > 0
+            ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+            : (isDisposition ? lang.reviewRowAllResolved : '')
+        }
+        var respondedText = !failed && responded ? lang.reviewTailResponded : ''
+        var failuresChip = failedCount > 0 && !failed
+          ? lang.reviewTailFailuresCount.replace('{n}', String(failedCount))
+          : ''
 
         return h('div', {
-          className: 'ca-revisionTail',
+          className: failed ? 'ca-revisionTail ca-revisionTailFailed' : 'ca-revisionTail',
           'data-advisor-revision-tail': 'true',
-          'data-revised': revised ? 'true' : 'false',
+          'data-outcome': outcome,
+          'data-responded': responded ? 'true' : 'false',
+          'data-failures': String(failedCount),
         },
         h('div', { className: 'ca-revisionHeader' },
         renderReviewIcon(13),
-        h('span', { className: 'ca-revisionLabel' }, revised ? lang.reviewTailRevised : lang.reviewTailReceived),
+        h('span', { className: 'ca-revisionLabel' }, labelText),
+        tailAuditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        tailAuditBadge !== '' ? h('span', {
+          className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-revisionRoute',
+          'data-advisor-tail-unresolved': String(unresolved),
+        }, tailAuditBadge) : null,
+        respondedText ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        respondedText ? h('span', { className: 'ca-revisionResponded' }, respondedText) : null,
         data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         data.route ? h('span', { className: 'ca-revisionRoute', title: data.route }, data.route) : null,
+        failed && failureKind !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
+        failed && failureKind !== '' ? h('span', {
+          className: 'ca-reviewFailureKind',
+          'data-advisor-review-failure-kind': failureKind,
+          title: failureKind,
+        }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
         parts.length > 1 ? h('span', { className: 'ca-revisionCount' }, '×' + parts.length) : null,
+        failuresChip ? h('span', { className: 'ca-revisionFailures' }, failuresChip) : null,
         adviceText ? h('button', {
           type: 'button',
           className: 'ca-revisionToggle',
           'aria-expanded': open,
           onClick: function () { setOpen(!open) },
-        }, open ? lang.reviewTailHide : lang.reviewTailShow) : null),
+        }, open ? lang.reviewTailHide : (failed ? lang.reviewTailShowReason : lang.reviewTailShow)) : null),
         open && adviceText ? h('div', {
           className: 'ca-revisionBody',
           'data-advisor-revision-body': 'true',
@@ -3154,6 +3495,7 @@ window.__ModuleLoader__.load({
           useRemoteReady: useRemoteReady,
           getForm: function () { return handles.form },
           loadCatalog: loadCatalog,
+          fetchStats: fetchStats,
           valueOf: valueOf,
           mutateOps: mutateOps,
           write: write,

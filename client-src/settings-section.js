@@ -13,6 +13,7 @@ function createAdvisorSection(deps) {
   var mutateOps = deps.mutateOps
   var renderCatalogBrowser = deps.renderCatalogBrowser
   var renderEffortStrip = deps.renderEffortStrip
+  var fetchStats = deps.fetchStats
 
   function renderStatsBody(t, statsState) {
     if (statsState.status === 'idle') return null
@@ -23,8 +24,41 @@ function createAdvisorSection(deps) {
       return h('div', { className: 'ca-probeResult ca-probePending', role: 'status', 'data-stats-status': 'unavailable' }, t.statsUnavailable)
     }
     var g = statsState.data
+    var activities = g && Array.isArray(g.activeRequests) ? g.activeRequests : []
+    var activityRows = activities.map(function (item) {
+      var activityLabel = item.activity === 'quiet' ? t.statsActivityQuiet : t.statsActivityActive
+      var phaseLabel = item.phase === 'thinking' ? t.statsActivityThinking
+        : item.phase === 'output' ? t.statsActivityOutput
+          : item.phase === 'closing' ? t.statsActivityClosing : t.statsActivityConnecting
+      var timeoutLabel = item.timeoutClass === 'timed_out_active' ? t.statsActivityTimeoutActive
+        : item.timeoutClass === 'timed_out_unobserved' ? t.statsActivityTimeoutUnobserved : ''
+      return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
+        h('span', { className: 'ca-activityPhase' }, phaseLabel),
+        h('span', { className: 'ca-activityState' }, activityLabel),
+        h('span', { className: 'ca-activityMeta' }, item.channel + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
+        timeoutLabel ? h('span', { className: 'ca-activityTimeout' }, timeoutLabel) : null)
+    })
+    var budgetExceeded = Boolean(g && g.budget && g.budget.exceeded === true)
+    var budgetScope = budgetExceeded
+      ? (g.budget.dayTripped || g.budget.scope === 'day' ? t.statsBudgetDay : t.statsBudgetSession)
+      : ''
+    var budgetBanner = budgetExceeded
+      ? h('div', {
+        className: 'ca-probeResult ca-probeFail',
+        role: 'status',
+        'data-budget-exceeded': 'true',
+      }, t.statsBudgetStopped + (budgetScope !== '' ? ' · ' + budgetScope : ''))
+      : null
+    var activityPanel = activities.length > 0
+      ? h('div', { className: 'ca-activityPanel', 'data-activity-count': String(activities.length) },
+        h('div', { className: 'ca-popSectionHead' }, t.statsActivityTitle),
+        activityRows)
+      : null
     if (!g || typeof g.totalCalls !== 'number' || g.totalCalls <= 0) {
-      return h('div', { className: 'ca-hint', role: 'status', 'data-stats-status': 'empty' }, t.statsEmpty)
+      return h('div', { 'data-stats-status': 'empty' },
+        budgetBanner,
+        activityPanel,
+        h('div', { className: 'ca-hint', role: 'status' }, t.statsEmpty))
     }
     var avgMs = g.totalCalls > 0 ? (g.totalDurationMs / g.totalCalls) : 0
     var callSubParts = [
@@ -34,7 +68,12 @@ function createAdvisorSection(deps) {
     if (g.proactiveCalls > 0) callSubParts.push(g.proactiveCalls + ' ' + t.statsProactiveLabel)
     if (g.sessionCount > 0) callSubParts.push(g.sessionCount + ' ' + t.statsSessionsLabel)
     var tokenValue = g.hasUsage ? (String(g.inputTokens || 0) + ' / ' + String(g.outputTokens || 0)) : '—'
-    var tokenSub = g.hasUsage && typeof g.totalTokens === 'number' ? ('total ' + g.totalTokens) : ''
+    var tokenSubParts = []
+    if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push('total ' + g.totalTokens)
+    if (typeof g.usageUnknownCalls === 'number' && g.usageUnknownCalls > 0) {
+      tokenSubParts.push(String(g.usageUnknownCalls) + ' ' + t.statsUnknownUsageLabel)
+    }
+    var tokenSub = tokenSubParts.join(' · ')
     var lastParts = [g.lastStatus || '—']
     if (g.lastVerdict) lastParts.push(g.lastVerdict)
     var lastSubParts = []
@@ -57,31 +96,34 @@ function createAdvisorSection(deps) {
       if ((g.finalReviewNoConcerns || 0) > 0) finalSubParts.push(g.finalReviewNoConcerns + ' ' + t.statsFinalSilentLabel)
     }
 
-    return h('div', { className: 'ca-statsGrid', 'data-stats-status': 'ready' },
-      h('div', { className: 'ca-statTile' },
-        h('div', { className: 'ca-statLabel' }, t.statsCalls),
-        h('div', { className: 'ca-statValue' }, String(g.totalCalls)),
-        h('div', { className: 'ca-statSub' }, callSubParts.join(' · '))),
-      h('div', { className: 'ca-statTile' },
-        h('div', { className: 'ca-statLabel' }, t.statsAvgLatency),
-        h('div', { className: 'ca-statValue' }, formatDurationMs(avgMs)),
-        h('div', { className: 'ca-statSub' }, formatDurationMs(g.totalDurationMs || 0))),
-      h('div', { className: 'ca-statTile' },
-        h('div', { className: 'ca-statLabel' }, t.statsTokens),
-        h('div', { className: 'ca-statValue' }, tokenValue),
-        tokenSub ? h('div', { className: 'ca-statSub' }, tokenSub) : null),
-      h('div', { className: 'ca-statTile' },
-        h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
-        h('div', { className: 'ca-statValue' }, mainValue),
-        mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
-      h('div', { className: 'ca-statTile' },
-        h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
-        h('div', { className: 'ca-statValue' }, String(finalCalls)),
-        finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
-      h('div', { className: 'ca-statTile' },
-        h('div', { className: 'ca-statLabel' }, t.statsLast),
-        h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),
-        lastSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, lastSubParts.join(' · ')) : null))
+    return h('div', { 'data-stats-status': 'ready' },
+      budgetBanner,
+      activityPanel,
+      h('div', { className: 'ca-statsGrid' },
+        h('div', { className: 'ca-statTile' },
+          h('div', { className: 'ca-statLabel' }, t.statsCalls),
+          h('div', { className: 'ca-statValue' }, String(g.totalCalls)),
+          h('div', { className: 'ca-statSub' }, callSubParts.join(' · '))),
+        h('div', { className: 'ca-statTile' },
+          h('div', { className: 'ca-statLabel' }, t.statsAvgLatency),
+          h('div', { className: 'ca-statValue' }, formatDurationMs(avgMs)),
+          h('div', { className: 'ca-statSub' }, formatDurationMs(g.totalDurationMs || 0))),
+        h('div', { className: 'ca-statTile' },
+          h('div', { className: 'ca-statLabel' }, t.statsTokens),
+          h('div', { className: 'ca-statValue' }, tokenValue),
+          tokenSub ? h('div', { className: 'ca-statSub' }, tokenSub) : null),
+        h('div', { className: 'ca-statTile' },
+          h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
+          h('div', { className: 'ca-statValue' }, mainValue),
+          mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
+        h('div', { className: 'ca-statTile' },
+          h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
+          h('div', { className: 'ca-statValue' }, String(finalCalls)),
+          finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
+        h('div', { className: 'ca-statTile' },
+          h('div', { className: 'ca-statLabel' }, t.statsLast),
+          h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),
+          lastSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, lastSubParts.join(' · ')) : null)))
   }
 
   return function AdvisorSection() {
@@ -157,6 +199,19 @@ function createAdvisorSection(deps) {
     var statsStateHook = useState({ status: 'idle', data: null })
     var statsState = statsStateHook[0]
     var setStatsState = statsStateHook[1]
+
+    useEffect(function () {
+      if (!remoteReady || statsState.status !== 'ready' || !statsState.data || !Array.isArray(statsState.data.activeRequests) || statsState.data.activeRequests.length === 0) return
+      var live = true
+      if (typeof setInterval !== 'function') return
+      var timer = setInterval(function () {
+        fetchStats().then(function (result) {
+          if (!live || !result || result.ok !== true || !result.global || typeof result.global !== 'object') return
+          setStatsState({ status: 'ready', data: result.global })
+        })
+      }, 1000)
+      return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
+    }, [remoteReady, statsState.status, statsState.data && statsState.data.activeRequests ? statsState.data.activeRequests.length : 0])
 
     useEffect(function () {
       if (!remoteReady) return

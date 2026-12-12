@@ -166,6 +166,7 @@ function register(ctx) {
       useRemoteReady: useRemoteReady,
       getForm: function () { return handles.form },
       loadCatalog: loadCatalog,
+      fetchStats: fetchStats,
       valueOf: valueOf,
       mutateOps: mutateOps,
       write: write,

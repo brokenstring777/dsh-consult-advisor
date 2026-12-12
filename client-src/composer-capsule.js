@@ -11,6 +11,7 @@ function createAdvisorCapsule(deps) {
   var useRemoteReady = deps.useRemoteReady
   var getForm = deps.getForm
   var loadCatalog = deps.loadCatalog
+  var fetchStats = deps.fetchStats
   var valueOf = deps.valueOf
   var mutateOps = deps.mutateOps
   var write = deps.write
@@ -131,20 +132,37 @@ function createAdvisorCapsule(deps) {
     }, [remoteReady, open])
 
     useEffect(function () {
-      if (!open) return
+      if (!open || typeof fetchStats !== 'function') return
       var live = true
-      fetchStats(sessionId).then(function (result) {
-        if (!live) return
-        if (result && result.ok === true) {
-          var target = (result.session && typeof result.session === 'object') ? result.session : result.global
-          if (target && typeof target === 'object') {
-            setStatsState({ status: 'ready', data: target })
-            return
+      var timer = null
+      var inFlight = false
+      var hasSuccess = false
+      var refresh = function () {
+        if (!live || inFlight) return
+        inFlight = true
+        fetchStats(sessionId).then(function (result) {
+          if (!live) return
+          if (result && result.ok === true) {
+            var target = (result.session && typeof result.session === 'object') ? result.session : result.global
+            if (target && typeof target === 'object') {
+              hasSuccess = true
+              setStatsState({ status: 'ready', data: target })
+            }
+          } else if (!hasSuccess) {
+            setStatsState({ status: 'unavailable', data: null })
           }
-        }
-        setStatsState({ status: 'unavailable', data: null })
-      })
-      return function () { live = false }
+        }).catch(function () {
+          if (live && !hasSuccess) setStatsState({ status: 'unavailable', data: null })
+        }).then(function () {
+          inFlight = false
+          if (live && typeof setTimeout === 'function') timer = setTimeout(refresh, 1000)
+        })
+      }
+      refresh()
+      return function () {
+        live = false
+        if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer)
+      }
     }, [open, sessionId])
 
     useEffect(function () {
@@ -625,7 +643,23 @@ function createAdvisorCapsule(deps) {
       }
 
       var footerText = ''
+      var activityNode = null
+      var capsuleBudgetExceeded = false
+      if (statsState.status === 'ready' && statsState.data && Array.isArray(statsState.data.activeRequests)) {
+        var activeRequests = statsState.data.activeRequests
+        if (activeRequests.length > 0) {
+          activityNode = h('div', { className: 'ca-popSection ca-activitySection', 'data-activity-count': activeRequests.length },
+            h('div', { className: 'ca-popSectionHead' }, t.statsActivityTitle),
+            activeRequests.map(function (item) {
+              var stateLabel = item.activity === 'quiet' ? t.statsActivityQuiet : t.statsActivityActive
+              return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
+                h('span', { className: 'ca-activityState' }, stateLabel),
+                h('span', { className: 'ca-activityMeta' }, (item.channel || '') + ' · ' + (item.route || '') + ' · ' + formatDurationMs(item.elapsedMs || 0)))
+            }))
+        }
+      }
       if (statsState.status === 'ready' && statsState.data) {
+        capsuleBudgetExceeded = Boolean(statsState.data.budget && statsState.data.budget.exceeded === true)
         var calls = typeof statsState.data.totalCalls === 'number' ? statsState.data.totalCalls : 0
         if (calls > 0) {
           var parts = [t.capsuleStatsPrefix + calls + t.capsuleStatsCalls]
@@ -635,9 +669,10 @@ function createAdvisorCapsule(deps) {
           if (typeof statsState.data.totalTokens === 'number' && statsState.data.totalTokens > 0) {
             parts.push(statsState.data.totalTokens + ' tok')
           }
+          if (capsuleBudgetExceeded) parts.push(t.capsuleBudgetStopped)
           footerText = parts.join(' · ')
         } else {
-          footerText = t.capsuleStatsEmpty
+          footerText = capsuleBudgetExceeded ? t.capsuleBudgetStopped : t.capsuleStatsEmpty
         }
       }
 
@@ -656,9 +691,14 @@ function createAdvisorCapsule(deps) {
       },
       h('div', { className: 'ca-popHeader' }, headerLeft, headerRight),
       bodyNode,
+      activityNode,
       footerText !== '' && pane === 'home'
-        ? h('div', { className: 'ca-popFooter', 'data-capsule-stats': 'true' },
-          h('span', null, footerText))
+        ? h('div', {
+          className: 'ca-popFooter',
+          'data-capsule-stats': 'true',
+          'data-budget-exceeded': capsuleBudgetExceeded ? 'true' : undefined,
+        },
+        h('span', null, footerText))
         : null)
 
       popoverNode = typeof createPortal === 'function' && typeof document !== 'undefined' && document.body

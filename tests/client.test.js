@@ -1207,7 +1207,8 @@ test('交付前审阅 UI：注册 AdvisorReviewRow 与 turnTail 修订尾注，�
   assert.ok(collectText(body).join(' ').includes('请按 report.md 里的数值重写'))
   harness.unmount()
 
-  // 2) 渲染 turnTail：本轮审阅后已有改写回复时展示「已按顾问意见修订」，无审阅轮次返回 null。
+  // 2) 渲染 turnTail：本轮审阅后已有助手回复时只说「已附意见 · 主模型已回应」，
+  //    绝不因为「之后有回复」就断言「已按顾问意见修订」；无审阅轮次返回 null。
   const fakeSnapshot = {
     locations: {
       getTurn: turn => (turn === 1 ? ['node-draft', 'node-rev-1', 'node-rewrite'] : ['node-other']),
@@ -1228,7 +1229,9 @@ test('交付前审阅 UI：注册 AdvisorReviewRow 与 turnTail 修订尾注，�
   let tailTree = harness.render(tailReg.component, { turn: { turn: 1 }, seq: 14, openFile: () => {}, useChat })
   assert.ok(tailTree)
   const tailText = collectText(tailTree).join(' ')
-  assert.ok(tailText.includes('已按顾问意见修订'))
+  assert.ok(tailText.includes('已附顾问审阅意见'))
+  assert.ok(tailText.includes('主模型已回应'))
+  assert.ok(!tailText.includes('已按顾问意见修订'), '尾注不得凭「之后有回复」断言按顾问意见修订')
   assert.ok(tailText.includes('antigravity/gemini-4-neon'))
   assert.equal(findNodes(tailTree, n => n.props?.['data-advisor-revision-body'] === 'true').length, 0)
 
@@ -1324,6 +1327,258 @@ test('桌面端胶囊：交付前审阅开关可切换并写入 finalReview=fals
   assert.equal(mutates[0][0].op, 'set')
   assert.equal(mutates[0][0].path.join('.'), 'finalReview')
   assert.equal(mutates[0][0].value, false)
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('客户端审阅行与尾注：区分独立复核意见与处置回执、回执行不显动作按钮、英文失败原因用英文冒号', () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  let activeLocale = 'zh-CN'
+  ctx.provide('locale', {
+    getSnapshot: () => ({ active: activeLocale }),
+    subscribe: () => () => {},
+  })
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  const registeredDefs = []
+  ctx.provide('uiConversation', {
+    events: {
+      register: def => { registeredDefs.push(def); return () => {} },
+    },
+  })
+  mod.apply(ctx)
+
+  const nodeReg = registrations.find(r => r.meta.name === 'conversation.chat.node' && r.meta.key === 'advisor-review')
+  const tailReg = registrations.find(r => r.meta.name === 'conversation.chat.turnTail' && r.meta.id === 'consult-advisor')
+  assert.ok(nodeReg && tailReg && registeredDefs.length === 1)
+
+  // 验证事件解析器对 audit 与 disposition 的结构化结局识别。
+  const parsedDisp = registeredDefs[0].start({}, {
+    event: {
+      type: 'user/message',
+      seq: 16,
+      time: 1700000000000,
+      surfaceOp: 'append',
+      data: {
+        id: 'disp-1',
+        source: {
+          kind: 'plugin:consult-advisor',
+          outcome: 'disposition',
+          unresolved: 1,
+          summary: 'Advisor independent audit (outcome=disposition, unresolved=1, route=custom-gpt/gpt-6.2-sol)',
+        },
+        content: [{ type: 'text', text: '<advisor-review>\n<advice>\n- R1 accept\n- R2 not addressed\n</advice>\n</advisor-review>' }],
+      },
+    },
+  })
+  assert.equal(parsedDisp.outcome, 'disposition')
+  assert.equal(parsedDisp.unresolved, 1)
+
+  const auditNode = {
+    key: 'node-audit-1',
+    kind: 'advisor-review',
+    anchorSeq: 12,
+    data: {
+      id: 'audit-1',
+      seq: 12,
+      route: 'custom-gpt/gpt-6.2-sol',
+      outcome: 'audit',
+      unresolved: 2,
+      decisionId: 'd-audit-1',
+      summary: 'Advisor independent audit (outcome=audit, stage=blind, unresolved=2, route=custom-gpt/gpt-6.2-sol)',
+      advice: 'Independent audit: 2 item(s) to compare',
+    },
+  }
+  const dispNode = {
+    key: 'node-disp-1',
+    kind: 'advisor-review',
+    anchorSeq: 16,
+    data: {
+      id: 'disp-1',
+      seq: 16,
+      route: 'custom-gpt/gpt-6.2-sol',
+      outcome: 'disposition',
+      unresolved: 1,
+      decisionId: '',
+      summary: 'Advisor independent audit (outcome=disposition, unresolved=1, route=custom-gpt/gpt-6.2-sol)',
+      advice: '- R1 accept\n- R2 not addressed\nUnresolved: 1 of 2.',
+    },
+  }
+
+  // 1) 独立复核意见行：标题为「独立复核意见」并带「未决 2 项」。
+  let tree = harness.render(nodeReg.component, { node: auditNode })
+  const auditText = collectText(tree).join(' ')
+  assert.ok(auditText.includes('独立复核意见'))
+  assert.ok(auditText.includes('未决 2 项'))
+  harness.unmount()
+
+  // 2) 处置回执行：标题为「独立复核处置回执」，展开后不渲染引用/忽略按钮。
+  tree = harness.render(nodeReg.component, { node: dispNode })
+  const dispText = collectText(tree).join(' ')
+  assert.ok(dispText.includes('独立复核处置回执'))
+  assert.ok(dispText.includes('未决 1 项'))
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-reviewRowBtn')[0].props.onClick()
+  tree = harness.rerender()
+  assert.equal(findNodes(tree, n => n.props?.['data-advisor-review-actions'] === 'true').length, 0,
+    '处置回执行不得渲染引用/忽略动作栏')
+  harness.unmount()
+
+  // 3) 尾注：意见行 → 主模型回应 → 回执行，尾注应显「独立复核回执 · 未决 1 项 · 主模型已回应」。
+  const snapshot = {
+    locations: { getTurn: () => ['node-draft', 'node-audit-1', 'node-reply', 'node-disp-1'] },
+    nodes: new Map([
+      ['node-draft', { key: 'node-draft', kind: 'assistant-step', anchorSeq: 10, data: { blocks: [{ kind: 'text', text: 'Draft' }] } }],
+      ['node-audit-1', auditNode],
+      ['node-reply', { key: 'node-reply', kind: 'assistant-step', anchorSeq: 14, data: { blocks: [{ kind: 'text', text: '[audit-disposition] R1 accept' }] } }],
+      ['node-disp-1', dispNode],
+    ]),
+  }
+  const tailTree = harness.render(tailReg.component, { turn: { turn: 1 }, seq: 16, useChat: sel => sel(snapshot) })
+  assert.equal(tailTree.props['data-outcome'], 'disposition')
+  assert.equal(tailTree.props['data-responded'], 'true', '跳过回执行后应正确判定主模型已回应')
+  const tailText = collectText(tailTree).join(' ')
+  assert.ok(tailText.includes('独立复核回执'))
+  assert.ok(tailText.includes('未决 1 项'))
+  assert.ok(tailText.includes('主模型已回应'))
+  harness.unmount()
+
+  // 4) 英文界面：失败原因使用英文冒号 ': ' 而非中文全角冒号。
+  activeLocale = 'en-US'
+  const failedNode = {
+    key: 'node-fail-1',
+    kind: 'advisor-review',
+    anchorSeq: 20,
+    data: { id: 'fail-1', seq: 20, route: 'p/m', outcome: 'failed', failureKind: 'timeout', advice: 'timed out' },
+  }
+  const enTree = harness.render(nodeReg.component, { node: failedNode })
+  const enText = collectText(enTree).join(' ')
+  assert.ok(enText.includes('Reason: timeout'), `英文界面应使用英文冒号，实际：${enText}`)
+  assert.ok(!enText.includes('Reason：'), '英文界面不得出现中文全角冒号')
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('设置页统计面板：跨重启 0 次调用但每日预算已超限时仍展示熔断提示', async () => {
+  const harness = createReactHarness()
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        global: {
+          totalCalls: 0,
+          okCalls: 0,
+          failedCalls: 0,
+          totalDurationMs: 0,
+          hasUsage: false,
+          budget: { exceeded: true, dayTripped: true, scope: 'day', reason: 'daily_call_budget_exceeded' },
+        },
+      }
+    },
+  })
+  const mod = loadClientModule(harness.react, { fetch: fakeFetch })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const form = {
+    getSnapshot: () => ({ status: 'ready', writable: true, value: { enabled: true, provider: 'p', model: 'm' } }),
+    subscribe: () => () => {},
+    mutate: async () => true,
+  }
+  mod.apply(ctx)
+  ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
+  ctx.provide('configForms', { get: () => form })
+  ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
+  ctx.provide('remote.session', {})
+  ctx.provide('slots', {
+    inject: (_name, cb) => cb(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
+  let tree = harness.render(sectionReg.component, {})
+  await flush()
+  tree = harness.rerender()
+
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'refresh-stats')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+
+  const banner = findNodes(tree, n => n.props?.['data-budget-exceeded'] === 'true')[0]
+  assert.ok(banner, '预算超限时必须展示熔断提示')
+  const bannerText = collectText(banner).join(' ')
+  assert.ok(bannerText.includes('已达预算上限'))
+  assert.ok(bannerText.includes('每日上限'))
+
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('设置页统计卡在总调用为 0 但有首个在途请求时也展示在途活动面板', async () => {
+  const harness = createReactHarness()
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        global: {
+          totalCalls: 0,
+          okCalls: 0,
+          failedCalls: 0,
+          totalDurationMs: 0,
+          hasUsage: false,
+          activeRequests: [{
+            requestId: 'advisor-first-1',
+            sessionId: 's-1',
+            channel: 'tool',
+            route: 'antigravity/gemini-4-neon',
+            phase: 'thinking',
+            activity: 'active',
+            outcome: 'pending',
+            elapsedMs: 12000,
+          }],
+        },
+      }
+    },
+  })
+  const mod = loadClientModule(harness.react, { fetch: fakeFetch })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const form = {
+    getSnapshot: () => ({ status: 'ready', writable: true, value: { enabled: true, provider: 'p', model: 'm' } }),
+    subscribe: () => () => {},
+    mutate: async () => true,
+  }
+  mod.apply(ctx)
+  ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
+  ctx.provide('configForms', { get: () => form })
+  ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
+  ctx.provide('remote.session', {})
+  ctx.provide('slots', {
+    inject: (_name, cb) => cb(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+  const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
+  let tree = harness.render(sectionReg.component, {})
+  await flush()
+  tree = harness.rerender()
+
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'refresh-stats')[0].props.onClick()
+  await flush()
+  tree = harness.rerender()
+
+  const panel = findNodes(tree, n => n.props?.['data-activity-count'] === '1')[0]
+  assert.ok(panel, '首呼在途时设置页必须展示在途活动面板')
+  const text = collectText(panel).join(' ')
+  assert.ok(text.includes('推理中'))
+  assert.ok(text.includes('antigravity/gemini-4-neon'))
 
   harness.unmount()
   ctx.dispose()
