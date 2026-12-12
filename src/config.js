@@ -27,6 +27,7 @@ export const DEFAULTS = Object.freeze({
   scope: 'all',
   // 仅指定主模型时生效的主模型键列表（每项形如 "provider/model"）。
   mainModels: Object.freeze([]),
+  // 用于校验 maxOutputTokens <= maxInputTokens；实际外发窗口上限由 maxConversationBytes 控制。
   maxInputTokens: 6000,
   maxOutputTokens: 2048,
   // 顾问看的是完整对话；这是送给顾问的对话字节预算（超出按"保留首条+最近若干条"裁剪）。
@@ -37,8 +38,10 @@ export const DEFAULTS = Object.freeze({
   // 作为默认（本机外发闸门），需要完全对齐 MiniMax 行为时设为 false。
   confirmBeforeSend: true,
   confirmationTimeoutMs: 900000,
-  // MiniMax 默认 5 分钟；这里放宽到 10 分钟以免慢路由被误判超时。
+  // MiniMax 默认 5 分钟；工具通道放宽到 10 分钟以免慢路由被误判超时。
   requestTimeoutMs: 600000,
+  // 定时巡检独立超时预算（2 分钟）：高于慢思考模型实测审阅耗时（~70s），同时避免 pre-step 长时间阻塞主循环。
+  proactiveTimeoutMs: 120000,
   maxConcurrentPerProfile: 2,
   // 外发前对完整对话做机器标识脱敏（路径/邮箱/长数字）与凭据处理。
   redactBeforeSend: true,
@@ -102,6 +105,24 @@ export const DEFAULTS = Object.freeze({
   // proactive（定时巡检）模式下的早停兜底：回合没走到巡检步数就收尾时，
   // 补一次收尾审阅（否则短回合一次顾问都碰不到）。
   finalReviewProactiveFallback: true,
+  // ---- 独立复核（audit，首版只做显式标记）----
+  // 触发口径：'explicit' 只认 `/advisor audit` 的一次性标记（默认）；
+  // 'off' 关掉这条通道（标记会被拒绝）。'suggest' / 'risk'（建议 / 按风险排队）属后续，
+  // 现在写进配置也按 'explicit' 处理——**绝不因为配置里写了就自动外发**。
+  auditPolicy: 'explicit',
+  // 深度：首版只有 'blind'（一次盲答 + 主模型对照）。'blind_compare'（A2 核对）属后续，
+  // 现在写进配置也按 'blind' 处理，并在状态里如实说明降级。
+  auditDepth: 'blind',
+  // 领域模板：首版只有 'general'（固定骨架 + 通用检查项）。领域模板属后续。
+  auditTemplate: 'general',
+  // 谱系口径：'prefer_different' 尽量不同模型即可，未核实也照发但如实标「谱系未核实」；
+  // 'require_verified_different' 要求可核实的跨谱系——本机拿不到谱系证明，
+  // 这种口径下不外发，并让用户选择路由或改回 prefer_different。
+  auditFamilyPolicy: 'prefer_different',
+  // A1 盲答请求的超时（毫秒）。独立复核是用户明确要求的一次性动作，不套用巡检的短超时。
+  auditTimeoutMs: 100000,
+  // 一次性标记的有效期（毫秒）：过期前没有下一条人工请求，标记作废且不发。
+  auditMarkTtlMs: 1800000,
   // 决策日志：把每次顾问介入的元数据（不含正文）落盘，便于跨会话汇总效果。
   // 默认开；关掉即完全不写盘。
   decisionLogEnabled: true,
@@ -278,6 +299,7 @@ export function normalizeConfig(raw) {
   config.maxEvents = positiveInt(read('maxEvents', DEFAULTS.maxEvents), DEFAULTS.maxEvents)
   config.confirmationTimeoutMs = positiveInt(read('confirmationTimeoutMs', DEFAULTS.confirmationTimeoutMs), DEFAULTS.confirmationTimeoutMs)
   config.requestTimeoutMs = positiveInt(read('requestTimeoutMs', DEFAULTS.requestTimeoutMs), DEFAULTS.requestTimeoutMs)
+  config.proactiveTimeoutMs = positiveInt(read('proactiveTimeoutMs', DEFAULTS.proactiveTimeoutMs), DEFAULTS.proactiveTimeoutMs)
   config.maxConcurrentPerProfile = positiveInt(read('maxConcurrentPerProfile', DEFAULTS.maxConcurrentPerProfile), DEFAULTS.maxConcurrentPerProfile)
   config.maxConsultationsPerTurn = positiveInt(read('maxConsultationsPerTurn', DEFAULTS.maxConsultationsPerTurn), DEFAULTS.maxConsultationsPerTurn)
   config.breakthroughMaxPerTurn = positiveInt(read('breakthroughMaxPerTurn', DEFAULTS.breakthroughMaxPerTurn), DEFAULTS.breakthroughMaxPerTurn)
@@ -293,6 +315,18 @@ export function normalizeConfig(raw) {
   config.finalReviewMaxPerTurn = positiveInt(read('finalReviewMaxPerTurn', DEFAULTS.finalReviewMaxPerTurn), DEFAULTS.finalReviewMaxPerTurn)
   config.finalReviewInterimMode = read('finalReviewInterimMode', DEFAULTS.finalReviewInterimMode) === 'review' ? 'review' : 'skip'
   config.finalReviewProactiveFallback = bool(read('finalReviewProactiveFallback', DEFAULTS.finalReviewProactiveFallback), DEFAULTS.finalReviewProactiveFallback)
+  // 独立复核：只认已实现的口径，写错或写了未实现的值一律回落默认（不因为配置坏了就自动外发）。
+  const rawAuditPolicy = read('auditPolicy', DEFAULTS.auditPolicy)
+  config.auditPolicy = rawAuditPolicy === 'off' ? 'off' : 'explicit'
+  // 深度与模板：首版只有 'blind' + 'general'。配置里写了别的值也按这个执行，
+  // 状态里如实说明「按首版口径执行」，不假装做到了配置要求的深度。
+  void read('auditDepth', DEFAULTS.auditDepth)
+  config.auditDepth = 'blind'
+  config.auditTemplate = 'general'
+  const rawAuditFamily = read('auditFamilyPolicy', DEFAULTS.auditFamilyPolicy)
+  config.auditFamilyPolicy = rawAuditFamily === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
+  config.auditTimeoutMs = positiveInt(read('auditTimeoutMs', DEFAULTS.auditTimeoutMs), DEFAULTS.auditTimeoutMs)
+  config.auditMarkTtlMs = nonNegativeInt(read('auditMarkTtlMs', DEFAULTS.auditMarkTtlMs), DEFAULTS.auditMarkTtlMs)
   config.decisionLogEnabled = bool(read('decisionLogEnabled', DEFAULTS.decisionLogEnabled), DEFAULTS.decisionLogEnabled)
   config.decisionLogPath = text(read('decisionLogPath', DEFAULTS.decisionLogPath))
   config.decisionLogMaxBytes = positiveInt(read('decisionLogMaxBytes', DEFAULTS.decisionLogMaxBytes), DEFAULTS.decisionLogMaxBytes)

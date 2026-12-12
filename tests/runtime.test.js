@@ -18,6 +18,95 @@ test('超时到点后信号带超时原因', async () => {
   window.dispose()
 })
 
+test('顾问活动快照按事件更新阶段与计数且不含正文', () => {
+  let now = 1000
+  const runtime = createRuntime({ now: () => now })
+  const activity = runtime.beginAdvisorActivity({ sessionId: 's-activity', channel: 'tool', route: 'p/m' })
+  activity.onEvent({ type: 'block-start', blockType: 'reasoning', text: 'secret reasoning' })
+  now = 1200
+  activity.onEvent({ type: 'reasoning-delta', delta: 'secret delta' })
+  now = 1300
+  activity.onEvent({ type: 'text-delta', text: 'secret answer' })
+  const snapshot = runtime.activeRequestStats('s-activity')[0]
+  assert.equal(snapshot.phase, 'output')
+  assert.equal(snapshot.activity, 'active')
+  assert.equal(snapshot.counts.blockStart, 1)
+  assert.equal(snapshot.counts.reasoningDelta, 1)
+  assert.equal(snapshot.counts.textDelta, 1)
+  assert.equal(snapshot.streamEventCount, 3)
+  assert.equal(snapshot.lastStreamEventAt, 1300)
+  assert.equal(Object.prototype.hasOwnProperty.call(snapshot, 'text'), false)
+  assert.equal(JSON.stringify(snapshot).includes('secret'), false)
+})
+
+test('顾问活动超时按最近活动区分 active 与 unobserved', () => {
+  let now = 1000
+  const runtime = createRuntime({ now: () => now })
+  const active = runtime.beginAdvisorActivity({ sessionId: 's-timeout', channel: 'tool', route: 'p/m' })
+  active.onEvent({ type: 'reasoning-delta' })
+  now = 2000
+  active.finish({ status: 'timeout' })
+  const activeSnapshot = runtime.activeRequestStats('s-timeout')[0]
+  assert.equal(activeSnapshot.outcome, 'timed_out')
+  assert.equal(activeSnapshot.timeoutClass, 'timed_out_active')
+
+  const quiet = runtime.beginAdvisorActivity({ sessionId: 's-timeout', channel: 'tool', route: 'p/m' })
+  now = 40_000
+  quiet.finish({ status: 'timeout' })
+  const quietSnapshot = runtime.activeRequestStats('s-timeout').find(item => item.requestId === quiet.requestId)
+  assert.equal(quietSnapshot.timeoutClass, 'timed_out_unobserved')
+})
+
+test('顾问活动 finish 幂等且会记录未知结果为失败', () => {
+  let now = 1000
+  const runtime = createRuntime({ now: () => now })
+  const activity = runtime.beginAdvisorActivity({ sessionId: 's-finish', channel: 'finalReview', route: 'p/m' })
+  activity.finish({ status: 'blocked' })
+  now = 2000
+  activity.onEvent({ type: 'text-delta' })
+  activity.finish({ status: 'ok' })
+  const snapshot = runtime.activeRequestStats('s-finish')[0]
+  assert.equal(snapshot.outcome, 'failed')
+  assert.equal(snapshot.streamEventCount, 0)
+  assert.equal(snapshot.terminalAt, 1000)
+})
+
+test('顾问活动终态按保留时间清理，且数量有上限', () => {
+  let now = 1000
+  const runtime = createRuntime({ now: () => now })
+  const first = runtime.beginAdvisorActivity({ sessionId: 's-prune', channel: 'tool', route: 'p/m' })
+  first.finish({ status: 'ok' })
+  now = 301001
+  const next = runtime.beginAdvisorActivity({ sessionId: 's-prune', channel: 'tool', route: 'p/m' })
+  assert.equal(runtime.activeRequestStats('s-prune').some(item => item.requestId === first.requestId), false)
+  assert.equal(runtime.activeRequestStats('s-prune').some(item => item.requestId === next.requestId), true)
+})
+
+test('顾问活动：route-start 与 agy 不伪计流事件，block.type=text 进 output，dispose 清空记录', () => {
+  let now = 1000
+  const runtime = createRuntime({ now: () => now })
+  const activity = runtime.beginAdvisorActivity({ sessionId: 's-edge', channel: 'tool', route: 'p/m' })
+  activity.onEvent('route-start')
+  now = 1100
+  activity.onEvent('agy')
+  let snapshot = runtime.activeRequestStats('s-edge')[0]
+  assert.equal(snapshot.counts.routeStart, 1)
+  assert.equal(snapshot.counts.agy, 1)
+  assert.equal(snapshot.streamEventCount, 0)
+  assert.equal(snapshot.lastStreamEventAt, undefined)
+  assert.equal(snapshot.lastActivityAt, 1100)
+
+  now = 1200
+  activity.onEvent({ type: 'block-start', block: { type: 'text' } })
+  snapshot = runtime.activeRequestStats('s-edge')[0]
+  assert.equal(snapshot.phase, 'output')
+  assert.equal(snapshot.streamEventCount, 1)
+  assert.equal(snapshot.lastStreamEventAt, 1200)
+
+  runtime.dispose()
+  assert.equal(runtime.activeRequestStats().length, 0)
+})
+
 test('基础信号取消时透传原因为取消而非超时', () => {
   const base = new AbortController()
   const window = makePhaseSignal([base.signal], 5000, 'request')

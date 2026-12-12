@@ -23,7 +23,8 @@ import {
   resolvePresetId,
 } from './src/config.js'
 import { createAdvisorCommand } from './src/advisor-command.js'
-import { createAdvisorState } from './src/advisor-state.js'
+import { createAdvisorState, createAuditState } from './src/advisor-state.js'
+import { armAudit, createAuditHook, createAuditObserver, createAuditPreStep } from './src/audit.js'
 import { applyDynamicChoiceFields, applyStaticChoiceFields, joinRoute, splitRoute } from './src/dsh-go/choice-fields.js'
 import { buildStatsText, createDshGoHost } from './src/dsh-go/host.js'
 import { readModelCatalog } from './src/dsh-go/model-catalog.js'
@@ -158,6 +159,10 @@ export function apply(ctx, rawConfig) {
   const runtime = createRuntime({ insights })
   // 会话级模型覆盖（`/advisor <provider>/<model>` 用）；开关永远读全局配置。
   const advisorState = createAdvisorState()
+  // 独立复核（audit）的一次性标记状态：命令只登记，通道在回合收尾时消费。
+  const auditState = createAuditState()
+  // 会话事件观察器：认领人工请求、收集主模型的逐项回执、回合结束收口。
+  const observeAudit = createAuditObserver({ auditState, insights })
 
   const initialNorm = normalizeConfig(rawConfig)
   // 把 route / strategy / scope / reasoningEffort 改成 union-of-consts，
@@ -244,8 +249,13 @@ export function apply(ctx, rawConfig) {
   })
 
   const disposeEvents = ctx.on('session/event', (session, event) => {
+    // 独立复核的标记与回执观察不受「原生顶层」限制：标记登记在哪个会话，
+    // 那个会话就必须能消费它，否则标记会一直挂着直到过期、用户什么反馈都收不到。
+    observeAudit(session, event)
     if (isNativeTopLevel({ session })) {
-      runtime.recordSessionEvent(session, event, current().config.maxEvents)
+      const config = current().config
+      runtime.syncStrategy?.(session, config.strategy)
+      runtime.recordSessionEvent(session, event, config.maxEvents)
       // 采纳推断：看主模型在这条建议之后做了什么。
       insights.observeEvent(session, event)
       if (event?.type === 'turn/end') insights.settleTurn(session)
@@ -282,12 +292,28 @@ export function apply(ctx, rawConfig) {
   })
 
   // 定时巡检（proactive）：在 agent/pre-step 按步数间隔自动调用顾问并注入审阅建议。
-  const disposeProactive = ctx.on('agent/pre-step', createProactivePreStep({
+  // 独立复核的 pre-step 只记下认领到的人工消息 id（不消费标记），串在巡检之前。
+  const auditPreStep = createAuditPreStep({ auditState })
+  const proactivePreStep = createProactivePreStep({
     ctx,
     readConfig: () => current().config,
     routeOf,
     activeForStep,
     runtime,
+  })
+  const disposeProactive = ctx.on('agent/pre-step', (payload, next) => (
+    auditPreStep(payload, () => proactivePreStep(payload, next))
+  ))
+
+  // 独立复核（audit）：**必须先于**普通终审注册——它在同步段 claim 本轮，
+  // 普通终审据此让位（见 createFinalReviewHook 的 auditBlocks）。
+  const disposeAudit = ctx.on('agent/turn-stopping', createAuditHook({
+    ctx,
+    readConfig: () => current().config,
+    routeOf,
+    runtime,
+    auditState,
+    advisorState,
   }))
 
   // 交付前收尾审阅（上游 0.8.5 final review）：回合收尾时由宿主确定性地请顾问复核一次，
@@ -299,6 +325,7 @@ export function apply(ctx, rawConfig) {
     routeOf,
     runtime,
     advisorState,
+    auditBlocks: (sessionId, turn) => auditState.blocksOrdinaryReview(sessionId, turn),
   }))
 
   // 提示词跟着开关走：关掉就整段消失；开启后按每步组装上下文动态匹配主模型与当前策略。
@@ -330,6 +357,7 @@ export function apply(ctx, rawConfig) {
             if (config.strategy !== 'breakthrough') return ''
             if (!activeForStep(context?.agent, context?.modelSelection)) return ''
             const session = context?.agent?.session
+            runtime.syncStrategy?.(session, config.strategy)
             const sessionId = session?.id
             if (typeof sessionId === 'string') {
               const turn = runtime.observeTurn(session).turn
@@ -337,7 +365,8 @@ export function apply(ctx, rawConfig) {
               const configuredMax = config.maxConsultationsPerTurn ?? 4
               const baseLimit = Math.min(configuredMax, config.breakthroughMaxPerTurn ?? 2)
               const maxInTurn = baseLimit + (config.refineEnabled ? config.maxRefinements : 0)
-              if (runtime.requestCountOf(turnKey) >= maxInTurn) return ''
+              const maxAttempts = maxInTurn + 2
+              if (runtime.successCountOf(turnKey) >= maxInTurn || runtime.requestCountOf(turnKey) >= maxAttempts) return ''
             }
             const stuck = runtime.stuckStateOf(session, config)
             return stuck ? stuckNudge(stuck) : ''
@@ -428,6 +457,13 @@ export function apply(ctx, rawConfig) {
         })
       },
       writeGlobal,
+      armAudit: input => armAudit({
+        config: input.config,
+        route: input.route,
+        auditState,
+        sessionId: input.sessionId,
+        mode: input.mode,
+      }),
     }),
   )
 
@@ -448,9 +484,16 @@ export function apply(ctx, rawConfig) {
     readCatalog,
     writeGlobal,
   })
+  const disposeInjectHandle = handle => {
+    if (typeof handle === 'function') handle()
+    else if (typeof handle?.dispose === 'function') handle.dispose()
+  }
   let disposeDshGo = () => {}
+  let disposeDshGoInject
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['dshGo'], scope => {
+    disposeDshGoInject = ctx.inject(['dshGo'], scope => {
+      if (disposed) return
+      disposeDshGo()
       disposeDshGo = dshGoHost.register(scope) ?? (() => {})
     })
   }
@@ -577,11 +620,15 @@ export function apply(ctx, rawConfig) {
     if (typeof ns === 'string' && ns === resolveEntryId()) return
     scheduleCatalogRefresh(80)
   })
+  let disposeCredentialsInject
+  let disposeSettingsInject
   if (typeof ctx.inject === 'function') {
-    ctx.inject(['credentials'], () => {
+    disposeCredentialsInject = ctx.inject(['credentials'], () => {
+      if (disposed) return
       scheduleCatalogRefresh(20)
     })
-    ctx.inject(['settings'], () => {
+    disposeSettingsInject = ctx.inject(['settings'], () => {
+      if (disposed) return
       invalidateSettings()
       if (pendingRouteOverride !== null) {
         schedulePatchSync({ provider: pendingRouteOverride.provider, model: pendingRouteOverride.model })
@@ -669,6 +716,7 @@ export function apply(ctx, rawConfig) {
     }
     disposeTool()
     disposeProactive?.()
+    disposeAudit?.()
     disposeFinalReview?.()
     disposeCommand?.()
     disposePrompt?.()
@@ -676,6 +724,9 @@ export function apply(ctx, rawConfig) {
     disposeProbeRoute?.()
     disposeStatsRoute?.()
     disposeReviewActionRoute?.()
+    disposeInjectHandle(disposeDshGoInject)
+    disposeInjectHandle(disposeCredentialsInject)
+    disposeInjectHandle(disposeSettingsInject)
     disposeDshGo?.()
     disposeAdaptersUpdated?.()
     disposeCredentialsUpdated?.()
@@ -684,6 +735,7 @@ export function apply(ctx, rawConfig) {
     disposeVolatile?.()
     disposeInbox()
     disposeEvents()
+    auditState.dispose()
     advisorState.dispose()
     runtime.dispose()
   }

@@ -18,7 +18,7 @@
  * 才由门限决定「blocker/concern 打回、其余静默丢弃」。
  */
 
-import { sanitizeAdvisorResponse } from './advisor-protocol.js'
+import { partialReasonsOf, sanitizeAdvisorResponse } from './advisor-protocol.js'
 import { cutToBytes } from './redaction.js'
 
 /** 审阅开标签（上游 `ADVISOR_REVIEW_OPENING_TAG`）。 */
@@ -53,13 +53,11 @@ export const REVIEW_SUMMARY_MAX_CHARS = 120
  * - `no_concerns`：顾问明确说没问题（静默）；
  * - `failed`：顾问这一轮**没给出意见**（调用失败/超时/被取消/输出无法解析）。
  *   这个结局必须能被用户看见，否则会被误读成「顾问看过没问题」。
- * @param {{outcome: 'advice'|'no_concerns'|'failed', route?: string}} input 审阅结论与路由。
+ * @param {{outcome: 'advice'|'partial'|'no_concerns'|'failed', route?: string}} input 审阅结论与路由。
  * @returns {string} notice 摘要。
  */
 export function buildReviewSummary(input) {
-  const outcome = input?.outcome === 'advice'
-    ? 'advice'
-    : input?.outcome === 'failed' ? 'failed' : 'no_concerns'
+  const outcome = ['advice', 'partial', 'failed'].includes(input?.outcome) ? input.outcome : 'no_concerns'
   const route = typeof input?.route === 'string' && input.route.length > 0 ? input.route : 'unknown'
   const text = `Advisor final review (route=${route}, outcome=${outcome})`
   return text.length <= REVIEW_SUMMARY_MAX_CHARS
@@ -334,6 +332,22 @@ export function gateReviewFindings(parsed) {
     counts: parsed.counts ?? countSeverities(findings),
     dropped: findings.length - high.length,
   }
+}
+
+/** 残缺时保留净化后的建议，静默标记本身不构成有效结论。 */
+export function assessReview(request, response, parsed) {
+  const partialReasons = partialReasonsOf(request, response, parsed)
+  if (partialReasons.length) {
+    const note = `[Partial review: ${partialReasons.join(', ')}. No clearance; verify independently.]`
+    const gate = {
+      inject: true, gate: 'partial', counts: parsed.counts, dropped: 0,
+      advice: parsed.silent ? note : `${note}\n${parsed.text}`,
+    }
+    return { gate, verdict: 'partial', outcome: 'partial', partialReasons }
+  }
+  const gate = gateReviewFindings(parsed)
+  const verdict = parsed.silent ? 'no_concerns' : 'advice'
+  return { gate, verdict, outcome: parsed.silent || gate.inject ? verdict : 'gated' }
 }
 
 /**

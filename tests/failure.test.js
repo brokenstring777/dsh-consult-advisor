@@ -186,6 +186,62 @@ test('顾问客户端：429 归类为限流', async () => {
   assert.equal(result.failureKind, FAILURE_KIND.RATE_LIMITED)
 })
 
+test('P1-10 回归：带 activity 句柄时 429 仍归类为限流、保留备用路由换路，且无 HTTP 状态时不写 undefined 键', async () => {
+  const runtime = createRuntime()
+  const activity = runtime.beginAdvisorActivity({ sessionId: 's-p1-10', channel: 'tool', route: 'custom-gpt/gpt-6.2-sol' })
+  const ctx = ctxWithStreams([[{ type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'RATE_LIMIT' } } }]])
+  const result = await requestAdvisor(ctx, { ...BASE_REQUEST, activity })
+  assert.equal(result.reason, 'provider_error')
+  assert.equal(result.failureKind, FAILURE_KIND.RATE_LIMITED)
+  const snap = runtime.activeRequestStats('s-p1-10')[0]
+  assert.equal(snap.outcome, 'failed')
+  assert.equal(snap.counts.routeStart, 1)
+  assert.equal(snap.counts.finish, 1)
+  assert.equal(snap.streamEventCount, 1)
+
+  const ctxNoStatus = ctxWithStreams([[{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUX_DISABLED' } } }]])
+  const noStatus = await requestAdvisor(ctxNoStatus, { ...BASE_REQUEST })
+  assert.equal(Object.prototype.hasOwnProperty.call(noStatus, 'httpStatus'), false)
+})
+
+test('P1-9 回归：antigravity 路由的 agyOnEvent 刷新在途活动计数而不伪计流事件', async () => {
+  let now = 1000
+  const runtime = createRuntime({ now: () => now })
+  const activity = runtime.beginAdvisorActivity({ sessionId: 's-agy', channel: 'tool', route: 'antigravity/gemini-4-neon' })
+  const ctx = {
+    get: () => undefined,
+    llm: {
+      async prepareCall(config) {
+        return {
+          config: { ...config },
+          async *stream(input) {
+            now = 2500
+            input.agyOnEvent?.({ kind: 'init' })
+            input.agyOnEvent?.({ kind: 'result' })
+            yield { type: 'block-start', index: 0, block: { type: 'text' } }
+            yield { type: 'text-delta', index: 0, text: 'ok' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  }
+  const result = await requestAdvisor(ctx, {
+    ...BASE_REQUEST,
+    provider: 'antigravity',
+    model: 'gemini-4-neon',
+    routeContract: 'single-dispatch',
+    routeTransport: 'cli',
+    activity,
+  })
+  assert.equal(result.status, 'ok')
+  const snap = runtime.activeRequestStats('s-agy')[0]
+  assert.equal(snap.counts.agy, 2)
+  assert.equal(snap.counts.routeStart, 1)
+  assert.equal(snap.counts.blockStart, 1)
+  assert.equal(snap.streamEventCount, 3)
+})
+
 test('降级路由：限流时换备用路由重试一次并成功', async () => {
   const seen = []
   const ctx = {

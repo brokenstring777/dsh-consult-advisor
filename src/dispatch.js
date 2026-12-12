@@ -1,0 +1,148 @@
+import { buildAdvisorPolicy } from './policy.js'
+import { isSameModel } from './config.js'
+import { payloadHash, requestConsent } from './consent.js'
+import { applyEditedPayload } from './outbound.js'
+import { makePhaseSignal } from './runtime.js'
+
+// 只复制和冻结外发数据，不冻结宿主持有的会话对象。
+function snapshot(value) {
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value)) return Object.freeze(value.map(snapshot))
+  return Object.freeze(Object.fromEntries(Object.entries(value).map(([k, v]) => [k, snapshot(v)])))
+}
+
+const fingerprint = pack => payloadHash(JSON.stringify([
+  pack.payloadText, pack.images, pack.imagesDropped, pack.imagesMissing, pack.payloadTruncated,
+]))
+
+/**
+ * 派发口径的配置键：确认、派发、返回后复验都按这一份比。
+ * 少一个键就等于漏判一种「实际设置变了」，所以它只增不减。
+ */
+export const DISPATCH_SCOPE_KEYS = Object.freeze([
+  'enabled', 'strategy', 'confirmBeforeSend', 'fallbackRoute', 'reviewProfile',
+  'routeContract', 'routeTransport', 'routeSandbox', 'privacyTier', 'secretPolicy', 'redactBeforeSend',
+  'contextMode', 'contextModeExplicit', 'outboundImagesEnabled', 'maxOutboundImages',
+  'maxOutboundImageBytes', 'maxConversationBytes', 'maxOutputTokens', 'reasoningEffort',
+  'requireOwnerSource', 'finalReview', 'finalReviewProactiveFallback',
+])
+
+/**
+ * 把当前配置压成一份可比较的口径指纹（策略 / 路由契约 / 隐私档位 / 总开关都在里面）。
+ * @param {object} config 归一化配置。
+ * @returns {string} 指纹。
+ */
+export function scopeFingerprint(config) {
+  return JSON.stringify(DISPATCH_SCOPE_KEYS.map(key => config?.[key]))
+}
+
+/**
+ * 用户**明确不发**的确认原因。
+ *
+ * 只有这两种算「用户的选择」：在确认卡上选了「不发送」，或者改用手输文字代替选项。
+ * `no_answer`（卡片没被回答）、`no_answerer`（宿主根本没有确认入口）都不是用户决定——
+ * 把它们当成「用户不发」会让自动通道在一个用户根本没表态的任务里静默停摆。
+ */
+export const USER_DECLINE_REASONS = Object.freeze(['not_selected', 'custom_answer'])
+
+/**
+ * 这次派发是不是被用户明确拒绝。
+ * @param {string|undefined} status `prepareDispatch` 给出的状态。
+ * @param {string|undefined} reason 确认结果里的原因码。
+ * @returns {boolean} 是否为用户明确不发。
+ */
+export function isUserDeclined(status, reason) {
+  return status === 'not_confirmed' && USER_DECLINE_REASONS.includes(reason)
+}
+
+/** 首发与改稿共用确认时限；换路和去图重试受剩余请求时限约束。 */
+export async function prepareDispatch(ctx, options) {
+  const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
+    versionCheck, reserve, settleReservation, activity,
+    reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
+  const { provider, model } = route
+  const scope = DISPATCH_SCOPE_KEYS.map(key => config[key])
+  const original = config.confirmBeforeSend ? fingerprint(outbound) : undefined
+  const guard = target => {
+    // 任务版本（轮号 / 人工代次 / 策略 epoch）与实际设置先过通道守卫：
+    // 派发前最后一次机会作废这次介入，旧建议零送达。
+    const superseded = versionCheck?.()
+    if (superseded) return superseded
+    const current = readConfig()
+    const live = readRoute(current)
+    if (!live || live.enabled === false || live.provider !== provider || live.model !== model
+      || DISPATCH_SCOPE_KEYS.some((key, i) => current[key] !== scope[i])) {
+      return { status: 'stale', reason: 'dispatch_scope_changed' }
+    }
+    if (isSameModel(mainModel, target) || isSameModel(agent.model?.current?.(), target)) {
+      return { status: 'not_applicable', reason: 'same_model_as_main' }
+    }
+  }
+  const verify = async (target, active) => {
+    if (active.aborted) return { status: 'cancelled' }
+    if (original !== undefined) {
+      let again
+      try { again = await rebuild(active) } catch {
+        return active.aborted ? { status: 'cancelled' } : { status: 'unavailable', reason: 'session_observation_failed' }
+      }
+      if (again.blocked) return { status: 'blocked_content', reason: 'conversation_contains_sensitive_content' }
+      if (fingerprint(again) !== original) return { status: 'stale', reason: 'conversation_changed_after_confirmation' }
+    }
+    return guard(target)
+  }
+  const ask = (target, active, notice = '') => requestConsent(ctx, {
+    agent, signal: active, notice, readOnly: notice !== '',
+    system: target.system, previewText: target.payloadText,
+    route: {
+      provider: target.provider, model: target.model, bytes: Buffer.byteLength(target.payloadText),
+      imageCount: target.images.length, imagesDropped: outbound.imagesDropped,
+      imageHashes: target.images.map(img => payloadHash(JSON.stringify(img))),
+    },
+  })
+  const declined = ({ reason }) => ({ reason, status: reason === 'confirmation_timeout'
+    ? 'timeout' : reason === 'cancelled' ? 'cancelled' : 'not_confirmed' })
+  const confirmRetry = async (target, notice) => {
+    const blocked = guard(target)
+    if (blocked || target.signal.aborted) return blocked ?? { status: 'cancelled' }
+    if (original === undefined) return
+    const answer = await ask(target, target.signal, notice)
+    return answer.confirmed ? verify(target, target.signal) : declined(answer)
+  }
+  let request = Object.freeze({
+    provider, model, mainModel, guard, confirmRetry,
+    // 物理派发的同步预占与兜底结算（B4）：由调用方按会话提供，
+    // 每次派发（含换路重试）各占一条，句柄随结果交回调用方。
+    reserve, settleReservation, activity,
+    system: buildAdvisorPolicy(reviewProfile, advisorMode),
+    routeContract: config.routeContract, routeTransport: config.routeTransport,
+    routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
+    maxTokens: config.maxOutputTokens, fallbackRoute: config.fallbackRoute,
+    payloadText: outbound.payloadText, images: snapshot(outbound.images),
+    payloadTruncated: outbound.payloadTruncated,
+    imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
+  })
+  const blocked = guard(request)
+  if (blocked) return blocked
+  if (original === undefined) return { request }
+  const window = makePhaseSignal([signal], config.confirmationTimeoutMs ?? 120000, 'confirmation')
+  try {
+    const answer = await ask(request, window.signal)
+    if (!answer.confirmed) return declined(answer)
+    if (answer.editedText) {
+      // 保留协议必需尾注（如 audit 的 stage / contract 槽位），避免改稿截断把契约一起切掉。
+      const requiredTail = Array.isArray(outbound.slots)
+        ? outbound.slots
+          .filter(slot => slot?.name === 'stage' || slot?.name === 'contract')
+          .map(slot => slot.text)
+        : []
+      const edited = applyEditedPayload(answer.editedText, { ...config, requiredTail })
+      if (edited.blocked) return { status: 'blocked_content', reason: 'edited_payload_contains_sensitive_content' }
+      request = Object.freeze({ ...request, payloadText: edited.text, payloadTruncated: edited.truncated })
+      const final = await ask(request, window.signal, edited.truncated ? '改稿已裁剪。' : '改稿已检查。')
+      if (!final.confirmed) return declined(final)
+    }
+    return (await verify(request, signal)) ?? { request }
+  } finally {
+    window.dispose()
+  }
+}

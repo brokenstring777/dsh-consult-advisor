@@ -89,6 +89,7 @@ export function splitBlocks(blocks) {
   if (!Array.isArray(blocks)) return { text: '', images: [] }
   const parts = []
   const images = []
+  let offloadedImages = 0
   for (const block of blocks) {
     if (block === null || typeof block !== 'object') continue
     if (block.type === 'text' && typeof block.text === 'string') {
@@ -101,6 +102,7 @@ export function splitBlocks(blocks) {
         parts.push('[image]')
       } else {
         parts.push('[image (offloaded)]')
+        offloadedImages += 1
       }
       continue
     }
@@ -109,7 +111,7 @@ export function splitBlocks(blocks) {
       continue
     }
   }
-  return { text: parts.join('\n'), images }
+  return { text: parts.join('\n'), images, ...(offloadedImages ? { offloadedImages } : {}) }
 }
 
 /**
@@ -216,6 +218,28 @@ function normalizeToolArgs(rawArgs) {
 }
 
 /**
+ * 拆包桥接工具外壳（例如 `dsh-agy-link` 会把主模型的所有工具调用包成 `name: 'agy_tool'`，
+ * 真实工具名与入参放在 `arguments.tool` 与 `arguments.input` 里）。
+ * 不拆包会导致证据包在 full 档漏排除 `consult_advisor` 历史建议、工作量与工具分类也全部失真。
+ * @param {unknown} name 原始工具名。
+ * @param {unknown} rawArgs 原始调用参数。
+ * @param {Record<string, unknown>|undefined} [parsedArgs] 已解析的参数对象（可选）。
+ * @returns {{name: string, args: unknown}} 真实工具名与真实入参。
+ */
+export function unwrapToolCall(name, rawArgs, parsedArgs) {
+  const baseName = typeof name === 'string' && name.trim() !== '' ? name.trim() : 'tool'
+  if (baseName !== 'agy_tool') return { name: baseName, args: rawArgs }
+  const data = parsedArgs !== undefined ? parsedArgs : parseToolArgs(rawArgs)
+  if (data !== null && typeof data === 'object' && !Array.isArray(data) && typeof data.tool === 'string' && data.tool.trim() !== '') {
+    return {
+      name: data.tool.trim(),
+      args: data.input !== undefined ? data.input : rawArgs,
+    }
+  }
+  return { name: baseName, args: rawArgs }
+}
+
+/**
  * 从会话事件重建完整对话。
  *
  * 顺序与角色对齐宿主真实历史：用户消息、助手正文、工具调用参数与工具结果。
@@ -238,8 +262,9 @@ export function buildConversation(events) {
       const argsData = parseToolArgs(rawArgs)
       const trimmedRawArgs = argsData === undefined && typeof rawArgs === 'string' ? rawArgs.trim() : ''
       const rawArgsText = trimmedRawArgs.length > 0 && trimmedRawArgs !== '{}' ? trimmedRawArgs : undefined
+      const effective = unwrapToolCall(event.data.name, rawArgs, argsData)
       callMeta.set(event.data.callId, {
-        name: event.data.name,
+        name: effective.name,
         args,
         argsData,
         rawArgsText,
@@ -283,7 +308,7 @@ export function buildConversation(events) {
         })
         continue
       }
-      const { text, images } = splitBlocks(message.content)
+      const { text, images, offloadedImages } = splitBlocks(message.content)
       if (text.trim().length === 0 && images.length === 0) continue
       const clipped = clip(text)
       userMessages.push(clipped.text)
@@ -292,6 +317,7 @@ export function buildConversation(events) {
         content: clipped.text,
         ...(clipped.truncated ? { rawContent: text } : {}),
         human: true,
+        ...(offloadedImages ? { offloadedImages } : {}),
         ...(images.length > 0 ? { images } : {}),
       })
       continue
@@ -321,7 +347,7 @@ export function buildConversation(events) {
       const args = meta?.args ?? ''
       const argsData = meta?.argsData
       const rawArgsText = meta?.rawArgsText
-      const { text, images } = splitBlocks(message.content)
+      const { text, images, offloadedImages } = splitBlocks(message.content)
       if (text.trim().length === 0 && images.length === 0 && args.length === 0 && rawArgsText === undefined) continue
       toolResultCount += 1
       const clipped = clip(text)
@@ -334,6 +360,7 @@ export function buildConversation(events) {
         content: clipped.text,
         ...(clipped.truncated ? { rawContent: text } : {}),
         isError: message.isError === true,
+        ...(offloadedImages ? { offloadedImages } : {}),
         ...(images.length > 0 ? { images } : {}),
       })
     }

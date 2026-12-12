@@ -21,7 +21,59 @@ const SEARCH_OR_READONLY_CMD_RE = /^\s*(?:rg|grep|select-string|findstr|get-chil
 const VERIFICATION_CMD_RE = /\b(?:node\s+--test|npm\s+(?:test|run\s+(?:test|check|lint|build|verify))|pnpm\s+(?:test|run\s+(?:test|check|lint|build|verify))|yarn\s+(?:test|check|lint|build|verify)|pytest|python\s+-m\s+(?:pytest|unittest)|vitest|jest|mocha|ava|tap|cargo\s+(?:test|check)|go\s+test|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b)\b/i
 const SCRIPT_EXEC_CMD_RE = /(?:^|[;&|]\s*)(?:node|python|python3|deno|bun)\s+(?!-v\b|--version\b)/i
 const EXIT_FAILURE_RE = /\[exit code:\s*[1-9]\d*\]|\[timed out after \d+ms\]/i
-const TEST_FAIL_OUTPUT_RE = /^\s*(?:not ok \d+|FAIL\b|AssertionError\b|SyntaxError:|TypeError:|ReferenceError:|#\s*fail\s+[1-9]\d*)|\b\d+\s+failed\b/im
+// 只认**正**失败数：`0 failed` / `# fail 0` 是通过，不是失败（B7）。
+const TEST_FAIL_OUTPUT_RE = /^\s*(?:not ok \d+|FAIL\b|AssertionError\b|SyntaxError:|TypeError:|ReferenceError:|#\s*fail\s+[1-9]\d*)|\b[1-9]\d*\s+failed\b/im
+
+/**
+ * 明确终态里的失败数（`12 passed, 0 failed` / `# fail 0` / `3 failing`）。
+ *
+ * 终态里写了失败数就是权威结论：**失败数为 0 就是通过**，哪怕正文里还有
+ * 「FAIL」「not ok」字样（可能是被跳过的用例名或历史输出）。
+ * @param {string} text 工具输出文本。
+ * @returns {number|undefined} 失败数；没有明确终态时返回 undefined。
+ */
+function explicitFailureCount(text) {
+  if (typeof text !== 'string' || text === '') return undefined
+  let worst
+  const take = raw => {
+    const count = Number(raw)
+    if (!Number.isFinite(count) || count < 0) return
+    if (worst === undefined || count > worst) worst = count
+  }
+  for (const match of text.matchAll(/\b(\d+)\s+(?:failed|failing)\b/gi)) take(match[1])
+  for (const match of text.matchAll(/^\s*#\s*fail\s+(\d+)\s*$/gim)) take(match[1])
+  return worst
+}
+
+/**
+ * 一次验证是否失败。
+ *
+ * 判定顺序：工具报错 → 非零退出码 / 超时（宿主说成功也不算通过）→
+ * **明确终态**（失败数为 0 即通过）→ 失败特征串。
+ * @param {string} text 工具输出文本。
+ * @param {boolean} isError 工具结果是否报错。
+ * @returns {boolean} 是否失败。
+ */
+function verificationFailed(text, isError) {
+  if (isError) return true
+  if (EXIT_FAILURE_RE.test(text)) return true
+  const explicit = explicitFailureCount(text)
+  if (explicit !== undefined) return explicit > 0
+  return TEST_FAIL_OUTPUT_RE.test(text)
+}
+
+/**
+ * 验证器键：同一条命令算同一个验证器。
+ *
+ * 成功只清**这个验证器**的失败集合；别的验证器 / 别的脚本留下的失败不能被
+ * 一次不相干的通过抹掉（B7）。
+ * @param {unknown} command 命令正文。
+ * @returns {string} 验证器键。
+ */
+function verifierKeyOf(command) {
+  const text = typeof command === 'string' ? command.replace(/\s+/g, ' ').trim().toLowerCase() : ''
+  return text === '' ? 'verification:unknown' : `verification:${text}`
+}
 
 /**
  * 解析 `tool/call` 的原始 arguments。
@@ -138,7 +190,8 @@ export function createSessionStuckTracker(options = {}) {
   let toolCallsSinceReset = 0
   let consecutiveErrors = 0
   let consecutiveTestFailures = 0
-  let testFailuresSinceReset = 0
+  /** 验证器键 → 自它上次通过以来的失败次数（成功只清自己这一份）。 */
+  const failedVerifiers = new Map()
   let lastVerificationPassed = false
   let windowStartedAt = now()
   let lastProgressAt = now()
@@ -154,7 +207,7 @@ export function createSessionStuckTracker(options = {}) {
     toolCallsSinceReset = 0
     consecutiveErrors = 0
     consecutiveTestFailures = 0
-    testFailuresSinceReset = 0
+    failedVerifiers.clear()
     lastVerificationPassed = false
     windowStartedAt = atMs
     lastProgressAt = atMs
@@ -196,7 +249,16 @@ export function createSessionStuckTracker(options = {}) {
       const rawName = typeof data.name === 'string' ? data.name : ''
       const toolName = rawName.toLowerCase()
       if (toolName === 'consult_advisor') {
-        resetWindow(atMs)
+        // 仅登记调用元信息，不在此刻清零卡住窗口：调用可能超时、被拒或路由失败，
+        // 只有确认拿到成功建议后（tool/result 成功或 runtime.noteConsultCovered）才清零。
+        if (typeof data.callId === 'string') {
+          callMeta.set(data.callId, {
+            name: toolName,
+            fileOps: [],
+            isCommand: false,
+            isVerification: false,
+          })
+        }
         return
       }
       toolCallsSinceReset += 1
@@ -241,6 +303,9 @@ export function createSessionStuckTracker(options = {}) {
           fileOps,
           isCommand,
           isVerification,
+          // 命令正文要留着：按验证器区分失败集合时要用（B7）。
+          command,
+          verifierKey: isVerification ? verifierKeyOf(command) : '',
         })
       }
       return
@@ -251,7 +316,12 @@ export function createSessionStuckTracker(options = {}) {
       const callId = message?.source?.callId
       const meta = typeof callId === 'string' ? callMeta.get(callId) : undefined
       if (meta?.name === 'consult_advisor') {
-        resetWindow(atMs)
+        const text = resultTextOf(message).trimStart()
+        // 仅当顾问确实返回了有效建议（renderResult 成功分支以 `[advisor` 开头且无错误标记）才清零；
+        // 失败/拒绝/超限不抹掉卡住信号，也不计为主模型连续工具错误。
+        if (message?.isError !== true && text.startsWith('[advisor')) {
+          resetWindow(atMs)
+        }
         return
       }
 
@@ -264,13 +334,17 @@ export function createSessionStuckTracker(options = {}) {
 
       if (meta?.isVerification) {
         const text = resultTextOf(message)
-        const failed = isError || EXIT_FAILURE_RE.test(text) || TEST_FAIL_OUTPUT_RE.test(text)
-        if (failed) {
+        const key = meta.verifierKey !== undefined && meta.verifierKey !== ''
+          ? meta.verifierKey
+          : verifierKeyOf(meta.command)
+        if (verificationFailed(text, isError)) {
           consecutiveTestFailures += 1
-          testFailuresSinceReset += 1
+          failedVerifiers.set(key, (failedVerifiers.get(key) ?? 0) + 1)
           lastVerificationPassed = false
         } else {
           consecutiveTestFailures = 0
+          // 成功只清**这个验证器**的失败集合：别的验证器 / 别的脚本的问题留存。
+          failedVerifiers.delete(key)
           lastVerificationPassed = true
           hasProgressInStep = true
           lastProgressAt = atMs
@@ -307,8 +381,10 @@ export function createSessionStuckTracker(options = {}) {
       sigParts.push(`consecutive_errors:${tier}:${consecutiveErrors}`)
     }
 
-    // 若最近一次自测刚通过且其后未再修改代码、也无连续错误，说明正在收尾，不强制打断。
-    const settledAfterPass = lastVerificationPassed && consecutiveErrors === 0 && consecutiveTestFailures === 0
+    // 若最近一次自测刚通过、没有任何验证器还留着失败，且其后未再修改代码、
+    // 也无连续错误，说明正在收尾，不强制打断。
+    const settledAfterPass = lastVerificationPassed && consecutiveErrors === 0
+      && consecutiveTestFailures === 0 && failedVerifiers.size === 0
 
     if (!settledAfterPass && toolCallsSinceReset >= toolThresh) {
       const tier = toolCallsSinceReset >= toolThresh * 2 ? 2 : 1
@@ -352,9 +428,16 @@ export function createSessionStuckTracker(options = {}) {
       sigParts.push(`stagnation:${tier}`)
     }
 
-    if (consecutiveTestFailures >= testFailThresh || testFailuresSinceReset >= testFailThresh + 1) {
-      const count = Math.max(consecutiveTestFailures, testFailuresSinceReset)
-      const tier = (consecutiveTestFailures >= testFailThresh * 2 || testFailuresSinceReset >= testFailThresh + 3) ? 2 : 1
+    // 触发条件：连续失败，或**同一个验证器**自上次通过以来反复失败。
+    // 累计计数换成按验证器的集合：一次通过就清掉自己的旧失败，
+    // 不会「通过之后旧失败还在继续触发」（B7）。
+    let worstVerifier = 0
+    for (const count of failedVerifiers.values()) {
+      if (count > worstVerifier) worstVerifier = count
+    }
+    if (consecutiveTestFailures >= testFailThresh || worstVerifier >= testFailThresh) {
+      const count = Math.max(consecutiveTestFailures, worstVerifier)
+      const tier = (consecutiveTestFailures >= testFailThresh * 2 || worstVerifier >= testFailThresh * 2) ? 2 : 1
       reasons.push({ kind: 'test_failures', count })
       sigParts.push(`test_failures:${tier}`)
     }

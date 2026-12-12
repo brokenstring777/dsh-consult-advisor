@@ -398,13 +398,36 @@ test('报告：输出严重度分布、gate 路径分布与「因低严重度被
     assert.equal(data.severity.unknown, 1)
     assert.equal(data.severity.droppedLow, 3, '因低严重度被丢弃的条数')
     assert.equal(data.severity.findings, 5)
-    assert.deepEqual(data.severity.gates, { severity: 2, fallback: 1, silent: 1, invalid: 0, none: 0 })
+    assert.deepEqual(data.severity.gates, { severity: 2, fallback: 1, silent: 1, invalid: 0, partial: 0, none: 0 })
     assert.equal(data.severity.fallbackRate, 0.25)
     assert.ok(data.rawAdviceRate >= 0 && data.rawAdviceRate <= 1)
     assert.ok(data.deliveryRate <= data.rawAdviceRate, '有效打回率不得高于原始 advice 率')
     const markdown = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file], { encoding: 'utf8' })
     assert.ok(markdown.includes('severity=2, fallback=1, silent=1, invalid=0'))
     assert.ok(markdown.includes('fallback 占比 25.0%'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('报告：日志带 strategy 字段时按模式聚合输出 strategies 与分模式表格', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-strategy-report-'))
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1 })
+    log.append({ kind: 'decision', id: 'd-1', channel: 'tool', strategy: 'breakthrough', status: 'ok', outcome: 'advice', tokens: 1200, durationMs: 3000 })
+    log.append({ kind: 'decision', id: 'd-2', channel: 'proactive', strategy: 'proactive', status: 'ok', outcome: 'gated', tokens: 800, durationMs: 2000 })
+    log.append({ kind: 'decision', id: 'd-3', channel: 'finalReview', strategy: 'minimax', status: 'ok', outcome: 'no_concerns', tokens: 600, durationMs: 1500 })
+    const stdout = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file, '--json'], { encoding: 'utf8' })
+    const data = JSON.parse(stdout)
+    assert.equal(data.strategies.breakthrough.advice, 1)
+    assert.equal(data.strategies.proactive.gated, 1)
+    assert.equal(data.strategies.minimax.noConcerns, 1)
+    const markdown = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file], { encoding: 'utf8' })
+    assert.ok(markdown.includes('## 分模式'))
+    assert.ok(markdown.includes('| breakthrough |'))
+    assert.ok(markdown.includes('| proactive |'))
+    assert.ok(markdown.includes('| minimax |'))
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -480,4 +503,27 @@ test('打回率前后对比：门限只减少低严重度带来的打扰，其�
     `[severity-gate] 语料 ${valid.length} 条：打回率 before ${before.length}/${valid.length}`
     + ` → after ${after.length}/${valid.length}（少 ${dropped.length} 次打扰）`,
   )
+})
+
+test('报告：audit 审阅行上的用户显式忽略也计入 userIgnored 与 audit.ignored，不污染 advice 采纳分母', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-report-audit-ignore-'))
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1 })
+    log.append({
+      kind: 'decision', id: 'd-aud-1', channel: 'audit', status: 'ok', outcome: 'audit', tokens: 1200, durationMs: 5000,
+    })
+    log.append({ kind: 'ignore', id: 'i-aud-1', decisionId: 'd-aud-1', sessionId: 's1', response: 'none' })
+    const stdout = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file, '--json'], { encoding: 'utf8' })
+    const data = JSON.parse(stdout)
+    assert.equal(data.adoption.total, 0, 'audit 决策不进入 advice 采纳分母')
+    assert.equal(data.adoption.userIgnored, 1, 'audit 行上的显式忽略必须计入总显式忽略数')
+    assert.equal(data.audit.ignored, 1, 'audit 汇总必须单列用户显式忽略数')
+    assert.equal(data.adoption.breakdown.none, 0, '未采纳明细不含 audit 行，避免 0 含 1 的自相矛盾')
+    const markdown = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file], { encoding: 'utf8' })
+    assert.ok(markdown.includes('用户显式忽略 | 1'))
+    assert.ok(markdown.includes('用户显式忽略 1'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

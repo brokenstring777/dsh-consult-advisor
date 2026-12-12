@@ -8,6 +8,7 @@
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
 import { classifyFailure, failureText, isFallbackEligible, normalizeFallbackRoute } from './failure.js'
+import { isSameModel } from './config.js'
 import { isPhaseTimeout } from './runtime.js'
 
 /** 单次响应最多收集的字符数。 */
@@ -57,23 +58,19 @@ function abortStatus(signal) {
 }
 
 /**
- * 读一个上游失败对象的 HTTP 状态码（若带）。
- * @param {unknown} failure 上游失败对象。
- * @returns {number|undefined} HTTP 状态码。
+ * 读一个错误的稳定机器码（不含可能含上游原文的消息）。
+ * @param {unknown} error 错误。
+ * @returns {string|undefined} 错误码。
  */
+/** 读取上游失败对象的 HTTP 状态码。 */
 function failureHttpStatus(failure) {
   if (failure !== null && typeof failure === 'object') {
-    const status = failure.status
+    const status = failure.status ?? failure.statusCode ?? failure.response?.status
     if (Number.isInteger(status) && status >= 100 && status <= 599) return status
   }
   return undefined
 }
 
-/**
- * 读一个错误的稳定机器码（不含可能含上游原文的消息）。
- * @param {unknown} error 错误。
- * @returns {string|undefined} 错误码。
- */
 function errorCode(error) {
   if (error !== null && typeof error === 'object' && 'code' in error) {
     const code = error.code
@@ -89,6 +86,8 @@ function errorCode(error) {
  */
 function isUnsupportedImageError(result) {
   if (!result || result.status !== 'unavailable') return false
+  const status = result.httpStatus ?? failureHttpStatus(result.failure)
+  if (status !== undefined && status !== 400) return false
   const haystack = [
     result.reason,
     result.code,
@@ -112,8 +111,8 @@ function isUnsupportedImageError(result) {
  *   3. 只对限流 / 5xx / 路由不可用换路——超时、输出无法解析、被取消一律不换；
  *   4. 可观测路由（antigravity）**不换路**：那条路由的「单次派发」契约正是为了
  *      禁止多次派发，换路会绕过这个契约；
- *   5. 换路是**第二次外发**：载荷是同一份已脱敏、已确认的文本，不重新构造内容；
- *      预算与决策日志由调用方按「两次调用」记账（返回 `fallbackUsed` 供调用方写日志）。
+ *   5. 换路或去图是第二次外发，逐次确认开启时须另行确认。
+ *      payloadBytes 只记最后一次提交给适配器的正文大小，不是多次派发的合计。
  *
  * 失败时结果带 `failureKind`（可判定类别）与 `failureText`（用户能看懂的一句话），
  * 见 `src/failure.js`。
@@ -123,7 +122,31 @@ function isUnsupportedImageError(result) {
  * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean, failureKind?: string, failureText?: string, fallbackUsed?: {provider: string, model: string}, fallbackTried?: {provider: string, model: string, reason: string}}>} 调用结果。
  */
 export async function requestAdvisor(ctx, request) {
+  const activity = request.activity
+  activity?.onEvent('route-start')
+  let payloadBytes = 0
+  // 本次逻辑请求里每一次**物理派发**的预占句柄（首发 / 去图重试 / 换路重试）。
+  // 句柄交回调用方：它要先记下实际用量，再统一结算（B4）。
+  const reservations = []
+  try {
+    const result = await requestWithRetry(ctx, {
+      ...request,
+      onDispatch(text) { payloadBytes = Buffer.byteLength(text, 'utf8') },
+      collectReservation(handle) { if (handle !== undefined) reservations.push(handle) },
+    })
+    activity?.finish(result)
+    return { ...result, payloadBytes, reservations }
+  } catch (error) {
+    activity?.finish({ status: request.signal?.aborted ? (isPhaseTimeout(request.signal.reason) ? 'timeout' : 'cancelled') : 'failed' })
+    // 重试前确认或第二次派发抛错时，必须立刻释放已收集的预占，避免永久泄漏并发槽。
+    for (const handle of reservations) request.settleReservation?.(handle)
+    throw error
+  }
+}
+
+async function requestWithRetry(ctx, request) {
   const raw = await dispatchOnce(ctx, request)
+  request.collectReservation?.(raw.reservation)
   const imageCount = Array.isArray(request.images)
     ? request.images.filter(img => img !== null && typeof img === 'object' && img.type === 'image').length
     : 0
@@ -132,12 +155,18 @@ export async function requestAdvisor(ctx, request) {
   const observed = isObservableRoute(request.provider)
   const enforce = observed && request.routeContract !== 'allow-unverified'
   if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(raw)) {
+    // 首发已失败，重试前先释放首次预占，免得单并发或余量 1 时二次派发被自己挡死。
+    request.settleReservation?.(raw.reservation)
     const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]`
-    const retry = await dispatchOnce(ctx, {
+    const target = Object.freeze({
       ...request,
-      images: [],
+      images: Object.freeze([]),
       payloadText: `${request.payloadText}${fallbackNote}`,
     })
+    const blocked = await request.confirmRetry?.(target, `去图重发：本次不附图片（移除 ${imageCount} 张）。`)
+    if (blocked) return blocked
+    const retry = await dispatchOnce(ctx, target)
+    request.collectReservation?.(retry.reservation)
     if (retry.status === 'ok') return { ...retry, imagesOmitted: true }
     return decorateFailure(retry)
   }
@@ -147,11 +176,13 @@ export async function requestAdvisor(ctx, request) {
   const result = decorateFailure(raw)
   const fallback = resolveFallback(request)
   if (fallback !== undefined && shouldFallback(result, fallback)) {
-    const retry = await dispatchOnce(ctx, {
-      ...request,
-      provider: fallback.provider,
-      model: fallback.model,
-    })
+    // 首发已失败，换路重试前先释放首次预占，不让失败槽跨越确认等待或挡死备用路由。
+    request.settleReservation?.(raw.reservation)
+    const target = Object.freeze({ ...request, ...fallback })
+    const blocked = await request.confirmRetry?.(target, '切换备用路由，第二次发送。')
+    if (blocked) return blocked
+    const retry = await dispatchOnce(ctx, target)
+    request.collectReservation?.(retry.reservation)
     if (retry.status === 'ok') {
       return {
         ...retry,
@@ -186,7 +217,7 @@ function resolveFallback(request) {
   if (fallback === undefined) return undefined
   // 可观测路由（antigravity）的「单次派发」契约禁止多次派发：换路会绕过它。
   if (isObservableRoute(request.provider) || isObservableRoute(fallback.provider)) return undefined
-  if (fallback.provider === request.provider && fallback.model === request.model) return undefined
+  if (isSameModel(request, fallback) || isSameModel(request.mainModel, fallback)) return undefined
   return fallback
 }
 
@@ -197,8 +228,11 @@ function resolveFallback(request) {
  * @returns {boolean} 是否应当降级重试。
  */
 function shouldFallback(response, fallback) {
-  if (!response || response.status === 'ok') return false
+  if (response?.status !== 'unavailable') return false
   if (fallback === undefined) return false
+  const status = response.httpStatus ?? failureHttpStatus(response.failure)
+  // 4xx 表示请求/凭据/权限问题，只有明确的 429 限流允许换路。
+  if (Number.isInteger(status) && status >= 400 && status < 500 && status !== 429) return false
   const kind = typeof response.failureKind === 'string' ? response.failureKind : ''
   if (kind === '') return false
   return isFallbackEligible(kind)
@@ -217,7 +251,7 @@ function decorateFailure(result) {
     status: result.status,
     reason: result.reason,
     code: result.code,
-    httpStatus: failureHttpStatus(result.failure),
+    httpStatus: failureHttpStatus(result.failure) ?? result.httpStatus,
     failure: result.failure,
   })
   return {
@@ -229,13 +263,43 @@ function decorateFailure(result) {
 
 async function dispatchOnce(ctx, request) {
   const {
-    provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
-    routeContract, routeTransport, routeSandbox, reviewProfile, advisorMode,
+    provider, model, maxTokens, payloadText, signal,
+    routeContract, routeTransport,
   } = request
+  // 不发请求的路径先走完：这些情况不该占任何额度。
   const routeBlock = advisorRouteBlockReason(provider, routeContract, routeTransport)
   if (routeBlock) return { status: 'unavailable', reason: routeBlock }
   if (signal.aborted) return { status: abortStatus(signal) }
-  // 可观测路由：始终注入观测；只有 single-dispatch 契约才据此丢弃结果。
+  if (isSameModel(request.mainModel, request)) return { status: 'not_applicable', reason: 'same_model_as_main' }
+  const blocked = request.guard?.(request)
+  if (blocked) return blocked
+  // 发送前**同步**检查并占用（B4）：并发名额与预算额度在这一次调用里一起占住，
+  // 中间没有 await，所以两个通道同时走到这里也只有一个能占到最后一席。
+  const reservation = request.reserve?.({
+    bytes: Buffer.byteLength(typeof payloadText === 'string' ? payloadText : '', 'utf8'),
+    maxTokens,
+  })
+  if (reservation !== undefined && reservation.ok !== true) {
+    return { status: 'unavailable', reason: reservation.reason ?? 'budget_exceeded', scope: reservation.scope }
+  }
+  const handle = reservation?.handle
+  try {
+    const result = await dispatchBody(ctx, request)
+    // 句柄随结果交回调用方：结算要等实际用量记完，不能在这里释放。
+    return handle === undefined ? result : { ...result, reservation: handle }
+  } catch (error) {
+    // 异常路径：调用方拿不到句柄，这里立刻结算，免得预占永久卡住额度。
+    request.settleReservation?.(handle)
+    throw error
+  }
+}
+
+async function dispatchBody(ctx, request) {
+  const activity = request.activity
+  const {
+    provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
+    routeContract, routeTransport, routeSandbox, reviewProfile, advisorMode,
+  } = request
   const observed = isObservableRoute(provider)
   const enforce = observed && routeContract !== 'allow-unverified'
   const observer = observed ? createRouteObserver() : undefined
@@ -262,10 +326,17 @@ async function dispatchOnce(ctx, request) {
       status: 'unavailable',
       reason: code === undefined ? 'route_unavailable' : `route_unavailable:${code}`,
       ...code === undefined ? {} : { code },
+      ...failureHttpStatus(error) === undefined ? {} : { httpStatus: failureHttpStatus(error) },
     }
   }
 
   if (signal.aborted) return { status: abortStatus(signal) }
+  const stale = request.guard?.(request)
+  if (stale) return stale
+  if ((prepared.config?.provider !== undefined && prepared.config.provider !== provider)
+    || (prepared.config?.model !== undefined && prepared.config.model !== model)) {
+    return { status: 'stale', reason: 'prepared_route_changed' }
+  }
   const userContent = [{ type: 'text', text: payloadText }]
   if (Array.isArray(images)) {
     for (const image of images) {
@@ -276,21 +347,22 @@ async function dispatchOnce(ctx, request) {
   }
   let stream
   try {
+    request.onDispatch(payloadText)
     stream = prepared.stream({
       ...prepared.config,
-      system: buildAdvisorPolicy(reviewProfile, advisorMode),
+      system: request.system ?? buildAdvisorPolicy(reviewProfile, advisorMode),
       messages: [{ role: 'user', content: userContent }],
       tools: [],
       purpose: 'advisor',
       signal,
       // 以下三项只对 antigravity 适配器有意义；其它适配器不传未知字段。
-      ...observed ? { agyOnEvent: observer.onEvent } : {},
+      ...observed ? { agyOnEvent: event => { observer.onEvent(event); activity?.onEvent('agy') } } : {},
       ...observed && routeTransport === 'cli' ? { agyTransport: 'cli' } : {},
       ...observed && routeSandbox === true ? { agySandbox: true } : {},
     })
   } catch (error) {
     if (signal.aborted) return { status: abortStatus(signal) }
-    return { status: 'unavailable', reason: 'dispatch_failed', code: errorCode(error) }
+    return { status: 'unavailable', reason: 'dispatch_failed', code: errorCode(error), ...failureHttpStatus(error) === undefined ? {} : { httpStatus: failureHttpStatus(error) } }
   }
 
   const byIndex = new Map()
@@ -298,21 +370,23 @@ async function dispatchOnce(ctx, request) {
   let finish
   let sawToolCall = false
   let overflow = false
+  let collected = 0
 
   try {
     for await (const chunk of stream) {
-      if (chunk.type === 'text-delta') {
-        const current = byIndex.get(chunk.index) ?? ''
-        if (current.length + chunk.text.length > MAX_COLLECTED_CHARS) {
-          // 超长：**先把这块能收的收下**，再标记溢出。
-          // 之前这里直接 `break`，等于把已经收到的正文整段丢掉——
-          // 顾问明明已经写了（很可能已点出真问题），用户却只看到「失败」。
-          const room = Math.max(MAX_COLLECTED_CHARS - current.length, 0)
-          if (room > 0) byIndex.set(chunk.index, current + chunk.text.slice(0, room))
+      activity?.onEvent(chunk)
+      // 所有文本块共享上限；已有增量的块不再重复收录整块终值。
+      if (chunk.type === 'text-delta' || (chunk.type === 'block-end'
+        && chunk.block?.type === 'text' && !byIndex.has(chunk.index))) {
+        const delta = chunk.type === 'text-delta' ? chunk.text : chunk.block.text
+        if (!delta) continue
+        const room = MAX_COLLECTED_CHARS - collected
+        if (room > 0) byIndex.set(chunk.index, (byIndex.get(chunk.index) ?? '') + delta.slice(0, room))
+        if (delta.length > room) {
           overflow = true
           break
         }
-        byIndex.set(chunk.index, current + chunk.text)
+        collected += delta.length
         continue
       }
       if (chunk.type === 'tool-call-start' || chunk.type === 'tool-call-delta'
@@ -326,9 +400,6 @@ async function dispatchOnce(ctx, request) {
           sawToolCall = true
           break
         }
-        if (block?.type === 'text' && !byIndex.has(chunk.index)) {
-          byIndex.set(chunk.index, block.text)
-        }
         continue
       }
       if (chunk.type === 'usage') {
@@ -341,67 +412,46 @@ async function dispatchOnce(ctx, request) {
       }
     }
   } catch (error) {
-    if (signal.aborted) return { status: abortStatus(signal) }
+    // 已派发的调用被取消时，用量照记：请求确实发出去了，token 确实花了。
+    if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
     const violation = contractViolation(false)
     if (violation !== undefined) return violation
-    return { status: 'unavailable', reason: 'stream_failed', code: errorCode(error) }
+    return { status: 'unavailable', reason: 'stream_failed', code: errorCode(error), ...failureHttpStatus(error) === undefined ? {} : { httpStatus: failureHttpStatus(error) } }
   }
 
+  if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
   const observation = observer?.snapshot()
-  const violation = contractViolation(finish?.kind === 'stop')
+  const text = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
+  const limit = overflow ? 'response_too_large' : finish?.kind === 'max-tokens' ? 'max_tokens' : undefined
+  const usable = limit !== undefined && text.trim().length > 0
+  const violation = contractViolation(finish?.kind === 'stop' || usable)
   if (violation !== undefined) return violation
 
   if (sawToolCall || finish?.kind === 'tool-calls') return { status: 'invalid_output', reason: 'advisor_emitted_tool_call' }
-  // 响应过长：**已经收集到的正文要保留**。
-  //
-  // 之前这里直接 `return { status: 'truncated' }`，把 byIndex 里已经收到的正文
-  // 整个丢掉——顾问明明已经写了（很可能已经点出了真问题），用户却只看到
-  // 「失败，本轮没有给出意见」。半条建议也比没有建议强得多。
-  if (overflow) {
-    const partial = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
-    if (partial.trim().length > 0) {
-      return {
-        status: 'ok',
-        text: partial,
-        truncated: true,
-        ...usage === undefined ? {} : { usage },
-        ...observation === undefined ? {} : { observation },
-      }
-    }
-    return { status: 'truncated', reason: 'response_too_large', ...usage === undefined ? {} : { usage } }
+  if (limit && !usable) {
+    return { status: 'truncated', reason: limit, ...usage === undefined ? {} : { usage } }
   }
-  if (finish === undefined) return { status: 'unavailable', reason: 'no_terminal_state' }
-  if (finish.kind === 'aborted') {
+  if (!overflow && finish === undefined) return { status: 'unavailable', reason: 'no_terminal_state' }
+  if (finish?.kind === 'aborted') {
     const status = abortStatus(signal)
     return { status, ...usage === undefined ? {} : { usage } }
   }
-  if (finish.kind === 'error') {
+  if (finish?.kind === 'error') {
     return {
       status: 'unavailable',
       reason: 'provider_error',
       ...usage === undefined ? {} : { usage },
       ...finish.failure === undefined ? {} : { failure: finish.failure },
+      ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
       ...observation === undefined ? {} : { observation },
     }
   }
-  const text = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
-  if (finish.kind === 'max-tokens') {
-    if (text.trim().length > 0) {
-      return {
-        status: 'ok',
-        text,
-        truncated: true,
-        ...usage === undefined ? {} : { usage },
-        ...observation === undefined ? {} : { observation },
-      }
-    }
-    return { status: 'truncated', reason: 'max_tokens', ...usage === undefined ? {} : { usage } }
-  }
-  if (finish.kind !== 'stop') return { status: 'unavailable', reason: 'unexpected_finish' }
+  if (!limit && finish.kind !== 'stop') return { status: 'unavailable', reason: 'unexpected_finish' }
 
   return {
     status: 'ok',
     text,
+    ...(limit ? { truncated: true, truncationReason: overflow ? 'collection_limit' : 'max_tokens' } : {}),
     ...usage === undefined ? {} : { usage },
     ...observation === undefined ? {} : { observation },
   }

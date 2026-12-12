@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { normalizeConfig } from '../src/config.js'
 import { createRuntime } from '../src/runtime.js'
 import { createTool as createRealTool, renderConversation } from '../src/tool.js'
+import { SYNTHETIC_API_KEY_24 } from './fixtures/synthetic-secrets.mjs'
 
 const ADVICE = '1. Requirements — the merge keeps order.\n2. Risks — A, B, A input reorders. Check with a test.'
 
@@ -173,6 +174,17 @@ test('超过单轮上限后被 turn_limit 拦下', async () => {
   assert.equal((await tool.execute({ phase: 'plan' }, exec())).status, 'ok')
   assert.equal((await tool.execute({ phase: 'final' }, exec())).status, 'turn_limit')
   assert.equal(ctx.calls.streamed, 1)
+})
+
+test('派发前并发闸门返回 busy 时不创建在途活动', async () => {
+  const ctx = makeCtx({ advisorOutput: ADVICE })
+  const runtime = createRuntime()
+  const held = runtime.beginRequest()
+  const tool = createTool(ctx, { ...CONFIG, confirmBeforeSend: false, maxConcurrentPerProfile: 1 }, runtime)
+  const result = await tool.execute({ phase: 'plan' }, exec())
+  runtime.endRequest(held)
+  assert.equal(result.status, 'busy')
+  assert.equal(runtime.activeRequestStats('session-1').length, 0)
 })
 
 test('默认同一轮支持多次咨询（覆盖动手前 plan 与收尾 final）', async () => {
@@ -350,12 +362,12 @@ test('focus 含疑似凭据时严格遵循 secretPolicy：block 零外发拦截�
 
   const ctxMask = makeCtx({ answer: ['发送这一次'] })
   const masked = await createTool(ctxMask, { ...CONFIG, secretPolicy: 'mask' }, createRuntime()).execute(
-    { phase: 'plan', focus: 'inspect token=abcdef1234567890abcdef' },
+    { phase: 'plan', focus: `inspect token=${SYNTHETIC_API_KEY_24}` },
     exec(),
   )
   assert.equal(masked.status, 'ok')
   assert.equal(ctxMask.calls.streamed, 1)
-  assert.ok(!ctxMask.calls.payload.includes('abcdef1234567890abcdef'))
+  assert.ok(!ctxMask.calls.payload.includes(SYNTHETIC_API_KEY_24))
   assert.ok(ctxMask.calls.payload.includes('inspect token=[凭据已脱敏]'))
 })
 
@@ -598,4 +610,70 @@ test('上游返回 provider_error（如 AUX_DISABLED）时工具结果透出 cod
   assert.equal(result.reason, 'provider_error')
   assert.equal(result.code, 'AUX_DISABLED')
   assert.ok('code' in tool.output.schema.properties)
+})
+
+test('显式传入非法 phase 时返回 invalid_phase，不外发也不消耗本轮额度', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const runtime = createRuntime()
+  const tool = createTool(ctx, { ...CONFIG, confirmBeforeSend: false, maxConsultationsPerTurn: 1 }, runtime)
+  const bad = await tool.execute({ phase: 'bogus_phase', focus: 'check' }, exec())
+  assert.equal(bad.status, 'not_applicable')
+  assert.equal(bad.reason, 'invalid_phase')
+  assert.equal(ctx.calls.streamed, 0)
+  // 合法重试仍可用本轮额度
+  const ok = await tool.execute({ phase: 'plan', focus: 'check' }, exec())
+  assert.equal(ok.status, 'ok')
+})
+
+test('上游失败不消耗成功额度，允许重试直至 attempt 上限后熔断', async () => {
+  let callIndex = 0
+  const ctx = makeCtx({})
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      callIndex += 1
+      ctx.calls.streamed += 1
+      if (callIndex <= 2) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { status: 503, code: 'UNAVAILABLE' } } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const runtime = createRuntime()
+  // maxInTurn=1, maxAttempts=3：前两次失败不耗尽成功额度，第 3 次成功，第 4 次才触发 turn_limit
+  const tool = createTool(ctx, { ...CONFIG, confirmBeforeSend: false, maxConsultationsPerTurn: 1 }, runtime)
+  assert.equal((await tool.execute({ phase: 'plan' }, exec())).status, 'unavailable')
+  assert.equal((await tool.execute({ phase: 'plan' }, exec())).status, 'unavailable')
+  const third = await tool.execute({ phase: 'plan' }, exec())
+  assert.equal(third.status, 'ok')
+  const fourth = await tool.execute({ phase: 'final' }, exec())
+  assert.equal(fourth.status, 'turn_limit')
+})
+
+test('minimax 模式下 plan/stuck/pivot 在 user 尾部追加阶段口径，且 system prompt 逐字不变', async () => {
+  const seen = []
+  const ctx = makeCtx({})
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream(input) {
+      seen.push({ system: input.system, text: input.messages[0].content[0].text })
+      yield { type: 'text-delta', index: 0, text: ADVICE }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const runtime = createRuntime()
+  const tool = createTool(ctx, { ...CONFIG, confirmBeforeSend: false, maxConsultationsPerTurn: 4 }, runtime)
+  for (const phase of ['plan', 'stuck', 'pivot', 'final']) {
+    const res = await tool.execute({ phase }, exec())
+    assert.equal(res.status, 'ok')
+  }
+  assert.equal(seen[0].system, seen[1].system)
+  assert.equal(seen[1].system, seen[2].system)
+  assert.equal(seen[2].system, seen[3].system)
+  assert.ok(seen[0].text.includes('[Phase focus (plan):'))
+  assert.ok(seen[1].text.includes('[Phase focus (stuck):'))
+  assert.ok(seen[2].text.includes('[Phase focus (pivot):'))
+  assert.ok(!seen[3].text.includes('[Phase focus ('))
 })

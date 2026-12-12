@@ -9,6 +9,9 @@
  *   - `models`：列出当前宿主支持的 provider / model 清单（手机端没有原生选择器时的入口）
  *   - `<provider>/<model>` 或 `<model>`：给本会话指定顾问模型
  *   - `reset`：清掉本会话的模型覆盖，回到全局配置
+ *   - `audit`：给**下一条人工消息**登记一次独立复核（只登记，不派发、不改全局开关）
+ *   - `audit off|cancel|revoke|clear`：撤销登记
+ *   - `audit status|show`：只读查看登记与本轮进展
  *
  * 写全局开关走宿主的 settings 服务（写进 profile patch 的 volatile 字段），
  * 因此不需要重启，设置页与模型菜单会同时跟着变。
@@ -25,12 +28,16 @@ const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, list th
 /**
  * 解析 `/advisor` 的参数。
  * @param {string} rawInput 命令后的原文（含分隔空白）。
- * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'bad', provider?: string, model?: string, text?: string}} 解析结果。
+ * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'audit'|'audit-revoke'|'audit-status'|'bad', provider?: string, model?: string, text?: string}} 解析结果。
  */
 export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
   if (text === '') return { action: 'on' }
   const lower = text.toLowerCase()
+  // 独立复核（显式标记）：只登记、不派发、不改全局开关。
+  if (lower === 'audit' || lower === 'audit on' || lower === 'audit mark') return { action: 'audit' }
+  if (lower === 'audit off' || lower === 'audit cancel' || lower === 'audit revoke' || lower === 'audit clear') return { action: 'audit-revoke' }
+  if (lower === 'audit status' || lower === 'audit show') return { action: 'audit-status' }
   if (lower === 'on' || lower === 'enable' || lower === 'true') return { action: 'on' }
   if (lower === 'off' || lower === 'disable' || lower === 'false' || lower === 'none') return { action: 'off' }
   if (lower === 'status' || lower === 'show') return { action: 'status' }
@@ -107,13 +114,14 @@ export function renderAdvisorStatus(state, isDefault = true) {
  * @param {(sessionId: string) => void} io.resetSession 清会话覆盖。
  * @param {(patch: object) => Promise<boolean>} io.writeGlobal 写全局开关/路由。
  * @param {() => Promise<{groups?: Array<object>, error?: string}>} [io.readCatalog] 读宿主模型目录。
+ * @param {(input: object) => {kind: string, text: string}} [io.armAudit] 独立复核的标记/撤销/状态（不派发）。
  * @returns {object} CommandDefinition。
  */
 export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'on | off | status | test | reset | provider/model' },
+    input: { hint: 'on | off | status | test | reset | audit [off|status] | provider/model' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
@@ -133,6 +141,17 @@ export function createAdvisorCommand(io) {
       }
       const isDefault = !session.provider && !session.model
 
+      if (parsed.action === 'audit' || parsed.action === 'audit-revoke' || parsed.action === 'audit-status') {
+        if (typeof io.armAudit !== 'function') {
+          return { kind: 'error', text: 'Advisor audit: this channel is unavailable in this host.' }
+        }
+        return io.armAudit({
+          config: global,
+          route: { enabled: current.enabled, provider: current.provider, model: current.model },
+          sessionId: typeof sessionId === 'string' ? sessionId : '',
+          mode: parsed.action === 'audit' ? 'mark' : parsed.action === 'audit-revoke' ? 'revoke' : 'status',
+        })
+      }
       if (parsed.action === 'status') {
         return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
       }
@@ -210,7 +229,7 @@ export function createAdvisorCommand(io) {
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, or provider/model.`,
+        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, provider/model, or audit [off|status].`,
       }
     },
   }

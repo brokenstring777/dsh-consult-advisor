@@ -167,40 +167,84 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
       },
     },
   }
-  const dispose = registerProbeRoute(ctx, () => normalizeConfig({ enabled: true, provider: 'p', model: 'm' }).config)
+  let clockMs = 1_700_000_000_000
+  const dispose = registerProbeRoute(
+    ctx,
+    () => normalizeConfig({
+      enabled: true,
+      provider: 'gpt',
+      model: 'gpt-6.2-sol',
+      fallbackRoute: 'backup/model-b',
+    }).config,
+    { now: () => clockMs, rateMax: 2, rateWindowMs: 60_000 },
+  )
   assert.equal(registeredRoute.path, PROBE_ROUTE_PATH)
 
   const invoke = async (method, headers, bodyText) => {
     const req = new EventEmitter()
     req.method = method
     req.headers = headers
+    let destroyed = false
+    req.destroy = () => { destroyed = true }
     let statusCode
+    let resHeaders = {}
     let rawBody = ''
     const res = {
       writableEnded: false,
-      writeHead(code) { statusCode = code },
+      writeHead(code, hdrs) { statusCode = code; resHeaders = hdrs ?? {} },
       end(chunk) { rawBody += chunk ?? ''; this.writableEnded = true },
     }
     const pending = registeredRoute.handler(req, res)
     if (bodyText !== undefined) req.emit('data', Buffer.from(bodyText, 'utf8'))
     req.emit('end')
     await pending
-    return { statusCode, body: JSON.parse(rawBody) }
+    return { statusCode, headers: resHeaders, body: JSON.parse(rawBody), destroyed }
   }
 
   // 拒绝 GET
   const getRes = await invoke('GET', {})
   assert.equal(getRes.statusCode, 405)
+  assert.equal(getRes.headers['X-Content-Type-Options'], 'nosniff')
 
-  // 拒绝 cross-site
-  const csrfRes = await invoke('POST', { 'sec-fetch-site': 'cross-site' }, '{}')
+  // 拒绝 cross-site、非回环 Host、以及缺 Origin 的 POST
+  const csrfRes = await invoke('POST', { 'sec-fetch-site': 'cross-site', origin: 'http://127.0.0.1:3000' }, '{}')
   assert.equal(csrfRes.statusCode, 403)
+  const missingOriginRes = await invoke('POST', {}, '{}')
+  assert.equal(missingOriginRes.statusCode, 403)
+  const badHostRes = await invoke('POST', { host: 'evil.example:3000', origin: 'http://127.0.0.1:3000' }, '{}')
+  assert.equal(badHostRes.statusCode, 403)
 
-  // 合法 POST 命中
-  const okRes = await invoke('POST', { origin: 'http://127.0.0.1:3000' }, JSON.stringify({ provider: 'gpt', model: 'gpt-6.2-sol' }))
+  // 请求体超限时返回 413 并断流
+  const hugeRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, 'x'.repeat(9000))
+  assert.equal(hugeRes.statusCode, 413)
+  assert.equal(hugeRes.destroyed, true)
+
+  // 拒绝客户端覆盖到未配置的任意 provider/model
+  const rogueRouteRes = await invoke(
+    'POST',
+    { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+    JSON.stringify({ provider: 'other-provider', model: 'expensive-model' }),
+  )
+  assert.equal(rogueRouteRes.statusCode, 403)
+  assert.equal(rogueRouteRes.body.reason, 'route_not_allowed')
+
+  // 合法 POST（命中已配置主路由与已配置降级路由）
+  const okRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ provider: 'gpt', model: 'gpt-6.2-sol' }))
   assert.equal(okRes.statusCode, 200)
   assert.equal(okRes.body.ok, true)
   assert.equal(okRes.body.replyPreview, 'OK:gpt-6.2-sol')
+
+  const fallbackRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ provider: 'backup', model: 'model-b' }))
+  assert.equal(fallbackRes.statusCode, 200)
+  assert.equal(fallbackRes.body.replyPreview, 'OK:model-b')
+
+  // 触发滑窗限流（rateMax=2），窗口过去后恢复
+  const limitedRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, '{}')
+  assert.equal(limitedRes.statusCode, 429)
+  assert.equal(limitedRes.body.reason, 'rate_limited')
+  clockMs += 61_000
+  const recoveredRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, '{}')
+  assert.equal(recoveredRes.statusCode, 200)
 
   dispose()
 })
@@ -381,15 +425,21 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   assert.equal(conv.messages.length, 2)
   assert.equal(conv.messages[1].name, 'consult_advisor')
 
-  // 上游报错时 fail-open（不抛错、不阻塞、并清零步数防止后续每步死循环重试）
+  // 上游报错时 fail-open（不抛错、不阻塞、并清零步数防止后续每步死循环重试）；
+  // 先有新活动才允许再次触发巡检（无增量空审会被跳过）
   shouldFail = true
   onEvent(session, { type: 'step/end', data: {} })
   onEvent(session, { type: 'step/end', data: {} })
   onEvent(session, { type: 'step/end', data: {} })
+  const noDelta = await onPreStep({ agent, step: 6, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(noDelta.messages.length, 0, '上次巡检后无新活动时不应空审')
+  assert.equal(advisorCalls, 1)
+
+  onEvent(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Working on step 7...' }] } } })
   const onFail = await onPreStep({ agent, step: 7, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
   assert.equal(onFail.kind, 'enter')
   assert.equal(advisorCalls, 2)
-  // 失败必须**看得见**：挂一条 notice 说明这轮巡检没跑成，
+  // 首次失败必须**看得见**：挂一条 notice 说明这轮巡检没跑成，
   // 否则用户会把「巡检没应答」误读成「巡检认为没问题」。
   assert.equal(onFail.messages.length, 1)
   assert.equal(onFail.messages[0].role, 'user')
@@ -400,10 +450,94 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   assert.ok(failText.includes('本轮没有给出意见'), '应点明本轮没有给出意见')
   assert.ok(failText.includes('do not treat the absence of findings as approval'), '应声明这不是「没问题」')
 
-  // 下一步不会死循环立即重试
+  // 下一步不会死循环立即重试；且连续失败进入步距退避（3 步不够，需 6 步）且第 2 次失败不再刷屏
   const afterFail = await onPreStep({ agent, step: 8, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
   assert.equal(afterFail.messages.length, 0)
   assert.equal(advisorCalls, 2)
+  onEvent(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'More work...' }] } } })
+  for (let i = 0; i < 3; i += 1) onEvent(session, { type: 'step/end', data: {} })
+  const duringBackoff = await onPreStep({ agent, step: 11, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(advisorCalls, 2, '连续失败后步距退避，3 步时不重试')
+  assert.equal(duringBackoff.messages.length, 0)
+  for (let i = 0; i < 3; i += 1) onEvent(session, { type: 'step/end', data: {} })
+  const secondFail = await onPreStep({ agent, step: 14, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(advisorCalls, 3, '达到退避步距（6 步）后再次尝试')
+  assert.equal(secondFail.messages.length, 0, '连续失败第 2 次不再反复刷失败 notice')
+
+  // 新人工输入重置步数与退避计数，上一轮的步数不会溢出到新回合
+  shouldFail = false
+  onEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'New turn' }] } })
+  onEvent(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Turn 2 step 1' }] } } })
+  onEvent(session, { type: 'step/end', data: {} })
+  const turn2Early = await onPreStep({ agent, step: 1, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(turn2Early.messages.length, 0)
+  assert.equal(advisorCalls, 3)
+})
+
+test('定时巡检（proactive）接入严重度门限：nit-only 静默不打断，blocker+nit 仅注入 blocker', async () => {
+  let replyText = '[nit] Variable name could be shorter.'
+  const sentPrompts = []
+  const ctx = {
+    get: () => undefined,
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          stream(req) {
+            sentPrompts.push(req.messages[0].content[0].text)
+            return (async function* () {
+              yield { type: 'text-delta', index: 0, text: replyText }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            })()
+          },
+        }
+      },
+    },
+    logger: { info() {}, warn() {}, error() {} },
+  }
+  const runtime = createRuntime()
+  const { config } = normalizeConfig({
+    enabled: true,
+    provider: 'custom-gpt',
+    model: 'gpt-6.2-sol',
+    strategy: 'proactive',
+    reviewEverySteps: 2,
+    confirmBeforeSend: false,
+  })
+  assert.equal(config.proactiveTimeoutMs, 120000)
+  const onPreStep = createProactivePreStep({
+    ctx,
+    readConfig: () => config,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    activeForStep: () => true,
+    runtime,
+  })
+  const session = { id: 's-pro-sev', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = { session }
+  const mainSel = { provider: 'antigravity', model: 'gemini-4-neon' }
+
+  runtime.recordSessionEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Fix bug' }] } }, 100)
+  runtime.recordSessionEvent(session, { type: 'tool/call', data: { name: 'edit', callId: 'c1', arguments: '{"path":"a.js"}' } }, 100)
+  runtime.recordSessionEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'updated' }] } } }, 100)
+  runtime.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
+  runtime.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
+
+  const nitRes = await onPreStep({ agent, step: 2, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(nitRes.messages.length, 0, '仅 nit 时巡检静默不打断主模型')
+  assert.equal(sentPrompts.length, 1, '应发起一次巡检请求')
+  assert.ok(sentPrompts[0].includes('[blocker]'), '巡检尾部应附带严重度格式说明')
+
+  replyText = '[blocker] Loop never terminates on empty input.\n[nit] Rename tmp to temp.'
+  runtime.recordSessionEvent(session, { type: 'tool/call', data: { name: 'edit', callId: 'c2', arguments: '{"path":"a.js"}' } }, 100)
+  runtime.recordSessionEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c2' }, content: [{ type: 'text', text: 'updated' }] } } }, 100)
+  runtime.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
+  runtime.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
+
+  const mixedRes = await onPreStep({ agent, step: 4, signal: new AbortController().signal, modelSelection: mainSel }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(mixedRes.messages.length, 1)
+  const body = mixedRes.messages[0].content[0].text
+  assert.ok(body.includes('Loop never terminates'))
+  assert.ok(!body.includes('Rename tmp'), 'nit 行不得出现在注入文本中')
 })
 
 test('共享外发管线：tool/call 参数透传给顾问、默认脱敏，且 secretPolicy=block 在仅参数含密钥时整包拦截', async () => {
@@ -541,24 +675,28 @@ test('registerStatsRoute 注册 GET /plugins/consult-advisor/stats，校验来�
 
   const invoke = async (method, url, headers = {}) => {
     let statusCode
+    let resHeaders = {}
     let rawBody = ''
     const req = { method, url, headers }
     const res = {
       writableEnded: false,
-      writeHead(code) { statusCode = code },
+      writeHead(code, hdrs) { statusCode = code; resHeaders = hdrs ?? {} },
       end(chunk) { rawBody += chunk ?? ''; this.writableEnded = true },
     }
     await registeredRoute.handler(req, res)
-    return { statusCode, body: JSON.parse(rawBody) }
+    return { statusCode, headers: resHeaders, body: JSON.parse(rawBody) }
   }
 
-  // 拒绝 POST 与 cross-site
-  assert.equal((await invoke('POST', STATS_ROUTE_PATH)).statusCode, 405)
+  // 拒绝缺 Origin 的 POST（403）、带回环 Origin 的 POST（405）、非回环 Host（403）与 cross-site（403）
+  assert.equal((await invoke('POST', STATS_ROUTE_PATH)).statusCode, 403)
+  assert.equal((await invoke('POST', STATS_ROUTE_PATH, { origin: 'http://127.0.0.1:3000' })).statusCode, 405)
+  assert.equal((await invoke('GET', STATS_ROUTE_PATH, { host: 'evil.example:3000' })).statusCode, 403)
   assert.equal((await invoke('GET', STATS_ROUTE_PATH, { 'sec-fetch-site': 'cross-site' })).statusCode, 403)
 
   // GET 全局 + 指定 sessionId
-  const okRes = await invoke('GET', `${STATS_ROUTE_PATH}?sessionId=s1`, { origin: 'http://127.0.0.1:3000' })
+  const okRes = await invoke('GET', `${STATS_ROUTE_PATH}?sessionId=s1`, { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' })
   assert.equal(okRes.statusCode, 200)
+  assert.equal(okRes.headers['X-Content-Type-Options'], 'nosniff')
   assert.equal(okRes.body.ok, true)
   assert.equal(okRes.body.global.totalCalls, 2)
   assert.equal(okRes.body.global.okCalls, 1)

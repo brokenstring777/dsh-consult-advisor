@@ -13,29 +13,34 @@
  */
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { estimateTokens } from './budget.js'
 import { buildConversation } from './conversation.js'
 import { toolCard } from './dsh-go/card.js'
 import { advisorCardView } from './dsh-go/views.js'
-import { parseAdvisorOutput } from './advisor-protocol.js'
+import { parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
+import { isNoConcerns } from './review.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
-import { CONFIRM_LABEL, payloadHash, requestConsent } from './consent.js'
+import { CONFIRM_LABEL } from './consent.js'
+import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
-import { applyEditedPayload, prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
+import { failureText } from './failure.js'
+import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildRefinementPrompt, readConfidence, shouldRefine } from './refinement.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
-import { makePhaseSignal } from './runtime.js'
+import { isPhaseTimeout, makePhaseSignal } from './runtime.js'
+import { beginTurnGuard } from './turn-guard.js'
 
 // focus 追加在转录之后，独立限长，避免挤占 maxConversationBytes 或改变转录前缀。
 const MAX_FOCUS_CODE_POINTS = 2048
 const FOCUS_LIMIT_HINT = `Limit: ${MAX_FOCUS_CODE_POINTS} Unicode code points after trimming. Longer requests are not sent; shorten focus and retry.`
 
-/** 工具描述（模型可见；同时兼顾不转发系统提示词的桥接主模型）。 */
+/** 工具描述（模型可见；保持策略中性以避免与特定模式提示词冲突，同时兼顾不转发系统提示词的桥接主模型）。 */
 const DESCRIPTION = [
-  'Ask the user-configured advisor model (a second model) to review this conversation or help break through a hard problem.',
-  'Use it when stuck, facing a tricky decision or conflicting evidence, confirming a high-stakes plan/structure, or double-checking complex deliverables (coding, writing, slides, learning, or any task).',
-  'Pass a concise `focus` question when asking for help.',
+  'Ask the user-configured advisor model (a second model) for written guidance on this conversation.',
+  'Follow the active advisor strategy instructions for when to call it; if none are shown, reserve it for genuine impasses, high-stakes trade-offs, conflicting evidence, or risky multi-file plans.',
+  'Pass an appropriate `phase` and a concise `focus` question stating what you want the advisor to weigh in on.',
   FOCUS_LIMIT_HINT,
   'The advisor sees the conversation including tool results; it has no tools and cannot act.',
   'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
@@ -146,7 +151,15 @@ export function createTool(
       }
       const route = `${sessionRoute.provider}/${sessionRoute.model}`
 
-      const phase = typeof args?.phase === 'string' && PHASES.includes(args.phase) ? args.phase : 'plan'
+      const rawPhase = args?.phase
+      if (rawPhase !== undefined && (typeof rawPhase !== 'string' || !PHASES.includes(rawPhase))) {
+        return buildResult('not_applicable', {
+          reason: 'invalid_phase',
+          failureText: `phase 必须是以下之一：${PHASES.join(', ')}。未发送给顾问，本轮没有给出意见。`,
+          route,
+        })
+      }
+      const phase = typeof rawPhase === 'string' ? rawPhase : 'plan'
       const focusText = typeof args?.focus === 'string' ? args.focus.trim() : ''
       const reviewProfile = args?.profile === 'security' || (args?.profile === undefined && config.reviewProfile === 'security')
         ? 'security'
@@ -195,25 +208,51 @@ export function createTool(
       if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
 
       if (typeof sessionId !== 'string') return buildResult('not_applicable', { reason: 'no_session' })
+      runtime.syncStrategy?.(agent.session, config.strategy)
 
       const routeBlock = advisorRouteBlockReason(sessionRoute.provider, config.routeContract, config.routeTransport)
       if (routeBlock) return buildResult('unavailable', { reason: routeBlock, route })
 
-      // 读完整会话事件（优先用宿主 sessionQuery 拿到跨轮/恢复后的全量日志）。
-      let snapshot
-      try {
-        snapshot = await loadSnapshot(agent.session, exec.signal)
-      } catch {
-        if (exec.signal.aborted) return buildResult('cancelled')
-        return buildResult('unavailable', { reason: 'session_observation_failed' })
+      const readRoute = current => {
+        const override = advisorState?.get(sessionId)
+        return {
+          enabled: current.enabled && isLive(sessionId),
+          provider: override?.provider || current.provider,
+          model: override?.model || current.model,
+        }
+      }
+      // 取消与版本守卫：**读快照之前**就持有，一路覆盖确认、派发、返回与提交结果。
+      const guard = beginTurnGuard({
+        runtime,
+        agent,
+        session: agent.session,
+        readConfig: read,
+        readRoute,
+        signals: [exec.signal],
+      })
+      // 守卫在派发之前就可能因提前返回而结束：统一在这里释放，别把监听留在 agent 上。
+      const bail = result => {
+        guard.dispose()
+        return result
       }
 
-      const conversation = buildConversation(snapshot.events)
+      // 读完整会话事件（优先用宿主 sessionQuery 拿到跨轮/恢复后的全量日志）。
+      // 组装对话也放进同一个 try：守卫已经挂在 agent 上，这一段抛错同样要释放它。
+      let snapshot
+      let conversation
+      try {
+        snapshot = await loadSnapshot(agent.session, guard.signal)
+        conversation = buildConversation(snapshot.events)
+      } catch {
+        if (guard.signal.aborted) return bail(buildResult('cancelled'))
+        return bail(buildResult('unavailable', { reason: 'session_observation_failed' }))
+      }
+
       if (conversation.messages.length === 0) {
-        return buildResult('not_applicable', { reason: 'empty_conversation' })
+        return bail(buildResult('not_applicable', { reason: 'empty_conversation' }))
       }
       if (config.requireOwnerSource && conversation.userMessages.length === 0) {
-        return buildResult('not_applicable', { reason: 'no_owner_user_message' })
+        return bail(buildResult('not_applicable', { reason: 'no_owner_user_message' }))
       }
 
       // MiniMax 原味模式每轮默认最多 maxConsultationsPerTurn 次（4 次）；
@@ -226,22 +265,23 @@ export function createTool(
         ? Math.min(configuredMax, config.breakthroughMaxPerTurn ?? 2)
         : configuredMax
       const maxInTurn = baseLimit + (config.refineEnabled ? config.maxRefinements : 0)
-      if (runtime.requestCountOf(turnKey) >= maxInTurn) {
-        return buildResult('turn_limit', { route })
+      const maxAttempts = maxInTurn + 2
+      if ((runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey)) >= maxInTurn) {
+        return bail(buildResult('turn_limit', { route }))
       }
-      if (runtime.promptCountOf(turnKey) >= maxInTurn) {
-        return buildResult('turn_limit', { reason: 'already_prompted_this_turn', route })
+      if (runtime.requestCountOf(turnKey) >= maxAttempts) {
+        return bail(buildResult('turn_limit', { reason: 'attempt_limit_reached', route }))
       }
+      if ((runtime.declinedCountOf?.(turnKey) ?? 0) >= maxInTurn || runtime.promptCountOf(turnKey) >= maxAttempts) {
+        return bail(buildResult('turn_limit', { reason: 'already_prompted_this_turn', route }))
+      }
+      const hadStuckSignal = config.strategy === 'breakthrough' && runtime.stuckStateOf?.(agent.session, config) !== null
+      const trigger = hadStuckSignal ? 'stuck_nudge' : 'manual'
+      const workDelta = Math.max(0, runtime.reviewWorkState?.(agent.session)?.sinceReview ?? 0)
 
-      // 预算闸门：会话/日的次数与 token 上限。越线即停发，并带上原因。
-      const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
-      if (budget.allowed !== true) {
-        void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
-        return buildResult('unavailable', { reason: budget.reason ?? 'budget_exceeded', route })
-      }
-
-      const inboxCancels = runtime.beginInboxWatch(agent)
-      const supersession = AbortSignal.any([exec.signal, inboxCancels.signal])
+      // 本次逻辑请求的预占句柄：派发（首发 / 去图重试 / 换路重试）各一条，
+      // 记完实际用量之后在 finally 里统一结算（B4）。
+      let reservations = []
       try {
         const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
           contextMode,
@@ -264,10 +304,20 @@ export function createTool(
           return buildResult('blocked_content', { reason: 'conversation_contains_sensitive_content', route })
         }
         const { trim, images, payloadText } = outbound
-        // 实际发出的正文：默认就是预览里那份；用户在预览里改过就发改过的那份。
-        let finalPayloadText = payloadText
-        let payloadEdited = false
-        let payloadEditedTruncated = false
+
+        // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗，
+        // 已用 + 预估达到限额就停发。真正的占用在派发前由预占原子完成，
+        // 所以这里只负责「别为了必然越线的调用去打扰用户确认」。
+        const budget = runtime.budgetCheck?.(sessionId, {
+          pendingTokens: estimateTokens({
+            bytes: Buffer.byteLength(payloadText, 'utf8'),
+            maxTokens: config.maxOutputTokens,
+          }),
+        }) ?? { allowed: true }
+        if (budget.allowed !== true) {
+          void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
+          return buildResult('unavailable', { reason: budget.reason ?? 'budget_exceeded', route })
+        }
 
         void writeDiag('payload', {
           phase,
@@ -286,107 +336,61 @@ export function createTool(
           omittedMessages: outbound.omittedMessages ?? 0,
         })
 
-        const hashOf = (text, imgs) => (
-          imgs.length === 0
-            ? payloadHash(text)
-            : payloadHash(`${text}\n[images:${imgs.map(img => img?.attachment?.attachmentId ?? img?.data?.slice?.(0, 32) ?? 'image').join(',')}]`)
-        )
-        const confirmedHash = hashOf(payloadText, images)
-
-        // 确认：默认开启（本机外发必需）；confirmBeforeSend=false 时跳过。
-        if (config.confirmBeforeSend) {
-          runtime.notePrompt(turnKey)
-          const confirmWindow = makePhaseSignal([supersession], config.confirmationTimeoutMs, 'confirmation')
-          let consent
-          try {
-            consent = await requestConsent(ctx, {
-              agent,
-              signal: confirmWindow.signal,
-              route: {
-                provider: sessionRoute.provider,
-                model: sessionRoute.model,
-                bytes: Buffer.byteLength(payloadText, 'utf8'),
-                imageCount: images.length,
-              imagesDropped: outbound.imagesDropped ?? 0,
-              },
-              previewText: payloadText,
+        if (config.confirmBeforeSend) runtime.notePrompt(turnKey)
+        const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
+        const prepared = await prepareDispatch(ctx, {
+          agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
+          reviewProfile, advisorMode, outbound, signal: guard.signal, versionCheck: guard.check,
+          readRoute,
+          activity,
+          // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）。
+          reserve: payload => (typeof runtime.reserveDispatch === 'function'
+            ? runtime.reserveDispatch({
+              sessionId,
+              bytes: payload?.bytes,
+              maxTokens: payload?.maxTokens,
+              maxConcurrent: read().maxConcurrentPerProfile,
             })
-          } finally {
-            confirmWindow.dispose()
+            : { ok: true }),
+          settleReservation: handle => { runtime.settleDispatch?.(handle) },
+          rebuild: async signal => prepareOutbound(buildConversation((await loadSnapshot(agent.session, signal)).events).messages),
+        })
+        if (!prepared.request) {
+          activity?.finish(prepared)
+          if (prepared.status === 'not_confirmed') runtime.noteDeclined?.(turnKey)
+          // 用户明确不发：同一任务里自动通道（巡检、收尾审阅）不再追问。
+          if (isUserDeclined(prepared.status, prepared.reason)) {
+            runtime.noteUserDeclined?.(agent.session, { channel: 'tool', reason: prepared.reason })
           }
-          if (!consent.confirmed) {
-            const status = consent.reason === 'confirmation_timeout'
-              ? 'timeout'
-              : consent.reason === 'cancelled' ? 'cancelled' : 'not_confirmed'
-            return buildResult(status, { reason: consent.reason, route })
-          }
-          // 用户在预览里改了请求包：发改过的那份（改过的文本照样过一遍凭据闸门）。
-          if (typeof consent.editedText === 'string' && consent.editedText.trim() !== '') {
-            const edited = applyEditedPayload(consent.editedText, {
-              secretPolicy: config.secretPolicy,
-              redactBeforeSend: config.redactBeforeSend,
-              maxConversationBytes: config.maxConversationBytes,
-            })
-            if (edited.blocked) {
-              return buildResult('blocked_content', { reason: 'edited_payload_contains_sensitive_content', route })
-            }
-            finalPayloadText = edited.text
-            payloadEditedTruncated = edited.truncated === true
-            payloadEdited = true
-            void writeDiag('payload-edited', {
-              phase,
-              bytes: Buffer.byteLength(edited.text, 'utf8'),
-              truncated: edited.truncated === true,
-            })
-          }
-          // 复核：确认之后会话必须还是同一份字节与图片。
-          let again
-          try {
-            again = await loadSnapshot(agent.session, supersession)
-          } catch {
-            if (supersession.aborted) return buildResult('cancelled', { route })
-            return buildResult('unavailable', { reason: 'session_observation_failed' })
-          }
-          const rebuilt = prepareOutbound(buildConversation(again.events).messages)
-          if (rebuilt.blocked) {
-            return buildResult('blocked_content', { reason: 'conversation_contains_sensitive_content', route })
-          }
-          if (hashOf(rebuilt.payloadText, rebuilt.images) !== confirmedHash) {
-            return buildResult('stale', { reason: 'conversation_changed_after_confirmation' })
-          }
+          return buildResult(prepared.status, { reason: prepared.reason, route })
         }
 
-        if (supersession.aborted) return buildResult('cancelled', { route })
+        // 派发前最后一次复核：取消 / 超时 / 任务版本或实际设置变了 → 这次咨询作废。
+        const beforeRequest = guard.check()
+        if (beforeRequest) return buildResult(beforeRequest.status, { reason: beforeRequest.reason, route })
         if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
         runtime.noteRequest(turnKey)
 
         const startedAt = Date.now()
-        const requestToken = runtime.beginRequest()
-        const requestWindow = makePhaseSignal([supersession], config.requestTimeoutMs, 'request')
+        const requestWindow = makePhaseSignal([guard.signal], config.requestTimeoutMs, 'request')
         let response
         let superseded = false
         try {
-          response = await requestAdvisor(ctx, {
-            provider: sessionRoute.provider,
-            model: sessionRoute.model,
-            routeContract: config.routeContract,
-            routeTransport: config.routeTransport,
-            routeSandbox: config.routeSandbox,
-            reasoningEffort: config.reasoningEffort,
-            maxTokens: config.maxOutputTokens,
-            reviewProfile,
-            advisorMode,
-            payloadText: finalPayloadText,
-            images,
-            signal: requestWindow.signal,
-            // 降级路由（用户显式配置才生效；边界见 src/fallback.js）。
-            fallbackRoute: config.fallbackRoute,
-          })
-          superseded = supersession.aborted
-          if (!superseded && requestWindow.signal.aborted) response = { status: 'timeout', reason: 'request_timeout' }
+          response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal })
+          reservations = response.reservations ?? []
+          superseded = guard.signal.aborted
+          if (!superseded && requestWindow.signal.aborted) {
+            // 保留流中止前已收集的 usage / fallbackUsed / observation / payloadBytes，不整对象覆写。
+            response = {
+              ...response,
+              status: 'timeout',
+              reason: 'request_timeout',
+              failureKind: 'timeout',
+              failureText: failureText('timeout'),
+            }
+          }
         } finally {
           requestWindow.dispose()
-          runtime.endRequest(requestToken)
         }
 
         const durationMs = Date.now() - startedAt
@@ -410,19 +414,51 @@ export function createTool(
           })
         }
 
+        const callMeta = {
+          strategy: config.strategy,
+          phase,
+          trigger,
+          contextMode,
+          payloadBytes: response.payloadBytes,
+          workDelta,
+        }
+        // 返回后复核任务版本与实际设置：顾问可能是在用户已经发完新消息之后才返回的，
+        // 此时它的建议属于旧任务——零送达（不记成功额度、不推进覆盖），
+        // 但**已派发的资源照记**（usage 进决策日志）。
+        const afterResponse = superseded ? undefined : guard.check()
+        if (superseded || afterResponse !== undefined) {
+          const blocked = superseded
+            ? (isPhaseTimeout(guard.signal.reason)
+              ? { status: 'timeout', reason: 'request_timeout' }
+              : { status: 'cancelled', reason: 'superseded_while_streaming' })
+            : afterResponse
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: blocked.status,
+            route: effectiveRoute,
+            durationMs,
+            proactive: false,
+            failureKind: blocked.status === 'timeout' ? 'timeout' : 'cancelled',
+            ...response.usage === undefined ? {} : { usage: sanitizeUsage(response.usage) },
+            ...callMeta,
+          })
+          return buildResult(blocked.status, { reason: blocked.reason, route: effectiveRoute, durationMs })
+        }
         if (response.status !== 'ok') {
           const rawCode = response.code ?? response.failure?.code
           const code = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
-            route,
+            route: effectiveRoute,
             durationMs,
             proactive: false,
             failureKind: response.failureKind,
+            // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
+            ...response.usage === undefined ? {} : { usage: sanitizeUsage(response.usage) },
+            ...callMeta,
           })
           void writeDiag('route_failure', {
             sessionId,
-            route,
+            route: effectiveRoute,
             status: response.status,
             reason: response.reason,
             code,
@@ -438,34 +474,35 @@ export function createTool(
             ...response.fallbackTried === undefined
               ? {}
               : { fallbackRoute: `${response.fallbackTried.provider}/${response.fallbackTried.model}` },
-            route,
+            route: effectiveRoute,
             durationMs,
           })
         }
         if (response.observation !== undefined) {
-          void writeDiag('route_observation', { route, observation: response.observation })
-        }
-        // 晚到的结果一律丢弃：会话已经变了，旧建议不该进上下文。
-        if (superseded) {
-          runtime.recordAdvisorCall?.(sessionId, {
-            status: 'cancelled',
-            route,
-            durationMs,
-            proactive: false,
-          })
-          return buildResult('cancelled', { reason: 'superseded_while_streaming', route, durationMs })
+          void writeDiag('route_observation', { route: effectiveRoute, observation: response.observation })
         }
 
         const parsed = parseAdvisorOutput(response.text)
         if (!parsed.ok) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
-            route,
+            route: effectiveRoute,
             durationMs,
             proactive: false,
+            failureKind: 'unparsable_output',
+            ...response.usage === undefined ? {} : { usage: sanitizeUsage(response.usage) },
+            ...callMeta,
           })
-          return buildResult('invalid_output', { reason: parsed.reason, route, durationMs })
+          return buildResult('invalid_output', { reason: parsed.reason, route: effectiveRoute, durationMs })
         }
+
+        const partialReasons = partialReasonsOf(prepared.request, response, parsed)
+        const partial = partialReasons.length > 0
+        const verdict = partial ? 'insufficient_evidence' : parsed.verdict
+        const advice = partial && isNoConcerns(parsed.text) ? 'Incomplete review; no conclusion.' : parsed.text
+        // 已收到可用正文就计入成功额度；只有完整结论才推进覆盖。
+        runtime.noteSuccess?.(turnKey)
+        if (!partial) runtime.noteConsultCovered?.(agent.session)
 
         // 改进轮次：顾问自评完成度低于阈值时附跟进提示，并放宽本轮额度。
         const confidence = readConfidence(parsed.text)
@@ -490,13 +527,15 @@ export function createTool(
         const sanitizedUsage = response.usage === undefined ? undefined : sanitizeUsage(response.usage)
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'ok',
-          verdict: parsed.verdict,
+          verdict,
+          partialReasons,
           route: effectiveRoute,
           durationMs,
           usage: sanitizedUsage,
           proactive: false,
           channel: 'tool',
-          advice: parsed.text,
+          advice,
+          ...callMeta,
         })
         void writeDiag('usage', {
           route: effectiveRoute,
@@ -504,16 +543,18 @@ export function createTool(
           phase,
           profile: reviewProfile,
           contextMode,
-          verdict: parsed.verdict,
+          verdict,
+          partialReasons,
           durationMs,
           ...(sanitizedUsage === undefined ? {} : { usage: sanitizedUsage }),
         })
 
         return buildResult('ok', {
-          verdict: parsed.verdict,
-          advice: parsed.text,
+          verdict,
+          partialReasons,
+          advice,
           truncated: parsed.truncated || response.truncated === true,
-          payloadTruncated: payloadEditedTruncated,
+          payloadTruncated: prepared.request.payloadTruncated,
           ...confidence === undefined ? {} : { confidence },
           ...refinement === undefined ? {} : { refinement },
           route: effectiveRoute,
@@ -521,7 +562,10 @@ export function createTool(
           ...sanitizedUsage === undefined ? {} : { usage: sanitizedUsage },
         })
       } finally {
-        inboxCancels.dispose()
+        // 预占在**记账之后**结算：先有实际用量，再归还估算额度。
+        // 幂等，重复结算不会把额度算两遍。
+        runtime.settleDispatches?.(reservations)
+        guard.dispose()
       }
     },
   }

@@ -15,9 +15,14 @@
  *   - 严重度门限的**计数**（各档 finding 条数、被丢弃条数、门限取值）——
  *     同样只有数字与固定枚举，正文一个字节都不进盘（见 `normalizeSeverityMeta`）。
  *
- * 追加两种记录：
+ * 追加三种记录：
  *   - `{ kind: 'decision', ... }`：一次顾问介入的结局；
- *   - `{ kind: 'response', id, response }`：这条建议后来**有没有被采纳**。
+ *   - `{ kind: 'response', id, response }`：这条建议后来**有没有被采纳**；
+ *   - `{ kind: 'delivery', id, state }`：这条建议**送没送到**主模型
+ *     （`committed` 已提交 / `confirmed` 会话事件确认 / `failed` 提交失败）。
+ *     「顾问给出了建议」不等于「主模型收到了建议」，两者必须分开记。
+ *
+ * 日预算只认 `kind: 'decision'` 且 `status: 'ok'` 的记录：送达记录不占额度。
  *
  * 轮转
  * ----
@@ -28,7 +33,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, normalize } from 'node:path'
 
 /** 默认日志文件名。 */
 const LOG_NAME = 'decisions.jsonl'
@@ -43,7 +48,10 @@ const LOG_NAME = 'decisions.jsonl'
  */
 export function resolveDshHome() {
   const configured = process.env.DSH_HOME
-  if (typeof configured === 'string' && configured.trim() !== '') return configured.trim()
+  if (typeof configured === 'string') {
+    const trimmed = configured.trim()
+    if (trimmed !== '' && isAbsolute(trimmed)) return normalize(trimmed)
+  }
   return join(homedir(), '.dsh')
 }
 
@@ -67,7 +75,78 @@ export function decisionsDir() {
 const SEVERITY_COUNT_KEYS = Object.freeze(['blocker', 'concern', 'nit', 'unknown'])
 
 /** 允许落盘的门限取值。 */
-const SEVERITY_GATE_VALUES = Object.freeze(['severity', 'fallback', 'silent', 'invalid', 'none'])
+const SEVERITY_GATE_VALUES = Object.freeze(['severity', 'fallback', 'silent', 'invalid', 'partial', 'none'])
+
+/**
+ * 独立复核（audit）元数据的**写入侧白名单**：同样只允许固定枚举、非负整数与短哈希。
+ *
+ * 证据包版本是「被选材料」的哈希（不可还原正文），谱系与隔离口径是固定枚举，
+ * 计数是整数。任何未登记的键、任何像正文的字符串都进不了盘。
+ */
+
+/** 协议（阶段说明归尾注，协议才决定这轮是 solve 还是 audit）。 */
+const AUDIT_PROTOCOLS = new Set(['solve', 'audit', 'checkpoint', 'silent-review'])
+/** 阶段。 */
+const AUDIT_STAGES = new Set(['blind', 'compare'])
+/** 隔离口径：如实标注，绝不写「双方独立形成」这种结论。 */
+const AUDIT_ISOLATION = new Set(['input_isolated', 'assisted_main', 'anchored_source', 'selected_evidence', 'unknown'])
+/** 谱系：首版只有 unknown（本机拿不到家族证明）。 */
+const AUDIT_FAMILY = new Set(['same', 'different', 'unknown'])
+/** 复核未完成的原因码。 */
+const AUDIT_PARTIAL = new Set([
+  'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing',
+  'insufficient_evidence', 'capacity_exceeded', 'refs_dropped',
+])
+/** 终态原因码（`delivered` / `resolved` / `unresolved` 与全部「未执行」原因）。 */
+const AUDIT_TERMINALS = new Set([
+  'registered', 'delivered', 'resolved', 'unresolved', 'revoked', 'expired', 'interrupted',
+  'cancelled', 'superseded', 'timeout', 'confirmation_timeout', 'declined', 'not_confirmed',
+  'blocked_content', 'invalid_output', 'insufficient_evidence', 'unstructured_output',
+  'handoff_failed', 'advisor_failed', 'advisor_disabled', 'policy_off', 'route_missing',
+  'route_blocked', 'family_unverified', 'budget_exhausted', 'busy', 'no_evidence',
+  'not_applicable', 'out_of_scope',
+])
+/** 允许落盘的计数键。 */
+const AUDIT_COUNT_KEYS = Object.freeze(['evidence', 'excluded', 'omitted', 'risks', 'unresolved', 'receipts'])
+/** 证据包版本形状：`ev<数字>-<hex>`。 */
+const PACK_VERSION_RE = /^ev\d+-[0-9a-f]{6,64}$/
+
+/**
+ * 把独立复核元数据规整成**只含枚举、计数与短哈希**的形状。
+ * @param {unknown} value 原始元数据。
+ * @returns {object} 规整后的元数据（未登记的键一律丢弃）。
+ */
+export function normalizeAuditMeta(value) {
+  const meta = {
+    protocol: 'audit',
+    stage: 'blind',
+    isolation: 'unknown',
+    family: 'unknown',
+    packVersion: '',
+    evidence: 0,
+    excluded: 0,
+    omitted: 0,
+    risks: 0,
+    unresolved: 0,
+    receipts: 0,
+    partial: [],
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return meta
+  if (typeof value.protocol === 'string' && AUDIT_PROTOCOLS.has(value.protocol)) meta.protocol = value.protocol
+  if (typeof value.stage === 'string' && AUDIT_STAGES.has(value.stage)) meta.stage = value.stage
+  if (typeof value.isolation === 'string' && AUDIT_ISOLATION.has(value.isolation)) meta.isolation = value.isolation
+  if (typeof value.family === 'string' && AUDIT_FAMILY.has(value.family)) meta.family = value.family
+  if (typeof value.packVersion === 'string' && PACK_VERSION_RE.test(value.packVersion)) meta.packVersion = value.packVersion
+  for (const key of AUDIT_COUNT_KEYS) {
+    const count = value[key]
+    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) meta[key] = Math.floor(count)
+  }
+  if (Array.isArray(value.partial)) {
+    meta.partial = value.partial.filter(reason => typeof reason === 'string' && AUDIT_PARTIAL.has(reason))
+  }
+  if (typeof value.terminal === 'string' && AUDIT_TERMINALS.has(value.terminal)) meta.terminal = value.terminal
+  return meta
+}
 
 /**
  * 把严重度元数据规整成**只含计数与固定枚举**的形状。
@@ -203,13 +282,15 @@ export function createDecisionLog(options = {}) {
     if (!enabled) return false
     if (entry === null || typeof entry !== 'object') return false
     try {
-      mkdirSync(dirname(file), { recursive: true })
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
       if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)
       const payload = { ts: now(), ...entry }
       // 严重度元数据走白名单：正文与任何未登记的字段都进不了盘。
       if (entry.severity !== undefined) payload.severity = normalizeSeverityMeta(entry.severity)
+      // 独立复核元数据同样走写入侧白名单：只落枚举、计数与短哈希，正文不进盘。
+      if (entry.audit !== undefined) payload.audit = normalizeAuditMeta(entry.audit)
       const line = `${JSON.stringify(payload)}\n`
-      appendFileSync(file, line, 'utf8')
+      appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 })
       return true
     } catch {
       return false

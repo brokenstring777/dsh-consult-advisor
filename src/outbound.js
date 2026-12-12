@@ -16,7 +16,7 @@ import {
   parseToolArgs,
   trimConversation,
 } from './conversation.js'
-import { advisorBrevityHint } from './policy.js'
+import { advisorBrevityHint, phaseRubricNote } from './policy.js'
 import { cutToBytes } from './redaction.js'
 import {
   maskSecrets,
@@ -64,7 +64,7 @@ export async function readSessionSnapshot(ctx, runtime, session, signal, observe
  * @param {{messages: object[], omitted: number}} trim 裁剪结果。
  * @param {string} phase 阶段。
  * @param {string} [note=''] 可选的 focus 或巡检说明。
- * @param {{maxOutputTokens?: number, advisorMode?: string}} [options] 渲染选项。
+ * @param {{maxOutputTokens?: number, advisorMode?: string, slots?: {name?: string, text: string}[]}} [options] 渲染选项。
  * @returns {string} 发送正文。
  */
 export function renderConversation(trim, phase, note = '', options = {}) {
@@ -87,16 +87,20 @@ export function renderConversation(trim, phase, note = '', options = {}) {
   }
   lines.push('')
   for (const message of trim.messages) {
+    // 证据包里的消息带证据号：顾问只能引用**看得见**的证据，编号必须在正文里出现。
+    const tag = typeof message.evidenceId === 'string' && message.evidenceId !== ''
+      ? `[${message.evidenceId}${typeof message.evidenceKind === 'string' && message.evidenceKind !== '' ? ` · ${message.evidenceKind}` : ''}] `
+      : ''
     if (message.role === 'user') {
-      lines.push(`### User\n${message.content}`)
+      lines.push(`### ${tag}User\n${message.content}`)
     } else if (message.role === 'assistant') {
-      lines.push(`### Assistant\n${message.content}`)
+      lines.push(`### ${tag}Assistant\n${message.content}`)
     } else if (message.role === 'notice') {
       // 运行时事件（定时唤醒、Webhook、团队消息…）：明确标出它不是用户的话，
       // 免得顾问把「调度器叫醒的」当成用户的新要求。
-      lines.push(`### Runtime notice (${message.name ?? 'runtime'})\n${message.content}`)
+      lines.push(`### ${tag}Runtime notice (${message.name ?? 'runtime'})\n${message.content}`)
     } else {
-      const header = `### Tool result (${message.name ?? 'tool'}${message.isError === true ? ', failed' : ''})`
+      const header = `### ${tag}Tool result (${message.name ?? 'tool'}${message.isError === true ? ', failed' : ''})`
       const parts = [header]
       if (typeof message.args === 'string' && message.args.length > 0) {
         parts.push(`Args: ${message.args}`)
@@ -108,6 +112,15 @@ export function renderConversation(trim, phase, note = '', options = {}) {
     }
     lines.push('')
   }
+  // 显式槽位（独立复核的包头 / 阶段尾注 / 输出契约）：逐槽扫描与脱敏后按顺序追加。
+  // 槽位与 `note` / `focusText` 分开，是因为新协议要求按槽位组合并逐槽扫描，
+  // 而不是把不同性质的内容拼成一段再整体过一遍闸门。
+  for (const slot of Array.isArray(options.slots) ? options.slots : []) {
+    const text = typeof slot?.text === 'string' ? slot.text.trim() : ''
+    if (text.length > 0) lines.push(text)
+  }
+  const rubric = phaseRubricNote(phase, options?.advisorMode)
+  if (rubric.length > 0) lines.push(rubric)
   if (note.length > 0) lines.push(note.trim())
   if (typeof options?.maxOutputTokens === 'number') {
     lines.push('')
@@ -129,9 +142,10 @@ export function renderConversation(trim, phase, note = '', options = {}) {
  *   maxConversationBytes: number,
  *   maxOutputTokens: number,
  *   phase: string,
- *   advisorMode: 'review'|'breakthrough'|'probe',
+ *   advisorMode: 'review'|'breakthrough'|'probe'|'audit',
  *   focusText?: string,
  *   note?: string,
+ *   slots?: {name?: string, text: string}[],
  * }} options 外发选项。
  * @returns {{blocked: true}|{blocked: false, trim: object, images: object[], payloadText: string}} 外发载荷。
  */
@@ -169,7 +183,7 @@ export function summarizeConversation(messages) {
   for (const message of messages) {
     if (message?.role === 'user' || message?.role === 'assistant') {
       // 这一档只发文字：图片留在本机。
-      kept.push(message.images === undefined ? message : { ...message, images: [] })
+      kept.push(message.images === undefined ? message : { ...message, images: [], strippedImages: message.images.length })
       continue
     }
     dropped += 1
@@ -206,6 +220,8 @@ export function imageBytes(image) {
  * 三道闸门依次生效：总开关 → 数量上限 → 单图体积上限。
  * 被丢掉的图片不报错，只是**不发**（正文里的 `[image]` 占位仍在，
  * 所以顾问仍知道「这里有过一张图」，但看不到图本身）。
+ * 注：`maxBytes <= 0` 在本函数内表示「不限单图体积」（仅供内部/测试直接调用）；
+ * 用户配置经 `normalizeConfig` 时，`maxOutboundImageBytes <= 0` 会视为非法并回落默认 1 MB。
  * @param {object[]} images 图片块。
  * @param {{enabled?: boolean, maxImages?: number, maxBytes?: number}} limits 闸门设置。
  * @returns {{images: object[], dropped: number}} 留下的图片与被丢掉的张数。
@@ -256,13 +272,31 @@ export function applyEditedPayload(edited, options) {
   const maxBytes = typeof options?.maxConversationBytes === 'number' && options.maxConversationBytes > 0
     ? options.maxConversationBytes
     : 120000
+  const requiredTail = Array.isArray(options?.requiredTail)
+    ? options.requiredTail.filter(item => typeof item === 'string' && item.trim().length > 0)
+    : []
   const cut = cutToBytes(cleaned, maxBytes)
   // 截断必须**留痕**：用户改的稿尾部被无声切掉时，用户和顾问都该知道。
   // 之前这里直接取 `.text`，把 `.truncated` 丢了——改稿被截时用户毫无察觉。
   if (!cut.truncated) return { blocked: false, text: cut.text, truncated: false }
+  const marker = '[Your edited request package was cut off here at the conversation size limit; the tail was not sent.]'
+  const missingTail = requiredTail.filter(segment => !cut.text.includes(segment))
+  if (missingTail.length === 0) {
+    return {
+      blocked: false,
+      text: `${cut.text}\n\n${marker}`,
+      truncated: true,
+    }
+  }
+  // 改稿超限被截断时保住协议必需尾注（例如 audit 的阶段说明与输出契约），
+  // 从改稿正文预算里扣出尾注空间，避免截断直接切掉 JSON 契约。
+  const tailBlock = missingTail.join('\n\n')
+  const reserveBytes = Buffer.byteLength(tailBlock, 'utf8') + Buffer.byteLength(marker, 'utf8') + 4
+  const bodyBudget = Math.max(0, maxBytes - reserveBytes)
+  const trimmedBody = bodyBudget > 0 ? cutToBytes(cleaned, bodyBudget).text : ''
   return {
     blocked: false,
-    text: `${cut.text}\n\n[Your edited request package was cut off here at the conversation size limit; the tail was not sent.]`,
+    text: trimmedBody.length > 0 ? `${trimmedBody}\n\n${marker}\n\n${tailBlock}` : `${marker}\n\n${tailBlock}`,
     truncated: true,
   }
 }
@@ -287,6 +321,12 @@ export function prepareAdvisorOutbound(messages, options) {
   })
 
   // 顺序固定为：先对完整原文与纯数据参数快照做 block 扫描与脱敏，再执行单条 24KB/2KB 截断、compact 与窗口裁剪。
+  // 显式槽位（独立复核的包头 / 阶段尾注 / 输出契约）逐槽扫描：任一槽命中即整包阻断，
+  // 不允许「靠包头把密钥带出去」。
+  const rawSlots = (Array.isArray(options.slots) ? options.slots : [])
+    .filter(slot => slot !== null && typeof slot === 'object'
+      && typeof slot.text === 'string' && slot.text.length > 0)
+    .map(slot => ({ name: typeof slot.name === 'string' ? slot.name : '', text: slot.text }))
   if (options.secretPolicy === 'block') {
     for (const entry of prepared) {
       if (scanHighConfidenceSecrets(entry.fullContent).length > 0) {
@@ -296,6 +336,11 @@ export function prepareAdvisorOutbound(messages, options) {
         if (scanStructuredSecrets(entry.argsSnapshot).length > 0) return { blocked: true }
       } else if (entry.rawArgsString.length > 0
         && scanHighConfidenceSecrets(entry.rawArgsString).length > 0) {
+        return { blocked: true }
+      }
+    }
+    for (const slot of rawSlots) {
+      if (scanHighConfidenceSecrets(slot.text).length > 0) {
         return { blocked: true }
       }
     }
@@ -352,6 +397,11 @@ export function prepareAdvisorOutbound(messages, options) {
   }
   const scoped = options.contextMode === 'compact' ? compactConversation(sanitized) : sanitized
   const trim = trimConversation(scoped, options.maxConversationBytes)
+  // 早期只读输出的例行压缩不影响覆盖。窗口裁掉任务锚点或最近的工作证据则另计。
+  const anchors = scoped.filter(message => message.human === true)
+  const critical = [anchors[0], anchors.at(-1), scoped.findLast(m => m.role === 'assistant'), scoped.findLast(m => m.role === 'tool')]
+  const payloadTruncated = trim.messages.some(m => m.clipped && !m.compacted)
+    || critical.some(m => m && !trim.messages.includes(m))
   // 只数窗口里保留的消息。正文、参数、压缩、锚点裁剪重叠时仍是一条。
   let clippedMessages = 0
   let compactedMessages = 0
@@ -373,21 +423,27 @@ export function prepareAdvisorOutbound(messages, options) {
     const safeFocus = sanitizeText(options.focusText, sanitizeOpts)
     note = `\n\n[The other model asked you to look at: ${safeFocus}]`
   }
+  // 槽位逐槽脱敏（与正文、参数、note 同一套口径）。
+  const slots = rawSlots.map(slot => ({ name: slot.name, text: sanitizeText(slot.text, sanitizeOpts) }))
   const payloadText = renderConversation(trim, options.phase, note, {
     maxOutputTokens: options.maxOutputTokens,
     advisorMode: options.advisorMode,
     privacyTier: tier,
     clippedMessages,
+    slots,
   })
   return {
     blocked: false,
     trim,
     images: imageGate.images,
     payloadText,
+    payloadTruncated,
+    slots,
     // 元数据（供调用方写诊断与展示）：这轮丢了多少工具类内容、多少张图、多少条被截。
     tier,
     tierDroppedMessages: tiered.dropped,
     imagesDropped: imageGate.dropped,
+    imagesMissing: trim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0),
     clippedMessages,
     compactedMessages,
     omittedMessages: trim.omitted,

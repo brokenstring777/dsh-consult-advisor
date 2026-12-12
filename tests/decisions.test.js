@@ -11,10 +11,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 
-import { createDecisionLog, dayKey, hashAdvice } from '../src/decision-log.js'
+import { createDecisionLog, dayKey, hashAdvice, resolveDshHome } from '../src/decision-log.js'
 import { CHANNEL, RESPONSE, createAdoptionTracker } from '../src/adoption.js'
 import { BUDGET_SCOPE, createBudgetGuard, normalizeLimit } from '../src/budget.js'
 import { createInsights } from '../src/insights.js'
+import { renderMarkdown, summarize } from '../scripts/report.mjs'
 
 /**
  * 建一个临时目录。
@@ -356,4 +357,116 @@ test('观测层：失败的调用不占每日额度', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('resolveDshHome：拒绝相对路径 DSH_HOME，仅接受绝对路径并规范化', () => {
+  const prev = process.env.DSH_HOME
+  try {
+    process.env.DSH_HOME = '../relative-evil'
+    assert.notEqual(resolveDshHome(), '../relative-evil')
+    assert.ok(resolveDshHome().endsWith('.dsh'))
+
+    const abs = join(tmpdir(), 'dsh-home-norm', '..', 'dsh-home-clean')
+    process.env.DSH_HOME = abs
+    assert.equal(resolveDshHome(), join(tmpdir(), 'dsh-home-clean'))
+  } finally {
+    if (prev === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = prev
+  }
+})
+
+test('决策日志：白名单记录 strategy/phase/trigger/contextMode/payloadBytes/workDelta，过滤非法自由文本', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const insights = createInsights({
+      readConfig: () => ({ decisionLogEnabled: true, decisionLogPath: file }),
+      now: () => 1_700_000_000_000,
+    })
+    insights.record({
+      sessionId: 's1',
+      channel: CHANNEL.TOOL,
+      status: 'ok',
+      outcome: 'advice',
+      strategy: 'breakthrough',
+      phase: 'solve',
+      trigger: 'stuck_nudge',
+      contextMode: 'compact',
+      payloadBytes: 4096.8,
+      workDelta: 5,
+    })
+    insights.record({
+      sessionId: 's1',
+      channel: CHANNEL.TOOL,
+      status: 'ok',
+      outcome: 'advice',
+      strategy: 'secret-text-should-drop',
+      phase: 'free-text',
+      trigger: 'evil',
+      contextMode: 'raw',
+      payloadBytes: -10,
+      workDelta: Number.NaN,
+      partialReasons: ['secret-text-should-drop', 'images_missing', 'images_missing'],
+      severity: { gate: 'partial' },
+    })
+    const records = insights.decisionLog.readAll()
+    assert.equal(records.length, 2)
+    assert.equal(records[0].strategy, 'breakthrough')
+    assert.equal(records[0].phase, 'solve')
+    assert.equal(records[0].trigger, 'stuck_nudge')
+    assert.equal(records[0].contextMode, 'compact')
+    assert.equal(records[0].payloadBytes, 4096)
+    assert.equal(records[0].workDelta, 5)
+    assert.equal(records[1].strategy, undefined)
+    assert.equal(records[1].phase, undefined)
+    assert.equal(records[1].trigger, undefined)
+    assert.equal(records[1].contextMode, undefined)
+    assert.equal(records[1].payloadBytes, undefined)
+    assert.equal(records[1].workDelta, undefined)
+    assert.deepEqual(records[1].partialReasons, ['images_missing'])
+    assert.equal(records[1].severity.gate, 'partial')
+    assert.ok(!readFileSync(file, 'utf8').includes('secret-text-should-drop'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('效果报告：正确区分 audit / audit_incomplete / partial、gate=partial、usageUnknown 与回执/送达记录', () => {
+  const records = [
+    { kind: 'decision', id: 'd-1', channel: 'tool', status: 'ok', outcome: 'advice', tokens: 1000, durationMs: 200 },
+    { kind: 'decision', id: 'd-2', channel: 'finalReview', status: 'ok', outcome: 'partial', tokens: 600, durationMs: 300, severity: { blocker: 1, concern: 0, nit: 0, unknown: 0, dropped: 0, gate: 'partial' } },
+    { kind: 'decision', id: 'd-3', channel: 'audit', status: 'ok', outcome: 'audit', tokens: 800, durationMs: 400 },
+    { kind: 'decision', id: 'd-4', channel: 'audit', status: 'ok', outcome: 'audit_incomplete', usageUnknown: true, durationMs: 500 },
+    { kind: 'decision', id: 'd-5', channel: 'audit', status: 'ok', outcome: 'audit', usageUnknown: true, durationMs: 600 },
+    { kind: 'response', id: 'd-2', response: 'rewrite' },
+    { kind: 'audit-disposition', id: 'd-3', receipts: 1, unresolved: 1, actions: { accept: 1, partial: 0, maintain: 0, defer: 0 } },
+    { kind: 'delivery', id: 'd-3', state: 'committed' },
+    { kind: 'delivery', id: 'd-3', state: 'confirmed' },
+    { kind: 'fallback', id: 'f-1', channel: 'audit', from: 'p1/m1', to: 'p2/m2', reason: 'rate_limited' },
+  ]
+  const data = summarize(records)
+  assert.equal(data.succeeded, 5)
+  assert.equal(data.delivered, 4, 'advice + partial + 2 次 audit 算送达，audit_incomplete 不算送达')
+  assert.equal(data.channels.audit.advice, 0, 'audit 与 audit_incomplete 不得混入 advice')
+  assert.equal(data.channels.audit.audit, 2)
+  assert.equal(data.channels.audit.auditIncomplete, 1)
+  assert.equal(data.severity.gates.partial, 1, 'gate=partial 单独计数，不归入 none')
+  assert.equal(data.severity.gates.none, 0)
+  assert.equal(data.usageUnknown, 2)
+  assert.equal(data.tokensPerAdvice, 800, '单建议 token 分母只计已知用量的 3 次送达：(1000+600+800)/3=800')
+  assert.equal(data.adoption.total, 2, 'advice 与 partial 都纳入采纳追踪，audit 不混入')
+  assert.equal(data.adoption.adopted, 1)
+  assert.equal(data.audit.delivered, 2)
+  assert.equal(data.audit.incomplete, 1)
+  assert.equal(data.audit.receipts, 1)
+  assert.equal(data.audit.unresolved, 1)
+  assert.equal(data.delivery.committed, 1)
+  assert.equal(data.delivery.confirmed, 1)
+  assert.equal(data.fallbacks, 1)
+
+  const md = renderMarkdown(data, 'decisions.jsonl')
+  assert.ok(md.includes('## 独立复核（audit）'))
+  assert.ok(md.includes('未决 1 项'))
+  assert.ok(md.includes('partial=1'))
+  assert.ok(md.includes('降级换路 1 次'))
 })

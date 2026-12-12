@@ -5,10 +5,13 @@
  */
 
 import { MainUsageFolder } from './main-usage.js'
+import { unwrapToolCall } from './conversation.js'
 import { createSessionStuckTracker } from './stuck-detector.js'
 import { classifyToolCall, isExplicitArtifactMutation } from './delivery.js'
 import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
+import { normalizeUsage } from './usage.js'
+import { estimateTokens } from './budget.js'
 
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
@@ -88,14 +91,26 @@ function newSessionState(now) {
     events: [],
     overflow: false,
     turn: undefined,
+    // 人工输入代次：每条**真人工**消息 +1。它是「任务版本」的一半——
+    // 通道在读快照时记下它，之后任何一次复核都能发现「任务换了」。
+    humanGeneration: 0,
     stepsSinceProactive: 0,
     proactiveReviews: 0,
     // 自上次人工输入以来已经发生过的主动巡检次数（proactive 早停兜底用）。
     proactiveReviewsSinceUser: 0,
+    // 定时巡检连续失败计数（首次失败仍发可见 notice，连续失败时退避步距并防刷屏）。
+    proactiveConsecutiveFailures: 0,
+    // 助手回复总数与上次巡检/人工输入时的活动水位（工具调用 + 助手回复），避免无增量空审。
+    assistantMessageTotal: 0,
+    lastProactiveActivity: 0,
+    // 策略切换 epoch：切换 strategy 时重置触发窗口，保留成功覆盖水位与预算消耗。
+    lastStrategy: '',
+    strategyEpoch: 0,
     stuck: createSessionStuckTracker({ now }),
     // 交付前审阅用的工作计数（见 reviewWorkState）。
     workTotal: 0,
     lastUserWork: 0,
+    // 仅在顾问真正成功返回并解析后推进；失败/拒绝/超限绝不推进。
     lastConsultWork: 0,
     lastReviewWork: 0,
     // 显式产物变更计数（供收尾审阅二审重武装判定：纯只读查证不重触二审）。
@@ -106,7 +121,21 @@ function newSessionState(now) {
     turnTools: [],
     // 本轮最近一条助手正文（用于判断「这一轮是不是只播报了进度」）。
     turnReply: '',
+    // 失败提示去重：同一任务、同一原因只第一次算「首次可见」，其余合并成计数。
+    // `task` 是人工输入代次——用户换了任务，冷却自然清零。
+    failureNotice: { task: '', kind: '', count: 0 },
+    // 用户明确「不发」：同一任务内自动通道（巡检 / 收尾审阅）不再追问。
+    declined: { task: '', channel: '', reason: '' },
   }
+}
+
+/**
+ * 任务键：人工输入代次。用户发一条新消息就是新任务。
+ * @param {object|undefined} current 会话状态。
+ * @returns {string} 任务键。
+ */
+function taskKeyOf(current) {
+  return String(current?.humanGeneration ?? 0)
 }
 
 /**
@@ -122,6 +151,15 @@ function newSessionState(now) {
  */
 function outcomeOfEntry(entry) {
   if (entry?.status !== 'ok') return 'failed'
+  // 独立复核成功送达 ≠ 「顾问给了建议」：它是复核结论，不能被采纳推断当成待采纳建议。
+  // 具体终态（已交付 / 证据不足 / 未结构化）由 `auditOutcome` 与 `entry.audit.terminal` 区分。
+  if (typeof entry.auditOutcome === 'string' && entry.auditOutcome !== '') {
+    // 交付/结案才是一次真正的复核；证据不足与未结构化是「没拿到可用复核」，单列不与交付混淆。
+    return entry.auditOutcome === 'insufficient_evidence' || entry.auditOutcome === 'unstructured_output'
+      ? 'audit_incomplete'
+      : 'audit'
+  }
+  if (entry.partialReasons?.length) return 'partial'
   // 审阅与巡检通道的 verdict 本身就是 outcome（advice / no_concerns）。
   if (entry.finalReview === true || entry.proactive === true) {
     if (typeof entry.finalOutcome === 'string' && entry.finalOutcome !== '') return entry.finalOutcome
@@ -140,7 +178,87 @@ export function createRuntime(options = {}) {
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const insights = options.insights ?? null
   const watches = new Map()
+  // 已提交、等待会话事件确认送达的决策 id → { sessionId, channel }。
+  // 只记本进程自己提交过的 id：确认必须由真实送达的事件触发，不能由任意消息伪造。
+  const pendingDeliveries = new Map()
+  const MAX_PENDING_DELIVERIES = 500
   const activeRequests = new Set()
+  const advisorActivities = new Map()
+  const ACTIVITY_IDLE_MS = 30_000
+  const ACTIVITY_RETENTION_MS = 5 * 60_000
+  const MAX_ACTIVITY_RECORDS = 200
+  let nextActivityId = 1
+  const pruneAdvisorActivities = current => {
+    for (const [id, state] of advisorActivities) {
+      if (state.terminalAt !== undefined && current - state.terminalAt >= ACTIVITY_RETENTION_MS) advisorActivities.delete(id)
+    }
+    while (advisorActivities.size > MAX_ACTIVITY_RECORDS) {
+      const oldest = advisorActivities.keys().next().value
+      if (oldest === undefined) break
+      advisorActivities.delete(oldest)
+    }
+  }
+  const snapshotActivity = state => {
+    const current = now()
+    const idleMs = Math.max(0, current - state.lastActivityAt)
+    return {
+      requestId: state.requestId, sessionId: state.sessionId, channel: state.channel, route: state.route,
+      phase: state.phase,
+      activity: state.terminalAt === undefined ? (idleMs >= ACTIVITY_IDLE_MS ? 'quiet' : 'active') : 'done',
+      outcome: state.outcome, startedAt: state.startedAt, lastActivityAt: state.lastActivityAt,
+      elapsedMs: Math.max(0, current - state.startedAt), idleMs,
+      timedOutAt: state.timedOutAt, terminalAt: state.terminalAt, timeoutClass: state.timeoutClass,
+      lastStreamEventAt: state.lastStreamEventAt,
+      streamEventCount: state.streamEventCount,
+      counts: { ...state.counts },
+    }
+  }
+  const beginAdvisorActivity = (meta = {}) => {
+    const startedAt = now()
+    pruneAdvisorActivities(startedAt)
+    const state = {
+      requestId: `advisor-${startedAt}-${nextActivityId++}`,
+      sessionId: typeof meta.sessionId === 'string' ? meta.sessionId : '',
+      channel: typeof meta.channel === 'string' ? meta.channel : 'unknown',
+      route: typeof meta.route === 'string' ? meta.route : '',
+      phase: 'connecting', outcome: 'pending', startedAt, lastActivityAt: startedAt,
+       lastStreamEventAt: undefined, streamEventCount: 0,
+      counts: { routeStart: 0, blockStart: 0, reasoningDelta: 0, textDelta: 0, blockEnd: 0, usage: 0, finish: 0, agy: 0 },
+    }
+    advisorActivities.set(state.requestId, state)
+    const onEvent = event => {
+      if (state.terminalAt !== undefined) return
+      state.lastActivityAt = now()
+      const type = typeof event === 'string' ? event : event?.type
+      if (type !== 'route-start' && type !== 'agy') {
+        state.lastStreamEventAt = state.lastActivityAt
+        state.streamEventCount += 1
+      }
+      if (type === 'route-start') state.counts.routeStart += 1
+      else if (type === 'block-start') {
+        state.counts.blockStart += 1
+        const blockType = event?.block?.type ?? event?.blockType
+        state.phase = blockType === 'text' ? 'output' : 'thinking'
+      }
+      else if (type === 'reasoning-delta') { state.counts.reasoningDelta += 1; state.phase = 'thinking' }
+      else if (type === 'text-delta') { state.counts.textDelta += 1; state.phase = 'output' }
+      else if (type === 'block-end') { state.counts.blockEnd += 1; state.phase = 'closing' }
+      else if (type === 'usage') state.counts.usage += 1
+      else if (type === 'finish') { state.counts.finish += 1; state.phase = 'closing' }
+      else if (type === 'agy') state.counts.agy += 1
+    }
+    const finish = result => {
+      if (state.terminalAt !== undefined) return
+      const status = typeof result === 'string' ? result : result?.status
+      state.outcome = status === 'ok' ? 'completed' : status === 'timeout' ? 'timed_out' : status === 'cancelled' ? 'cancelled' : 'failed'
+      if (state.outcome === 'timed_out') {
+        state.timedOutAt = now()
+        state.timeoutClass = now() - state.lastActivityAt < ACTIVITY_IDLE_MS ? 'timed_out_active' : 'timed_out_unobserved'
+      }
+      state.terminalAt = now(); state.phase = 'closing'
+    }
+    return { requestId: state.requestId, onEvent, finish, snapshot: () => snapshotActivity(state) }
+  }
   // 按会话累计跨轮事件（Fallback 路径，当 sessionQuery 不可用时保证完整对话不断档）。
   const sessionLogs = new WeakMap()
   // 按 sessionId 累计轻量顾问调用统计（仅元数据，不含任何正文）。
@@ -158,8 +276,15 @@ export function createRuntime(options = {}) {
     totalDurationMs: 0,
     inputTokens: 0,
     outputTokens: 0,
+    // 缓存两桶单列（B5）：宿主把缓存命中与未缓存输入分开报，
+    // 只加输入输出会把缓存全丢，预算与面板就都低算了。
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    billedInputTokens: 0,
     totalTokens: 0,
     hasUsage: false,
+    // 宿主没报用量的调用次数：未知必须单列，不能混进 0 里（B5）。
+    usageUnknownCalls: 0,
     lastRoute: '',
     lastStatus: '',
     lastVerdict: undefined,
@@ -188,16 +313,18 @@ export function createRuntime(options = {}) {
       stat.totalDurationMs += entry.durationMs
       stat.lastDurationMs = entry.durationMs
     }
-    if (entry.usage && typeof entry.usage === 'object') {
-      const inp = typeof entry.usage.inputTokens === 'number' && Number.isFinite(entry.usage.inputTokens) ? entry.usage.inputTokens : 0
-      const out = typeof entry.usage.outputTokens === 'number' && Number.isFinite(entry.usage.outputTokens) ? entry.usage.outputTokens : 0
-      const tot = typeof entry.usage.totalTokens === 'number' && Number.isFinite(entry.usage.totalTokens) ? entry.usage.totalTokens : (inp + out)
-      if (inp > 0 || out > 0 || tot > 0) {
-        stat.hasUsage = true
-        stat.inputTokens += inp
-        stat.outputTokens += out
-        stat.totalTokens += tot
-      }
+    const usage = normalizeUsage(entry.usage)
+    if (usage !== undefined) {
+      stat.hasUsage = true
+      stat.inputTokens += usage.inputTokens
+      stat.outputTokens += usage.outputTokens
+      stat.cacheReadTokens += usage.cacheReadTokens
+      stat.cacheWriteTokens += usage.cacheWriteTokens
+      stat.billedInputTokens += usage.billedInputTokens
+      stat.totalTokens += usage.totalTokens
+    } else {
+      // 未知单列：这次调用没拿到任何可用数字，既不记 0 也不假装有账。
+      stat.usageUnknownCalls += 1
     }
     if (typeof entry.route === 'string' && entry.route.length > 0) stat.lastRoute = entry.route
     if (typeof entry.status === 'string') stat.lastStatus = entry.status
@@ -208,10 +335,29 @@ export function createRuntime(options = {}) {
   // assistant/message 与 assistant/attempt 事件上）。按 sessionId 索引，
   // 因为统计接口是按 id 查询的。
   const mainFolders = new Map()
-  const globalMainFolder = new MainUsageFolder()
+  // 没有 sessionId 的事件归到匿名桶：它不与任何真实会话共用替换槽。
+  const ANONYMOUS_MAIN_KEY = '\u0000anonymous'
   const mainUsageOfSessionId = (sessionId) => {
     const folder = mainFolders.get(sessionId)
     return folder === undefined ? undefined : folder.snapshot()
+  }
+  /**
+   * 全局主模型用量：**各会话先折叠，再加总**（B5）。
+   *
+   * 之前所有会话共用一个替换槽，于是 A 会话的 (turn 1, step 1) 会顶掉
+   * B 会话同号的那条，全局合计就少算了。
+   * @returns {object} 加总后的主模型用量快照。
+   */
+  const sumMainFolders = () => {
+    const total = new MainUsageFolder().snapshot()
+    for (const folder of mainFolders.values()) {
+      const part = folder.snapshot()
+      for (const [key, value] of Object.entries(part)) {
+        if (typeof value === 'number' && Number.isFinite(value)) total[key] = (total[key] ?? 0) + value
+        else if (typeof value === 'boolean') total[key] = total[key] === true || value === true
+      }
+    }
+    return total
   }
 
   /**
@@ -238,56 +384,85 @@ export function createRuntime(options = {}) {
       // 折叠语义与宿主的 token-meter 投影一致（同 turn/step 替换、
       // retry 时清空替换槽），否则两边对不上账。
       const sessionId = typeof session.id === 'string' ? session.id : undefined
-      if (sessionId !== undefined) {
-        let folder = mainFolders.get(sessionId)
-        if (folder === undefined) {
-          folder = new MainUsageFolder()
-          mainFolders.set(sessionId, folder)
-        }
-        folder.apply(event)
+      // 没有 sessionId 的事件进匿名桶：它有自己的替换槽，不会顶掉任何真实会话。
+      const mainKey = sessionId ?? ANONYMOUS_MAIN_KEY
+      let folder = mainFolders.get(mainKey)
+      if (folder === undefined) {
+        folder = new MainUsageFolder()
+        mainFolders.set(mainKey, folder)
       }
-      globalMainFolder.apply(event)
+      folder.apply(event)
       let current = sessionLogs.get(session)
       if (!current) {
         current = newSessionState(now)
         sessionLogs.set(session, current)
       }
-      if (event.type === 'turn/start' && event.data?.turn !== undefined) {
-        current.turn = event.data.turn
+      if (event.type === 'turn/start') {
+        if (event.data?.turn !== undefined) current.turn = event.data.turn
+        // 新一轮的调度窗口从零开始：上一轮累计的巡检步数与活动基线不带进本轮首步，
+        // 否则新一轮第一步就可能拿旧任务的增量去巡检（B6）。
+        // 注意这里**不**动连续失败退避：非人工唤醒（schedule/webhook）不该重置退避。
+        current.stepsSinceProactive = 0
+        current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
       } else if (event.type === 'step/end') {
         current.stepsSinceProactive += 1
-      } else if (event.type === 'tool/call' && event.data?.name === 'consult_advisor') {
-        current.stepsSinceProactive = 0
-        // 模型自己问过顾问：顾问已经看过这一批工作。
-        current.lastConsultWork = current.workTotal
       } else if (event.type === 'tool/call') {
-        // 其它工具调用 = 主模型真的干了活（读文件、跑命令、写产物）。
-        current.workTotal += 1
-        const callArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
-        if (isExplicitArtifactMutation(event.data?.name, callArgs)) {
-          current.artifactMutationTotal += 1
+        const rawCallArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
+        const effective = unwrapToolCall(event.data?.name, rawCallArgs)
+        if (effective.name === 'consult_advisor') {
+          // 咨询工具本身不计为主模型工作量；成功覆盖水位与巡检步数只在顾问真正成功返回后由 noteConsultCovered 推进，
+          // 避免超时、路由不可用、拒绝确认或 focus 超限时把未看成的工作误判为「顾问已看过」。
+        } else {
+          // 其它工具调用 = 主模型真的干了活（读文件、跑命令、写产物）。
+          current.workTotal += 1
+          if (isExplicitArtifactMutation(effective.name, effective.args)) {
+            current.artifactMutationTotal += 1
+          }
+          // 语义分类：本轮这一批工具是「只读巡检」「写产物」还是「挂到稍后」。
+          const kind = classifyToolCall(effective.name, effective.args)
+          if (kind in current.turnKinds) current.turnKinds[kind] += 1
+          else current.turnKinds.unknown += 1
+          current.turnTools.push({ name: effective.name, args: effective.args })
+          if (current.turnTools.length > 200) current.turnTools.shift()
         }
-        // 语义分类：本轮这一批工具是「只读巡检」「写产物」还是「挂到稍后」。
-        const kind = classifyToolCall(event.data?.name, callArgs)
-        if (kind in current.turnKinds) current.turnKinds[kind] += 1
-        else current.turnKinds.unknown += 1
-        current.turnTools.push({ name: event.data?.name, args: callArgs })
-        if (current.turnTools.length > 200) current.turnTools.shift()
       } else if (event.type === 'user/message') {
         const kind = event.data?.source?.kind
         if (kind === 'user') {
           // 新的人工输入开启一段新工作：交付前审阅的「这一轮有没有干活」从这里算起。
           current.lastUserWork = current.workTotal
+          // 人工代次 +1：所有在途通道（工具 / 巡检 / 收尾审阅）的版本守卫据此作废。
+          current.humanGeneration = (current.humanGeneration ?? 0) + 1
           // 本轮的语义分类与收尾回复也归零：上一轮的「中途汇报」不该拖到这一轮。
           current.turnKinds = { mutating: 0, readonly: 0, async: 0, unknown: 0 }
           current.turnTools = []
           current.turnReply = ''
           current.proactiveReviewsSinceUser = 0
+          // 新回合重置巡检步数、连续失败退避与活动基线，避免上一轮累计步数溢出到新回合第一步。
+          current.stepsSinceProactive = 0
+          current.proactiveConsecutiveFailures = 0
+          current.lastProactiveActivity = current.workTotal + current.assistantMessageTotal
+          // 新任务：失败提示冷却与「用户不发」标记都归零——用户改了题，
+          // 上一题里的一次失败或一次拒发不该封住新题的自动通道。
+          current.failureNotice = { task: '', kind: '', count: 0 }
+          current.declined = { task: '', channel: '', reason: '' }
         } else if (kind === 'plugin:consult-advisor') {
           // 插件注入的 notice 不是人工输入，不重置工作计数（否则防环会失效）。
           current.stepsSinceProactive = 0
+          // 事件确认送达：只有本进程自己提交过的那条决策 id 才算数，
+          // 免得任何带 decisionId 的外来消息都能在日志里伪造「已送达」。
+          const decisionId = event.data?.source?.decisionId
+          if (typeof decisionId === 'string' && decisionId !== '' && pendingDeliveries.has(decisionId)) {
+            const pending = pendingDeliveries.get(decisionId)
+            runtime.recordDelivery({
+              id: decisionId,
+              sessionId,
+              channel: pending.channel,
+              state: 'confirmed',
+            })
+          }
         }
       } else if (event.type === 'assistant/message') {
+        current.assistantMessageTotal += 1
         const text = textOf(event.data?.message?.content)
         if (text !== '') current.turnReply = text
       }
@@ -314,6 +489,24 @@ export function createRuntime(options = {}) {
         events: current?.events.slice() ?? [],
         overflow: current?.overflow === true,
         turn: current?.turn,
+      }
+    },
+
+    /**
+     * 读该会话当前的「任务版本」：轮号 + 人工输入代次 + 策略 epoch。
+     *
+     * 三条通道都在**读快照之前**记下这份版本，之后在派发前、写覆盖前、
+     * 提交消息前各复核一次：任何一项变了，这次介入就不再属于当前任务，
+     * 它的建议一律不得送达（见 `src/turn-guard.js`）。
+     * @param {object} session 会话对象。
+     * @returns {{turn: number|undefined, humanGeneration: number, strategyEpoch: number}} 版本快照。
+     */
+    versionOf(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return {
+        turn: current?.turn,
+        humanGeneration: current?.humanGeneration ?? 0,
+        strategyEpoch: current?.strategyEpoch ?? 0,
       }
     },
 
@@ -363,7 +556,176 @@ export function createRuntime(options = {}) {
       if (countReview) {
         current.proactiveReviews += 1
         current.proactiveReviewsSinceUser += 1
+        current.proactiveConsecutiveFailures = 0
+        current.lastProactiveActivity = current.workTotal + current.assistantMessageTotal
+        // 巡检成功 = 恢复：失败提示冷却清零。
+        current.failureNotice = { task: '', kind: '', count: 0 }
       }
+    },
+
+    /**
+     * 记一次**失败提示**：同一任务、同一原因只第一次算「首次可见」，其余合并成计数。
+     *
+     * 自动通道（收尾审阅 / 定时巡检）每次失败都想让用户看见，但同一任务里同一个原因
+     * 反复失败时再刷一条 notice 只会污染上下文：用户看到的应该是「第一次为什么没成」
+     * 加上「又发生了 N 次」，而不是 N 条一模一样的提示。
+     *
+     * 复位有三条：新的人工输入（新任务）、任一通道成功返回（恢复后清冷却）、
+     * 失败原因换了（另一类问题必须重新可见）。
+     * @param {object} session 会话对象。
+     * @param {{kind?: string, channel?: string}} [info] 失败类别与通道。
+     * @returns {{first: boolean, count: number, kind: string}} 是否首次可见与合并后的计数。
+     */
+    noteFailureNotice(session, info = {}) {
+      if (session === null || session === undefined || typeof session !== 'object') {
+        return { first: true, count: 1, kind: 'unknown' }
+      }
+      let current = sessionLogs.get(session)
+      if (!current) {
+        current = newSessionState(now)
+        sessionLogs.set(session, current)
+      }
+      const kind = typeof info?.kind === 'string' && info.kind !== '' ? info.kind : 'unknown'
+      const task = taskKeyOf(current)
+      const notice = current.failureNotice ?? { task: '', kind: '', count: 0 }
+      if (notice.task !== task || notice.kind !== kind) {
+        current.failureNotice = { task, kind, count: 1 }
+        return { first: true, count: 1, kind }
+      }
+      notice.count += 1
+      current.failureNotice = notice
+      return { first: false, count: notice.count, kind }
+    },
+
+    /**
+     * 清掉失败提示冷却：任一通道成功返回之后调用（恢复后不再合并旧失败）。
+     * @param {object} session 会话对象。
+     */
+    clearFailureNotice(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      if (!current) return
+      current.failureNotice = { task: '', kind: '', count: 0 }
+    },
+
+    /**
+     * 记一次**用户明确不发**（确认卡上选了不发送 / 改用手输）。
+     *
+     * 标记按任务生效：同一任务里自动通道（巡检、收尾审阅）不再追问，
+     * 不跨通道重弹同一请求；用户发新消息即新任务，标记自动失效。
+     * @param {object} session 会话对象。
+     * @param {{channel?: string, reason?: string}} [info] 通道与确认原因码。
+     */
+    noteUserDeclined(session, info = {}) {
+      if (session === null || session === undefined || typeof session !== 'object') return
+      let current = sessionLogs.get(session)
+      if (!current) {
+        current = newSessionState(now)
+        sessionLogs.set(session, current)
+      }
+      current.declined = {
+        task: taskKeyOf(current),
+        channel: typeof info?.channel === 'string' ? info.channel : '',
+        reason: typeof info?.reason === 'string' ? info.reason : '',
+      }
+    },
+
+    /**
+     * 该会话当前任务是否已被用户明确拒绝外发（自动通道据此不再追问）。
+     * @param {object} session 会话对象。
+     * @returns {boolean} 是否抑制自动通道。
+     */
+    autoChannelDeclined(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      if (!current || !current.declined || current.declined.task === '') return false
+      return current.declined.task === taskKeyOf(current)
+    },
+
+    /**
+     * 记一次主动巡检失败并递增连续失败计数（供步距退避与防刷屏）。
+     * @param {object} session 会话对象。
+     * @returns {number} 递增后的连续失败次数。
+     */
+    noteProactiveFailure(session) {
+      if (session === null || session === undefined || typeof session !== 'object') return 0
+      let current = sessionLogs.get(session)
+      if (!current) {
+        current = newSessionState(now)
+        sessionLogs.set(session, current)
+      }
+      current.proactiveConsecutiveFailures += 1
+      return current.proactiveConsecutiveFailures
+    },
+
+    /**
+     * 读取该会话当前主动巡检连续失败次数。
+     * @param {object} session 会话对象。
+     * @returns {number} 连续失败次数。
+     */
+    proactiveFailureCountOf(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      return current?.proactiveConsecutiveFailures ?? 0
+    },
+
+    /**
+     * 读取自上次成功巡检或新人工输入以来的新活动量（工具调用 + 助手回复增量）。
+     * @param {object} session 会话对象。
+     * @returns {number} 活动增量。
+     */
+    proactiveActivityDeltaOf(session) {
+      const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
+      if (!current) return 0
+      const total = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
+      return Math.max(0, total - (current.lastProactiveActivity ?? 0))
+    },
+
+    /**
+     * 同步会话当前策略：若策略在中途切换，则递增 epoch 并重置触发窗口
+     * （巡检步数、连续失败、stuck 窗口与巡检活动基线），同时保留成功覆盖水位与预算计数。
+     * @param {object} session 会话对象。
+     * @param {string} strategy 当前策略名。
+     * @returns {number} 当前 strategyEpoch。
+     */
+    syncStrategy(session, strategy) {
+      if (session === null || session === undefined || typeof session !== 'object') return 0
+      if (typeof strategy !== 'string' || strategy === '') return 0
+      let current = sessionLogs.get(session)
+      if (!current) {
+        current = newSessionState(now)
+        sessionLogs.set(session, current)
+      }
+      if (current.lastStrategy === '') {
+        current.lastStrategy = strategy
+        return current.strategyEpoch
+      }
+      if (current.lastStrategy !== strategy) {
+        current.lastStrategy = strategy
+        current.strategyEpoch += 1
+        current.stepsSinceProactive = 0
+        current.proactiveConsecutiveFailures = 0
+        current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
+        current.stuck.reset()
+      }
+      return current.strategyEpoch
+    },
+
+    /**
+     * 记一次工具通道咨询成功覆盖：推进成功覆盖水位、清巡检步数、重置卡住检测窗口。
+     * 仅在顾问真正返回并解析成功后调用；失败/拒绝/超限不调用。
+     * @param {object} session 会话对象。
+     */
+    noteConsultCovered(session) {
+      if (session === null || session === undefined || typeof session !== 'object') return
+      let current = sessionLogs.get(session)
+      if (!current) {
+        current = newSessionState(now)
+        sessionLogs.set(session, current)
+      }
+      current.lastConsultWork = current.workTotal ?? 0
+      current.stepsSinceProactive = 0
+      current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
+      current.stuck.reset()
+      // 恢复后清冷却：顾问真的答上来了，之前的失败提示不再压着同一原因的后续失败。
+      current.failureNotice = { task: '', kind: '', count: 0 }
     },
 
     /**
@@ -448,6 +810,8 @@ export function createRuntime(options = {}) {
       if (!current) return
       current.lastReviewWork = current.workTotal ?? 0
       current.lastReviewMutationTotal = current.artifactMutationTotal ?? 0
+      // 收尾审阅真的跑成了（哪怕结局是静默）：失败提示冷却清零。
+      current.failureNotice = { task: '', kind: '', count: 0 }
     },
 
     /**
@@ -459,6 +823,7 @@ export function createRuntime(options = {}) {
      * @param {string|undefined} sessionId 会话 id。
      * @param {{
      *   status: string,
+     *   id?: string,
      *   route?: string,
      *   durationMs?: number,
      *   verdict?: string,
@@ -474,24 +839,44 @@ export function createRuntime(options = {}) {
      */
     recordAdvisorCall(sessionId, entry) {
       if (!entry) return ''
-      applyStatEntry(globalStat, entry)
+      // 未真正发起 LLM 派发（如 audit 前置闸门拦截）：不污染调用次数、失败次数与用量未知计数，
+      // 但仍将终态写入决策日志以保留完整分母。
+      const dispatched = entry.dispatched !== false
+      if (dispatched) applyStatEntry(globalStat, entry)
+      // 用量走统一口径（四桶 + 可选 total）；宿主没报时按**未知**单列，不记 0。
+      const usage = normalizeUsage(entry.usage)
       const id = insights?.record?.({
         sessionId,
+        // 预留 id（`reserveDecisionId`）：注入消息里的令牌必须先于落盘存在，
+        // 记录与令牌因此是同一条决策。
+        ...typeof entry.id === 'string' && entry.id !== '' ? { id: entry.id } : {},
         channel: entry.channel
           ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool'),
         status: entry.status,
         route: entry.route,
         verdict: entry.verdict,
         outcome: outcomeOfEntry(entry),
+        partialReasons: entry.partialReasons,
         durationMs: entry.durationMs,
-        tokens: entry.usage?.totalTokens,
+        tokens: usage?.totalTokens,
+        usageUnknown: dispatched && usage === undefined,
         advice: entry.advice,
         // 严重度门限的元数据（只有计数与固定枚举，正文由 decision-log 侧白名单化后再落盘）。
         severity: entry.severity,
         // 失败类别（固定枚举，不含上游原文）。
         failureKind: entry.failureKind,
         turn: entry.turn,
+        // 策略与触发元数据（均为固定枚举或非负整数，不含任何正文）。
+        strategy: entry.strategy,
+        phase: entry.phase,
+        trigger: entry.trigger,
+        contextMode: entry.contextMode,
+        payloadBytes: entry.payloadBytes,
+        workDelta: entry.workDelta,
+        // 独立复核元数据（只有枚举、计数与短哈希；decision-log 侧再白名单化一次）。
+        ...entry.audit === undefined ? {} : { audit: entry.audit },
       })
+      if (!dispatched) return id ?? ''
       if (typeof sessionId !== 'string' || sessionId.length === 0) return id ?? ''
       let stat = sessionStats.get(sessionId)
       if (!stat) {
@@ -504,6 +889,48 @@ export function createRuntime(options = {}) {
       }
       applyStatEntry(stat, entry)
       return id ?? ''
+    },
+
+    /**
+     * 预留一个决策 id（不落盘）。
+     *
+     * 注入消息里的 `source.decisionId` 必须在**提交之前**就存在，而决策记录要等
+     * 真正提交成功才写——先拿号、后记账，记录与令牌因此是同一条决策。
+     * @returns {string} 决策 id；没有观测层时返回空串。
+     */
+    reserveDecisionId() {
+      return insights?.reserveId?.() ?? ''
+    },
+
+    /**
+     * 记一次送达状态。
+     *
+     * 送达有三个可区分的状态，**绝不混为一谈**：
+     * - `committed`：插件已把消息提交给宿主（`agent.inject` / `steer` 返回，或
+     *   已把 notice 放进本步决策）。此时它还没进会话；
+     * - `confirmed`：宿主的会话事件真的出现了这条消息（事件确认送达）；
+     * - `failed`：提交这一步本身失败（没有注入 API / 注入抛错），建议零送达。
+     *
+     * 只写元数据：决策 id、会话 id、通道、状态与固定原因码，**正文不进盘**。
+     * @param {{id: string, state: 'committed'|'confirmed'|'failed', sessionId?: string, channel?: string, reason?: string}} entry 送达信息。
+     * @returns {boolean} 是否真的写了一条记录。
+     */
+    recordDelivery(entry) {
+      if (!entry) return false
+      const id = typeof entry.id === 'string' ? entry.id : ''
+      if (id === '') return false
+      if (entry.state === 'committed') {
+        if (pendingDeliveries.size >= MAX_PENDING_DELIVERIES) {
+          const oldest = pendingDeliveries.keys().next().value
+          if (oldest !== undefined) pendingDeliveries.delete(oldest)
+        }
+        pendingDeliveries.set(id, { sessionId: entry.sessionId, channel: entry.channel })
+      } else if (entry.state === 'confirmed') {
+        // 只确认本进程提交过的那条；没登记过的 id 不写日志。
+        if (!pendingDeliveries.has(id)) return false
+        pendingDeliveries.delete(id)
+      }
+      return insights?.recordDelivery?.(entry) ?? false
     },
 
     /**
@@ -557,7 +984,7 @@ export function createRuntime(options = {}) {
       // 主模型用量与顾问调用次数互相独立：主模型每一轮都在花 token，哪怕
       // 这一轮没有问过顾问。所以任何一边有数据都要能读出来。
       if (stat === undefined && main === undefined && budget === undefined) return undefined
-      return { ...(stat ?? emptyStats()), ...(main ?? {}), ...(budget === undefined ? {} : { budget }) }
+      return { ...(stat ?? emptyStats()), ...(main ?? {}), ...(budget === undefined ? {} : { budget }), activeRequests: runtime.activeRequestStats(sessionId).filter(item => item.outcome === 'pending') }
     },
 
     /**
@@ -574,10 +1001,13 @@ export function createRuntime(options = {}) {
      * @returns {object} 全局统计快照。
      */
     globalStats() {
+      const budget = insights?.budget?.snapshot?.()
       return {
         ...globalStat,
-        ...globalMainFolder.snapshot(),
+        ...sumMainFolders(),
         sessionCount: sessionStats.size,
+        activeRequests: runtime.activeRequestStats().filter(item => item.outcome === 'pending'),
+        ...budget === undefined ? {} : { budget },
       }
     },
 
@@ -601,10 +1031,14 @@ export function createRuntime(options = {}) {
     budgetSnapshot(sessionId) {
       return insights?.budget?.snapshot(sessionId)
     },
-    /** 每轮已发起的真实咨询次数（turnKey → 次数）。 */
+    /** 每轮已发起的真实咨询尝试次数（turnKey → 次数）。 */
     requestedTurns: new Map(),
+    /** 每轮真正成功返回并解析的咨询次数（turnKey → 次数）。 */
+    succeededTurns: new Map(),
     /** 每轮已弹过确认预览的次数（turnKey → 次数）。 */
     promptedTurns: new Map(),
+    /** 每轮用户明确拒绝确认的次数（turnKey → 次数）。 */
+    declinedTurns: new Map(),
     /** 每轮已用的改进轮次（turnKey → 次数）。 */
     refinements: new Map(),
 
@@ -616,12 +1050,28 @@ export function createRuntime(options = {}) {
       runtime.requestedTurns.set(turnKey, runtime.requestCountOf(turnKey) + 1)
     },
 
+    successCountOf(turnKey) {
+      return runtime.succeededTurns.get(turnKey) ?? 0
+    },
+
+    noteSuccess(turnKey) {
+      runtime.succeededTurns.set(turnKey, runtime.successCountOf(turnKey) + 1)
+    },
+
     promptCountOf(turnKey) {
       return runtime.promptedTurns.get(turnKey) ?? 0
     },
 
     notePrompt(turnKey) {
       runtime.promptedTurns.set(turnKey, runtime.promptCountOf(turnKey) + 1)
+    },
+
+    declinedCountOf(turnKey) {
+      return runtime.declinedTurns.get(turnKey) ?? 0
+    },
+
+    noteDeclined(turnKey) {
+      runtime.declinedTurns.set(turnKey, runtime.declinedCountOf(turnKey) + 1)
     },
 
     /**
@@ -639,6 +1089,14 @@ export function createRuntime(options = {}) {
      */
     noteRefinement(turnKey) {
       runtime.refinements.set(turnKey, runtime.refinementsOf(turnKey) + 1)
+    },
+
+    beginAdvisorActivity,
+
+    activeRequestStats(sessionId) {
+      pruneAdvisorActivities(now())
+      const values = [...advisorActivities.values()].filter(state => !sessionId || state.sessionId === sessionId)
+      return values.map(snapshotActivity)
     },
 
     /** 当前在途的真实请求数。用令牌集合计数，重复释放不会算成负数。 */
@@ -662,6 +1120,65 @@ export function createRuntime(options = {}) {
      */
     endRequest(token) {
       activeRequests.delete(token)
+    },
+
+    /**
+     * 同步预占一次**物理派发**：并发名额 + 预算额度在同一次调用里检查并占用。
+     *
+     * 之前各通道是「先比较 `inFlight >= 上限`、隔几个 await 之后才登记」，
+     * 两个会话可以同时通过比较、各自发出去一次——上限 1 也被发成 2。
+     * 这里没有任何 await，所以「检查 + 占用」是原子的。
+     *
+     * 预占的是**估算**额度（外发正文 + 输出上限），实际用量由调用方在派发
+     * 结束后记账，再调 `settleDispatch` 释放——结算必须晚于记账。
+     * @param {{sessionId?: string, bytes?: number, maxTokens?: number, maxConcurrent?: number}} options 预占参数。
+     * @returns {{ok: boolean, handle?: object, reason?: string, scope?: string}} 预占结果。
+     */
+    reserveDispatch(options = {}) {
+      const maxConcurrent = Number.isFinite(options.maxConcurrent) && options.maxConcurrent > 0
+        ? Math.floor(options.maxConcurrent)
+        : 0
+      // 先查并发（无副作用），再占预算：失败时不用回滚任何东西。
+      if (maxConcurrent > 0 && activeRequests.size >= maxConcurrent) {
+        return { ok: false, reason: 'concurrency_limit', scope: 'concurrency' }
+      }
+      const tokens = estimateTokens({ bytes: options.bytes, maxTokens: options.maxTokens })
+      const budget = insights?.budget?.reserve?.(options.sessionId, { tokens })
+      if (budget !== undefined && budget.ok !== true) {
+        return { ok: false, reason: budget.reason ?? 'budget_exceeded', scope: budget.scope }
+      }
+      const token = Symbol('consult-advisor.dispatch')
+      activeRequests.add(token)
+      return { ok: true, handle: { id: budget?.id ?? '', token } }
+    },
+
+    /**
+     * 幂等结算一次预占：归还并发名额与预占额度。
+     *
+     * 同一句柄结算多少次都只生效一次（第二次返回 false），所以各通道在
+     * `finally` 里兜底结算不会把额度算两遍。
+     * @param {{id?: string, token?: symbol}} handle 预占句柄。
+     * @returns {boolean} 这次调用是否真的结算了一条。
+     */
+    settleDispatch(handle) {
+      if (handle === null || typeof handle !== 'object') return false
+      if (!activeRequests.delete(handle.token)) return false
+      if (typeof handle.id === 'string' && handle.id !== '') insights?.budget?.settle?.(handle.id)
+      return true
+    },
+
+    /**
+     * 幂等结算一批预占（一次逻辑请求可能派发多次：首发 + 换路重试）。
+     * @param {Iterable<object>} handles 预占句柄列表。
+     * @returns {number} 真正结算掉的条数。
+     */
+    settleDispatches(handles) {
+      if (handles === null || handles === undefined) return 0
+      let settled = 0
+      for (const handle of handles) {
+        if (runtime.settleDispatch(handle)) settled += 1
+      }
+      return settled
     },
     /**
      * 监听某个 agent 的新入队人工输入；出现即取消该 agent 上正在进行的咨询。
@@ -705,8 +1222,13 @@ export function createRuntime(options = {}) {
       }
       watches.clear()
       activeRequests.clear()
+      advisorActivities.clear()
+      pendingDeliveries.clear()
+      mainFolders.clear()
       runtime.requestedTurns.clear()
+      runtime.succeededTurns.clear()
       runtime.promptedTurns.clear()
+      runtime.declinedTurns.clear()
       runtime.refinements.clear()
       sessionStats.clear()
       globalStat = emptyStats()

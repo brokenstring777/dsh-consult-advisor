@@ -11,12 +11,15 @@
 import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { estimateTokens } from './budget.js'
 import { buildConversation } from './conversation.js'
-import { requestConsent } from './consent.js'
+import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
-import { applyEditedPayload, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
-import { parseReviewOutcome, REVIEW_NOTE_PROACTIVE } from './review.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
+import { assessReview, parseReviewFindings, REVIEW_NOTE_PROACTIVE } from './review.js'
 import { makePhaseSignal } from './runtime.js'
+import { beginTurnGuard } from './turn-guard.js'
 
 /** `notice` 摘要长度上限（对齐 DSH `CONTEXT_SUMMARY_MAX_CHARS = 120`）。 */
 const SUMMARY_MAX_CHARS = 120
@@ -32,15 +35,21 @@ function boundSummary(summary) {
 
 /**
  * 构造一条符合 DSH `UserMessage` 契约的插件通知消息。
- * @param {{route: string, everySteps: number, step: number, advice: string, truncated?: boolean, verdict?: string}} info 巡检结果信息。
+ *
+ * `source.decisionId` 是这条巡检结论在决策日志里的决策 id：它同时是
+ * 「事件确认送达」的关联令牌——只有会话事件里真的出现这条消息，才算送达。
+ * 令牌里只有 id，**没有建议正文**。
+ * @param {{route: string, everySteps: number, step: number, advice: string, truncated?: boolean, verdict?: string, decisionId?: string}} info 巡检结果信息。
  * @returns {object} 冻结的 UserMessage 对象。
  */
 export function buildProactiveNoticeMessage(info) {
   const stepLabel = Number.isInteger(info.step) && info.step > 0 ? `step ${info.step}` : `every ${info.everySteps} steps`
-  const summary = boundSummary(`Advisor reviewed (${stepLabel} · ${info.route})`)
+  const label = info.verdict === 'partial' ? 'Advisor partial review' : 'Advisor reviewed'
+  const summary = boundSummary(`${label} (${stepLabel} · ${info.route})`)
   const trunc = info.truncated ? ' (cut off at output limit)' : ''
+  const decisionId = typeof info.decisionId === 'string' ? info.decisionId : ''
   const text = [
-    `[Advisor reviewed · proactive check (${stepLabel}, ${info.route})${trunc}]`,
+    `[${label} · proactive check (${stepLabel}, ${info.route})${trunc}]`,
     '',
     info.advice,
     '',
@@ -53,6 +62,7 @@ export function buildProactiveNoticeMessage(info) {
       kind: PROACTIVE_SOURCE_KIND,
       form: 'notice',
       summary,
+      ...decisionId === '' ? {} : { decisionId },
     }),
     content: Object.freeze([Object.freeze({ type: 'text', text })]),
   })
@@ -113,14 +123,38 @@ export function createProactivePreStep(deps) {
     const { agent, step, signal, modelSelection } = payload ?? {}
     if (!agent || !agent.session || signal?.aborted) return decision
 
+    // B6：pre-step 领取到的消息**还没提交进会话**（宿主在 waterfall 返回之后才追加），
+    // 其中只要有人工消息，本步输入就带上了新任务——旧基线上的巡检结论不能塞进这一步，
+    // 否则「针对旧任务的意见」会跟着新问题一起发给主模型。
+    // 等这条人工消息落进会话事件、新基线建立之后，再按新步数巡检。
+    // 非人工唤醒（schedule / webhook / 子代理完成…）不是新任务，不在此列。
+    const claimed = Array.isArray(payload?.messages) ? payload.messages : []
+    if (claimed.some(message => message?.source?.kind === 'user')) return decision
+
     const config = readConfig()
+    runtime.syncStrategy?.(agent.session, config.strategy)
     if (config.strategy !== 'proactive') return decision
     if (!activeForStep(agent, modelSelection)) return decision
+    // 用户已经明确「不发」（确认卡上选了不发送 / 改用手输）：这个任务的自动通道不再追问。
+    // 不跨通道重弹同一请求——用户拒过一次之后，巡检与收尾审阅都不该再拿同一批活去问。
+    // 用户发新消息即新任务，标记自动失效。
+    if (runtime.autoChannelDeclined?.(agent.session) === true) {
+      void writeDiag('proactive:declined-suppressed', { sessionId: agent.session.id, step })
+      return decision
+    }
 
     const everySteps = config.reviewEverySteps ?? 10
+    const consecutiveFailures = runtime.proactiveFailureCountOf?.(agent.session) ?? 0
+    const effectiveEverySteps = consecutiveFailures > 0
+      ? Math.min(Math.max(everySteps * 4, 40), everySteps * (2 ** Math.min(consecutiveFailures, 3)))
+      : everySteps
     const recordedSteps = runtime.stepsSinceProactiveOf(agent.session)
-    const stepDue = recordedSteps >= everySteps || (recordedSteps === 0 && Number.isInteger(step) && step > 0 && step % everySteps === 0)
+    const stepDue = recordedSteps >= effectiveEverySteps
+      || (recordedSteps === 0 && consecutiveFailures === 0 && everySteps > 1 && Number.isInteger(step) && step > 0 && step % everySteps === 0)
     if (!stepDue) return decision
+    // 增量门槛：自上次成功巡检或本轮人工输入以来必须有新活动，避免无变化空审。
+    const activityDelta = runtime.proactiveActivityDeltaOf?.(agent.session) ?? 0
+    if (activityDelta <= 0) return decision
 
     const sessionId = agent.session.id
     if (typeof sessionId === 'string' && inFlightSessions.has(sessionId)) return decision
@@ -137,16 +171,24 @@ export function createProactivePreStep(deps) {
     if (typeof sessionId === 'string') inFlightSessions.add(sessionId)
     void writeDiag('proactive:start', { sessionId, step, route, everySteps })
 
-    const inboxCancels = runtime.beginInboxWatch(agent)
-    const supersession = signal ? AbortSignal.any([signal, inboxCancels.signal]) : inboxCancels.signal
+    // 取消与版本守卫：**读快照之前**就持有，一路覆盖确认、派发、返回与提交消息。
+    const guard = beginTurnGuard({
+      runtime,
+      agent,
+      session: agent.session,
+      readConfig,
+      readRoute: () => routeOf(sessionId),
+      signals: signal === undefined ? [] : [signal],
+    })
+    // 本次逻辑请求的预占句柄：每次物理派发一条，记完实际用量后在 finally 结算。
+    let reservations = []
     try {
       let snapshot
       try {
-        snapshot = await readSessionSnapshot(ctx, runtime, agent.session, supersession)
+        snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal)
       } catch {
         return decision
       }
-
       const conversation = buildConversation(snapshot.events)
       if (conversation.messages.length === 0) return decision
       if (config.requireOwnerSource && conversation.userMessages.length === 0) return decision
@@ -155,10 +197,10 @@ export function createProactivePreStep(deps) {
       if (!hasWork) return decision
 
       const contextMode = config.contextModeExplicit ? config.contextMode : 'compact'
-      // 阶段说明写在转录之后（上游 REVIEW_NOTES 的做法）：审阅族的 system prompt
-      // 逐字不变，两次审阅之间 provider 的前缀缓存才命中。
-      const note = REVIEW_NOTE_PROACTIVE
-      const outbound = prepareAdvisorOutbound(conversation.messages, {
+      // 阶段说明与严重度格式段写在转录之后：审阅族 system prompt 逐字不变，保住前缀缓存；
+      // 同时与收尾审阅共用严重度门限，避免低严重度 nit 在中途打断主模型。
+      const note = `${REVIEW_NOTE_PROACTIVE}\n\n${REVIEW_SEVERITY_INSTRUCTION}`
+      const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
         contextMode,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
@@ -173,14 +215,12 @@ export function createProactivePreStep(deps) {
         maxOutboundImages: config.maxOutboundImages,
         maxOutboundImageBytes: config.maxOutboundImageBytes,
       })
+      const outbound = prepareOutbound(conversation.messages)
       if (outbound.blocked) {
         void writeDiag('proactive:blocked', { sessionId, step, route, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return decision
       }
       const { images, payloadText } = outbound
-      // 实际发出的正文：默认是预览里那份；用户在预览里改过就发改过的那份。
-      let finalPayloadText = payloadText
-      let payloadEditedTruncated = false
       // 截断计数进诊断：下次用户说「顾问看到的是被截断的」，这里能直接查。
       void writeDiag('proactive:payload', {
         sessionId,
@@ -195,116 +235,127 @@ export function createProactivePreStep(deps) {
         bytes: Buffer.byteLength(payloadText, 'utf8'),
       })
 
-      if (config.confirmBeforeSend) {
-        const confirmWindow = makePhaseSignal([supersession], config.confirmationTimeoutMs, 'confirmation')
-        try {
-          const consent = await requestConsent(ctx, {
-            agent,
-            signal: confirmWindow.signal,
-            route: {
-              provider: routeInfo.provider,
-              model: routeInfo.model,
-              bytes: Buffer.byteLength(payloadText, 'utf8'),
-              imageCount: images.length,
-              imagesDropped: outbound.imagesDropped ?? 0,
-            },
-            previewText: payloadText,
-          })
-          if (!consent.confirmed) {
-            const blockStatus = consent.reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed'
-            void writeDiag('proactive:blocked', { sessionId, step, route, status: blockStatus, reason: consent.reason })
-            return decision
-          }
-          // 用户在预览里改了请求包：发改过的那份（改过的文本照样过一遍凭据闸门）。
-          if (typeof consent.editedText === 'string' && consent.editedText.trim() !== '') {
-            const edited = applyEditedPayload(consent.editedText, {
-              secretPolicy: config.secretPolicy,
-              redactBeforeSend: config.redactBeforeSend,
-              maxConversationBytes: config.maxConversationBytes,
-            })
-            if (edited.blocked) {
-              void writeDiag('proactive:blocked', {
-                sessionId,
-                step,
-                route,
-                status: 'blocked_content',
-                reason: 'edited_payload_contains_sensitive_content',
-              })
-              return decision
-            }
-            finalPayloadText = edited.text
-            payloadEditedTruncated = edited.truncated === true
-            void writeDiag('proactive:payload-edited', {
-              sessionId,
-              step,
-              route,
-              bytes: Buffer.byteLength(edited.text, 'utf8'),
-            })
-          }
-        } finally {
-          confirmWindow.dispose()
-        }
-      }
-
-      if (supersession.aborted) return decision
-      if (runtime.inFlight >= config.maxConcurrentPerProfile) return decision
-
-      // 预算闸门：越线则跳过这一次巡检（静默，主模型不受打扰）。
-      const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
+      // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗，
+      // 越线则跳过这一次巡检（静默，主模型不受打扰）。
+      // 真正的占用在派发前由预占原子完成。
+      const budget = runtime.budgetCheck?.(sessionId, {
+        pendingTokens: estimateTokens({
+          bytes: Buffer.byteLength(payloadText, 'utf8'),
+          maxTokens: config.maxOutputTokens,
+        }),
+      }) ?? { allowed: true }
       if (budget.allowed !== true) {
         void writeDiag('budget:blocked', { sessionId, step, route, reason: budget.reason, scope: budget.scope })
         return decision
       }
 
+      const prepared = await prepareDispatch(ctx, {
+        agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
+        mainModel: modelSelection, outbound, signal: guard.signal, versionCheck: guard.check,
+        // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）。
+        reserve: payload => (typeof runtime.reserveDispatch === 'function'
+          ? runtime.reserveDispatch({
+            sessionId,
+            bytes: payload?.bytes,
+            maxTokens: payload?.maxTokens,
+            maxConcurrent: readConfig().maxConcurrentPerProfile,
+          })
+          : { ok: true }),
+        settleReservation: handle => { runtime.settleDispatch?.(handle) },
+        rebuild: async active => {
+          const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
+          return prepareOutbound(buildConversation(fresh.events).messages)
+        },
+      })
+      if (!prepared.request) {
+        // 用户明确不发：同一任务里巡检与收尾审阅都别再问了（不跨通道重弹同一请求）。
+        if (isUserDeclined(prepared.status, prepared.reason)) {
+          runtime.noteUserDeclined?.(agent.session, { channel: 'proactive', reason: prepared.reason })
+        }
+        void writeDiag('proactive:blocked', { sessionId, step, route, status: prepared.status, reason: prepared.reason })
+        return decision
+      }
+
+      // 派发前最后一次复核：取消 / 超时 / 任务版本或实际设置变了 → 这次巡检作废。
+      const beforeRequest = guard.check()
+      if (beforeRequest) {
+        void writeDiag('proactive:superseded', { sessionId, step, route, status: beforeRequest.status, reason: beforeRequest.reason })
+        return decision
+      }
+      if (runtime.inFlight >= config.maxConcurrentPerProfile) return decision
+
       const startedAt = Date.now()
-      const requestToken = runtime.beginRequest()
-      const requestWindow = makePhaseSignal([supersession], config.requestTimeoutMs, 'request')
+      const timeoutMs = config.proactiveTimeoutMs ?? config.requestTimeoutMs ?? 120000
+      const requestWindow = makePhaseSignal([guard.signal], timeoutMs, 'request')
       let response
+      const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'proactive', route })
       try {
-        response = await requestAdvisor(ctx, {
-          provider: routeInfo.provider,
-          model: routeInfo.model,
-          routeContract: config.routeContract,
-          routeTransport: config.routeTransport,
-          routeSandbox: config.routeSandbox,
-          reasoningEffort: config.reasoningEffort,
-          maxTokens: config.maxOutputTokens,
-          reviewProfile: config.reviewProfile,
-          advisorMode: 'silent-review',
-          payloadText: finalPayloadText,
-          images,
-          signal: requestWindow.signal,
-          // 降级路由（用户显式配置才生效；边界见 src/failure.js）。
-          fallbackRoute: config.fallbackRoute,
-        })
+        response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal, activity })
+        reservations = response?.reservations ?? []
       } finally {
         requestWindow.dispose()
-        runtime.endRequest(requestToken)
       }
 
       const durationMs = Date.now() - startedAt
-      if (supersession.aborted || response?.status !== 'ok') {
-        const failStatus = supersession.aborted ? 'cancelled' : (response?.status ?? 'unavailable')
+      const payloadBytes = response?.payloadBytes
+      const effectiveRoute = response?.fallbackUsed === undefined
+        ? route
+        : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
+      if (response?.fallbackUsed !== undefined) {
+        runtime.recordAdvisorFallback?.({
+          sessionId,
+          channel: 'proactive',
+          from: route,
+          to: effectiveRoute,
+          reason: response.failureKind ?? 'unknown',
+        })
+      }
+      // 返回后第一件事：复核取消、任务版本与实际设置。作废即零送达（不写覆盖、不发 notice），
+      // 但已派发的资源照记（usage 进决策日志）。
+      const afterResponse = guard.check()
+      const superseded = afterResponse !== undefined
+      if (superseded || response?.status !== 'ok') {
+        const failStatus = superseded ? afterResponse.status : (response?.status ?? 'unavailable')
+        const failCount = superseded ? 0 : (runtime.noteProactiveFailure?.(agent.session) ?? 1)
         runtime.recordAdvisorCall?.(sessionId, {
           status: failStatus,
-          route,
+          route: effectiveRoute,
           durationMs,
           proactive: true,
-          failureKind: response?.failureKind,
+          channel: 'proactive',
+          failureKind: superseded
+            ? (afterResponse.status === 'timeout' ? 'timeout' : 'cancelled')
+            : response?.failureKind,
+          ...response?.usage === undefined ? {} : { usage: response.usage },
+          strategy: config.strategy,
+          phase: 'review',
+          trigger: 'periodic',
+          contextMode,
+          payloadBytes,
+          workDelta: activityDelta,
         })
         void writeDiag('proactive:failed', {
           sessionId,
           step,
           route,
           status: failStatus,
-          reason: response?.reason,
+          reason: superseded ? afterResponse.reason : response?.reason,
           failureKind: response?.failureKind,
+          consecutiveFailures: failCount,
           durationMs,
         })
-        ctx.logger?.warn?.('consult-advisor: 定时巡检跳过（%s）', response?.reason ?? response?.status ?? 'cancelled')
-        // 巡检失败同样**看得见**：否则用户会把「巡检没跑成」读成「巡检认为没问题」。
-        // 提示走本步输入（notice 行），不影响本步推进。
-        if (!supersession.aborted && response?.status !== 'ok') {
+        ctx.logger?.warn?.('consult-advisor: 定时巡检跳过（%s）', superseded ? afterResponse.reason : response?.reason ?? response?.status ?? 'cancelled')
+        // 首次失败必须**看得见**（防止用户把「巡检没跑成」误读成「没问题」）；
+        // 连续失败时已进入步距退避，不再反复刷失败 notice 污染上下文。
+        // 被作废的那一次**不发** notice：旧任务的结论不该出现在新任务里。
+        // 同一任务里同一原因若已经在别的通道（收尾审阅）提示过，这里合并成计数，不再重发。
+        if (!superseded && response?.status !== 'ok' && failCount <= 1) {
+          const kind = response.failureKind ?? 'unknown'
+          const dedupe = runtime.noteFailureNotice?.(agent.session, { kind, channel: 'proactive' })
+          if (dedupe !== undefined && dedupe.first === false) {
+            void writeDiag('proactive:failure-notice-merged', { sessionId, step, kind, count: dedupe.count })
+            return decision
+          }
           const existing = Array.isArray(decision.messages) ? decision.messages : []
           return {
             ...decision,
@@ -317,48 +368,109 @@ export function createProactivePreStep(deps) {
         }
         return decision
       }
-      const parsed = parseReviewOutcome(response.text)
+      const parsed = parseReviewFindings(response.text)
       if (!parsed.ok) {
+        runtime.noteProactiveFailure?.(agent.session)
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'invalid_output',
-          route,
+          route: effectiveRoute,
           durationMs,
           proactive: true,
+          channel: 'proactive',
+          failureKind: 'unparsable_output',
+          ...response.usage === undefined ? {} : { usage: response.usage },
+          strategy: config.strategy,
+          phase: 'review',
+          trigger: 'periodic',
+          contextMode,
+          payloadBytes,
+          workDelta: activityDelta,
         })
-        void writeDiag('proactive:invalid', { sessionId, step, route, durationMs })
+        void writeDiag('proactive:invalid', { sessionId, step, route: effectiveRoute, durationMs })
         return decision
       }
 
+      const { gate, verdict, outcome, partialReasons } = assessReview(prepared.request, response, parsed)
+      // 决策 id 先预留（notice 里的「事件确认送达」令牌必须先于提交存在）。
+      const decisionId = gate.inject ? (runtime.reserveDecisionId?.() ?? '') : ''
+      const notice = gate.inject
+        ? buildProactiveNoticeMessage({
+          route: effectiveRoute,
+          everySteps,
+          step,
+          advice: gate.advice,
+          truncated: parsed.truncated || response.truncated === true,
+          verdict: outcome,
+          decisionId,
+        })
+        : undefined
+      // 写覆盖、记送达、提交消息之前最后一次复核：
+      // 巡检的「提交」就是把 notice 放进本步决策——这一步之后旧建议就进了主模型的输入。
+      const beforeSubmit = guard.check()
+      if (beforeSubmit) {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: beforeSubmit.status,
+          route: effectiveRoute,
+          durationMs,
+          proactive: true,
+          channel: 'proactive',
+          failureKind: beforeSubmit.status === 'timeout' ? 'timeout' : 'cancelled',
+          ...response.usage === undefined ? {} : { usage: response.usage },
+          strategy: config.strategy,
+          phase: 'review',
+          trigger: 'periodic',
+          contextMode,
+          payloadBytes,
+          workDelta: activityDelta,
+        })
+        void writeDiag('proactive:superseded', { sessionId, step, route: effectiveRoute, status: beforeSubmit.status, reason: beforeSubmit.reason })
+        return decision
+      }
       runtime.recordAdvisorCall?.(sessionId, {
+        ...decisionId === '' ? {} : { id: decisionId },
         status: 'ok',
-        verdict: parsed.outcome,
-        route,
+        verdict,
+        finalOutcome: outcome,
+        partialReasons,
+        route: effectiveRoute,
         durationMs,
         usage: response.usage,
         proactive: true,
         channel: 'proactive',
-        advice: parsed.outcome === 'advice' ? parsed.text : undefined,
+        advice: gate.inject ? gate.advice : undefined,
+        severity: {
+          ...gate.counts,
+          dropped: gate.dropped,
+          gate: gate.gate,
+          injected: gate.inject,
+        },
+        strategy: config.strategy,
+        phase: 'review',
+        trigger: 'periodic',
+        contextMode,
+        payloadBytes,
+        workDelta: activityDelta,
       })
       void writeDiag('proactive:outcome', {
         sessionId,
         step,
-        route,
-        outcome: parsed.outcome,
+        route: effectiveRoute,
+        outcome,
+        verdict,
+        partialReasons,
+        gate: gate.gate,
+        severity: gate.counts,
+        dropped: gate.dropped,
         durationMs,
-        adviceChars: parsed.outcome === 'advice' ? parsed.text.length : 0,
+        adviceChars: gate.inject ? gate.advice.length : 0,
         usage: response.usage ?? null,
       })
-      runtime.resetProactiveSteps(agent.session, true)
-      // 静默优先：顾问说 NO_CONCERNS 就不打扰主模型（上游审阅族的默认结局）。
-      if (parsed.outcome !== 'advice') return decision
-      const notice = buildProactiveNoticeMessage({
-        route,
-        everySteps,
-        step,
-        advice: parsed.text,
-        truncated: parsed.truncated || response.truncated === true,
-        verdict: parsed.outcome,
-      })
+      if (outcome !== 'partial') runtime.resetProactiveSteps(agent.session, true)
+      // 静默优先：NO_CONCERNS 或全部被严重度门限过滤时不打扰主模型。
+      if (!gate.inject) return decision
+      if (decisionId !== '') {
+        runtime.recordDelivery?.({ id: decisionId, sessionId, channel: 'proactive', state: 'committed' })
+      }
       const existing = Array.isArray(decision.messages) ? decision.messages : []
       return {
         ...decision,
@@ -368,7 +480,9 @@ export function createProactivePreStep(deps) {
       ctx.logger?.warn?.('consult-advisor: 定时巡检异常已忽略：%s', String(error))
       return decision
     } finally {
-      inboxCancels.dispose()
+      // 预占在**记账之后**结算（幂等）：先有实际用量，再归还估算额度。
+      runtime.settleDispatches?.(reservations)
+      guard.dispose()
       if (typeof sessionId === 'string') inFlightSessions.delete(sessionId)
     }
   }

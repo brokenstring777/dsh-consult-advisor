@@ -34,18 +34,19 @@
 import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { buildConversation } from './conversation.js'
-import { requestConsent } from './consent.js'
+import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { classifyTurnDelivery } from './delivery.js'
-import { applyEditedPayload, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import { writeDiag } from './diag.js'
 import {
   buildReviewAdviceText,
   buildReviewFailureText,
   buildReviewSummary,
-  gateReviewFindings,
+  assessReview,
   parseReviewFindings,
   REVIEW_NOTE_ANSWER,
   REVIEW_NOTE_FINAL,
@@ -53,7 +54,7 @@ import {
   REVIEW_NOTE_PROACTIVE,
 } from './review.js'
 import { failureText } from './failure.js'
-import { makePhaseSignal } from './runtime.js'
+import { beginTurnGuard } from './turn-guard.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
 export const FINAL_REVIEW_SOURCE_KIND = 'plugin:consult-advisor'
@@ -102,7 +103,7 @@ function readMainModel(agent) {
  * 令牌里只有 id，**没有建议正文**：正文一个字节都不进这条消息的信封，
  * 也绝不进决策日志（见 `src/decision-log.js`）。
  *
- * @param {{advice: string, route: string, decisionId?: string}} input 建议、路由与决策 id。
+ * @param {{advice: string, route: string, decisionId?: string, outcome?: string}} input 建议、路由与决策 id。
  * @returns {object} 一条 user 角色消息。
  */
 export function buildFinalReviewMessage(input) {
@@ -114,7 +115,7 @@ export function buildFinalReviewMessage(input) {
     source: {
       kind: FINAL_REVIEW_SOURCE_KIND,
       form: 'notice',
-      summary: buildReviewSummary({ outcome: 'advice', route: input.route }),
+      summary: buildReviewSummary({ outcome: input.outcome === 'partial' ? 'partial' : 'advice', route: input.route }),
       ...decisionId === '' ? {} : { decisionId },
     },
     content: [{ type: 'text', text }],
@@ -169,15 +170,26 @@ export function buildReviewFailureMessage(input) {
  * 收件箱非空、宿主多跑一步（主模型会为此重写回复）——那是「有建议」才该有的行为。
  * 失败提示只需要**用户看得见**，不该让主模型为一次失败再动一次。
  *
+ * **首次可见、同因合并**：同一任务里同一个失败原因只挂第一条提示，其余合并成计数
+ * （`runtime.noteFailureNotice`）。重复刷同一条 notice 只会污染上下文，而「第一次为什么
+ * 没成」已经说清楚了；新任务、新原因或任一通道成功后冷却清零。
+ *
  * 任何一步失败都**静默吞掉**：提示本身绝不能让回合卡住。
  *
+ * @param {object} runtime 运行时（提供失败提示去重）。
  * @param {object} agent 宿主 agent。
  * @param {{route: string, kind: string, text: string}} info 失败类别、路由与文案。
  */
-function noticeReviewFailure(agent, info) {
+function noticeReviewFailure(runtime, agent, info) {
   try {
     const session = agent?.session
     if (!session || typeof session.append !== 'function') return
+    const kind = typeof info?.kind === 'string' && info.kind !== '' ? info.kind : 'unknown'
+    const dedupe = runtime?.noteFailureNotice?.(session, { kind, channel: 'finalReview' })
+    if (dedupe !== undefined && dedupe.first === false) {
+      void writeDiag('final-review:failure-notice-merged', { kind, count: dedupe.count })
+      return
+    }
     const message = buildReviewFailureMessage(info)
     session.append('user/message', message, { surfaceOp: 'append' })
   } catch {
@@ -194,11 +206,12 @@ function noticeReviewFailure(agent, info) {
  *   routeOf: (sessionId: string|undefined) => {enabled: boolean, provider: string, model: string},
  *   runtime: object,
  *   advisorState?: {get: (sessionId: string|undefined) => object|undefined},
+ *   auditBlocks?: (sessionId: string|undefined, turn: number|undefined) => boolean,
  * }} deps 依赖集合。
  * @returns {(payload: object) => Promise<void>} 监听器。
  */
 export function createFinalReviewHook(deps) {
-  const { ctx, readConfig, routeOf, runtime, advisorState } = deps
+  const { ctx, readConfig, routeOf, runtime, advisorState, auditBlocks } = deps
   const inFlight = new Set()
   // 每个会话的审阅计数（按轮号重置）：同一轮最多审 maxFinalReviewsPerTurn 次。
   const reviewCount = new Map()
@@ -208,6 +221,12 @@ export function createFinalReviewHook(deps) {
     const signal = payload?.signal
     const turn = payload?.turn
     if (!agent || !agent.session) return
+    // 独立复核接管本轮：让位给它。audit 通道先注册并在同步段 claim，
+    // 同一轮只留一个收尾顾问调用（普通终审不是第四档，也不与复核并行）。
+    if (auditBlocks?.(agent.session.id, turn) === true) {
+      void writeDiag('final-review:yield-to-audit', { sessionId: agent.session.id, turn })
+      return
+    }
     if (signal?.aborted) return
     const config = readConfig()
     if (!config.enabled) return
@@ -221,6 +240,14 @@ export function createFinalReviewHook(deps) {
     const sessionId = agent.session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
     if (inFlight.has(sessionId)) return
+
+    // 用户已经明确「不发」（确认卡上选了不发送 / 改用手输）：这个任务的自动通道不再追问。
+    // 不跨通道重弹同一请求——用户拒过一次之后，巡检与收尾审阅都不该再拿同一批活去问。
+    // 用户发新消息即新任务，标记自动失效。
+    if (runtime.autoChannelDeclined?.(agent.session) === true) {
+      void writeDiag('final-review:declined-suppressed', { sessionId, turn })
+      return
+    }
 
     // 同一轮的审阅次数闸门（防自激循环）。
     const counter = reviewCount.get(sessionId)
@@ -300,18 +327,36 @@ export function createFinalReviewHook(deps) {
       done,
       strategy: config.strategy,
     })
+    // 取消与版本守卫：**读快照之前**就持有，一路覆盖确认、派发、返回与提交消息。
+    // 收尾审阅过去根本没登记取消入口：用户在审阅期间发的新消息不会作废它，
+    // 旧建议会跟着新问题一起交回主模型（B3）。
+    let guard
+    // 本次逻辑请求的预占句柄：每次物理派发一条，记完实际用量后在 finally 结算。
+    let reservations = []
     try {
-      const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, signal)
+      guard = beginTurnGuard({
+        runtime,
+        agent,
+        session: agent.session,
+        readConfig,
+        readRoute: () => routeOf(sessionId),
+        signals: signal === undefined ? [] : [signal],
+        timeoutMs: config.finalReviewTimeoutMs,
+        phase: 'final-review',
+      })
+      const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal)
       const conversation = buildConversation(snapshot.events)
       if (conversation.messages.length === 0) return
       if (config.requireOwnerSource && conversation.userMessages.length === 0) return
 
+      const trigger = proactiveFallback && config.finalReview !== true ? 'proactive_fallback' : 'final'
+      const workDelta = Math.max(0, work.sinceReview ?? 0)
       const contextMode = config.contextModeExplicit
         ? config.contextMode
         : config.strategy === 'breakthrough' ? 'compact' : config.contextMode
       // 阶段说明之后追加**严重度格式段**：它只在 user 消息末尾，system prompt 与
       // 四段阶段说明都逐字不变（provider 的前缀缓存断点不受影响）。
-      const outbound = prepareAdvisorOutbound(conversation.messages, {
+      const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
         contextMode,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
@@ -326,20 +371,23 @@ export function createFinalReviewHook(deps) {
         maxOutboundImages: config.maxOutboundImages,
         maxOutboundImageBytes: config.maxOutboundImageBytes,
       })
+      const outbound = prepareOutbound(conversation.messages)
       if (outbound.blocked) {
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'blocked_content',
           route,
           finalReview: true,
           finalOutcome: 'blocked',
+          strategy: config.strategy,
+          phase: 'review',
+          trigger,
+          contextMode,
+          workDelta,
         })
         void writeDiag('final-review:blocked', { sessionId, turn, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return
       }
       const { payloadText, images } = outbound
-      // 实际发出的正文：默认是预览里那份；用户在预览里改过就发改过的那份。
-      let finalPayloadText = payloadText
-      let payloadEditedTruncated = false
       // 截断计数进诊断：下次用户说「顾问看到的是被截断的」，这里能直接查。
       void writeDiag('final-review:payload', {
         sessionId,
@@ -354,103 +402,137 @@ export function createFinalReviewHook(deps) {
         bytes: Buffer.byteLength(payloadText, 'utf8'),
       })
 
-      // 本次审阅的总预算：超时或用户取消 → 直接放行（回合照常关闭）。
-      const deadline = makePhaseSignal(
-        signal === undefined ? [] : [signal],
-        config.finalReviewTimeoutMs,
-        'final-review',
-      )
-      try {
-        if (config.confirmBeforeSend) {
-          const consent = await requestConsent(ctx, {
-            agent,
-            signal: deadline.signal,
-            route: {
-              provider: routeInfo.provider,
-              model: routeInfo.model,
-              bytes: Buffer.byteLength(payloadText, 'utf8'),
-              imageCount: images.length,
-              imagesDropped: outbound.imagesDropped ?? 0,
-            },
-            previewText: payloadText,
+      // 作废（取消 / 超时 / 任务版本或实际设置变了）的统一记账：
+      // 旧建议**零送达、零覆盖**，但已派发的资源照记（usage 进决策日志）。
+      const recordSuperseded = (blocked, extra = {}) => {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: blocked.status,
+          route,
+          finalReview: true,
+          finalOutcome: 'superseded',
+          failureKind: blocked.status === 'timeout' ? 'timeout' : 'cancelled',
+          strategy: config.strategy,
+          phase: 'review',
+          trigger,
+          contextMode,
+          workDelta,
+          turn,
+          ...extra,
+        })
+        void writeDiag('final-review:superseded', {
+          sessionId,
+          turn,
+          status: blocked.status,
+          reason: blocked.reason,
+        })
+      }
+      // 阶段超时与取消都挂在守卫信号上；这一块只负责把结果记下来。
+      {
+        // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗。
+        // 真正的占用在派发前由预占原子完成。
+        const pendingBudget = runtime.budgetCheck?.(sessionId, {
+          pendingTokens: estimateTokens({
+            bytes: Buffer.byteLength(payloadText, 'utf8'),
+            maxTokens: config.maxOutputTokens,
+          }),
+        }) ?? { allowed: true }
+        if (pendingBudget.allowed !== true) {
+          void writeDiag('budget:blocked', {
+            sessionId, turn, route, reason: pendingBudget.reason, scope: pendingBudget.scope,
           })
-          if (!consent.confirmed) {
-            const blockStatus = consent.reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed'
-            runtime.recordAdvisorCall?.(sessionId, {
-              status: blockStatus,
-              route,
-              finalReview: true,
-              finalOutcome: 'not_confirmed',
-            })
-            void writeDiag('final-review:blocked', { sessionId, turn, status: blockStatus, reason: consent.reason })
-            return
-          }
-          // 用户在预览里改了请求包：发改过的那份（改过的文本照样过一遍凭据闸门）。
-          if (typeof consent.editedText === 'string' && consent.editedText.trim() !== '') {
-            const edited = applyEditedPayload(consent.editedText, {
-              secretPolicy: config.secretPolicy,
-              redactBeforeSend: config.redactBeforeSend,
-              maxConversationBytes: config.maxConversationBytes,
-            })
-            if (edited.blocked) {
-              runtime.recordAdvisorCall?.(sessionId, {
-                status: 'blocked_content',
-                route,
-                finalReview: true,
-                finalOutcome: 'blocked',
-              })
-              void writeDiag('final-review:blocked', {
-                sessionId,
-                turn,
-                status: 'blocked_content',
-                reason: 'edited_payload_contains_sensitive_content',
-              })
-              return
-            }
-            finalPayloadText = edited.text
-            payloadEditedTruncated = edited.truncated === true
-            void writeDiag('final-review:payload-edited', {
-              sessionId,
-              turn,
-              bytes: Buffer.byteLength(edited.text, 'utf8'),
-            })
-          }
+          return
         }
-        if (deadline.signal.aborted) return
+        const prepared = await prepareDispatch(ctx, {
+          agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
+          mainModel, outbound, signal: guard.signal, versionCheck: guard.check,
+          // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）。
+          reserve: payload => (typeof runtime.reserveDispatch === 'function'
+            ? runtime.reserveDispatch({
+              sessionId,
+              bytes: payload?.bytes,
+              maxTokens: payload?.maxTokens,
+              maxConcurrent: readConfig().maxConcurrentPerProfile,
+            })
+            : { ok: true }),
+          settleReservation: handle => { runtime.settleDispatch?.(handle) },
+          rebuild: async active => {
+            const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
+            return prepareOutbound(buildConversation(fresh.events).messages)
+          },
+        })
+        if (!prepared.request) {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: prepared.status, route, finalReview: true,
+            finalOutcome: prepared.status === 'not_confirmed' ? 'not_confirmed' : 'blocked',
+          })
+          // 用户明确不发：同一任务里巡检与收尾审阅都别再问了（不跨通道重弹同一请求）。
+          if (isUserDeclined(prepared.status, prepared.reason)) {
+            runtime.noteUserDeclined?.(agent.session, { channel: 'finalReview', reason: prepared.reason })
+          }
+          void writeDiag('final-review:blocked', { sessionId, turn, status: prepared.status, reason: prepared.reason })
+          return
+        }
+        // 派发前最后一次复核（`prepareDispatch` 内部已经复核过确认后的那一次）。
+        const beforeRequest = guard.check()
+        if (beforeRequest) {
+          recordSuperseded(beforeRequest)
+          return
+        }
 
         const startedAt = Date.now()
-        const requestToken = runtime.beginRequest()
         let response
+         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'finalReview', route })
         try {
-          response = await requestAdvisor(ctx, {
-            provider: routeInfo.provider,
-            model: routeInfo.model,
-            routeContract: config.routeContract,
-            routeTransport: config.routeTransport,
-            routeSandbox: config.routeSandbox,
-            reasoningEffort: config.reasoningEffort,
-            maxTokens: config.maxOutputTokens,
-            reviewProfile: config.reviewProfile,
-            advisorMode: 'silent-review',
-            payloadText: finalPayloadText,
-            images,
-            signal: deadline.signal,
-            // 降级路由（用户显式配置才生效；边界见 src/failure.js）。
-            fallbackRoute: config.fallbackRoute,
-          })
+          response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
+          reservations = response.reservations ?? []
         } finally {
-          runtime.endRequest(requestToken)
+          // 预占不在这里结算：它要等实际用量记完。
         }
         const durationMs = Date.now() - startedAt
+        const payloadBytes = response.payloadBytes
+        const effectiveRoute = response.fallbackUsed === undefined
+          ? route
+          : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
+        if (response.fallbackUsed !== undefined) {
+          runtime.recordAdvisorFallback?.({
+            sessionId,
+            channel: 'finalReview',
+            from: route,
+            to: effectiveRoute,
+            reason: response.failureKind ?? 'unknown',
+          })
+        }
+
+        // 返回后第一件事：复核任务版本与实际设置。
+        // 顾问可能是在用户已经发完新消息之后才返回的——此时它的建议属于旧任务，
+        // 一个字节都不许送出去（写覆盖、记送达、提交消息全部作废）。
+        const afterResponse = guard.check()
+        if (afterResponse) {
+          recordSuperseded(afterResponse, {
+            route: effectiveRoute,
+            durationMs,
+            payloadBytes,
+            ...response.usage === undefined ? {} : { usage: response.usage },
+          })
+          return
+        }
 
         if (response.status !== 'ok') {
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
-            route,
+            route: effectiveRoute,
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
             failureKind: response.failureKind,
+            // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
+            ...response.usage === undefined ? {} : { usage: response.usage },
+            strategy: config.strategy,
+            phase: 'review',
+            trigger,
+            contextMode,
+            payloadBytes,
+            workDelta,
           })
           void writeDiag('final-review:failed', {
             sessionId,
@@ -462,8 +544,8 @@ export function createFinalReviewHook(deps) {
           })
           // 失败必须**看得见**：过去这里完全静默，用户会把「顾问没应答」读成
           // 「顾问看过没问题」。提示只进会话（notice 行），不交回主模型重写回复。
-          noticeReviewFailure(agent, {
-            route,
+          noticeReviewFailure(runtime, agent, {
+            route: effectiveRoute,
             kind: response.failureKind ?? 'unknown',
             text: response.failureText ?? '',
           })
@@ -473,51 +555,34 @@ export function createFinalReviewHook(deps) {
         if (!parsed.ok) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
-            route,
+            route: effectiveRoute,
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
             failureKind: 'unparsable_output',
+            ...response.usage === undefined ? {} : { usage: response.usage },
+            strategy: config.strategy,
+            phase: 'review',
+            trigger,
+            contextMode,
+            payloadBytes,
+            workDelta,
           })
           void writeDiag('final-review:invalid', { sessionId, turn, durationMs })
-          noticeReviewFailure(agent, {
-            route,
+          noticeReviewFailure(runtime, agent, {
+            route: effectiveRoute,
             kind: 'unparsable_output',
             text: failureText('unparsable_output'),
           })
           return
         }
-        // 严重度门限：只有 blocker / concern 打回主模型，低严重度静默丢弃；
-        // 顾问没按格式输出时**保守整段打回**（与本轮改造前的行为一致）。
-        const gate = gateReviewFindings(parsed)
-        // `verdict` = 顾问自己的结局；`finalOutcome` = 门限之后的有效结局。
-        const verdict = parsed.silent === true ? 'no_concerns' : 'advice'
-        const outcome = parsed.silent === true
-          ? 'no_concerns'
-          : gate.inject ? 'advice' : 'gated'
-        const decisionId = runtime.recordAdvisorCall?.(sessionId, {
-          status: 'ok',
-          verdict,
-          route,
-          durationMs,
-          ...(response.usage === undefined ? {} : { usage: response.usage }),
-          finalReview: true,
-          finalOutcome: outcome,
-          channel: 'finalReview',
-          advice: gate.inject ? gate.advice : undefined,
-          severity: {
-            ...gate.counts,
-            dropped: gate.dropped,
-            gate: gate.gate,
-            injected: gate.inject,
-          },
-          turn,
-        }) ?? ''
+        const { gate, verdict, outcome, partialReasons } = assessReview(prepared.request, response, parsed)
         void writeDiag('final-review:outcome', {
           sessionId,
           turn,
           outcome,
           verdict,
+          partialReasons,
           gate: gate.gate,
           severity: gate.counts,
           dropped: gate.dropped,
@@ -525,29 +590,141 @@ export function createFinalReviewHook(deps) {
           adviceChars: gate.inject ? gate.advice.length : 0,
           usage: response.usage ?? null,
         })
-        // 无论有没有建议，这一批工作都算审过了：基线归零，模型只是改写回复时不再审第二次。
-        runtime.noteReviewAttempted(agent.session)
-        if (!gate.inject) return
+
+        // 静默 / 门限丢弃：没有东西要送达。顾问确实看过了 → 照常记结局并推进覆盖。
+        if (!gate.inject) {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'ok',
+            verdict,
+            route: effectiveRoute,
+            durationMs,
+            ...response.usage === undefined ? {} : { usage: response.usage },
+            finalReview: true,
+            finalOutcome: outcome,
+            partialReasons,
+            channel: 'finalReview',
+            severity: {
+              ...gate.counts,
+              dropped: gate.dropped,
+              gate: gate.gate,
+              injected: false,
+            },
+            strategy: config.strategy,
+            phase: 'review',
+            trigger,
+            contextMode,
+            payloadBytes,
+            workDelta,
+            turn,
+          })
+          if (outcome !== 'partial') runtime.noteReviewAttempted(agent.session)
+          return
+        }
+
         // 有 blocker / concern（或未结构化时的保守回落）→ 交回主模型重写回复（next-step，回合不结束）。
-        // `decisionId` 一起带上：客户端审阅行的「忽略」按钮靠它把用户的表态
-        // 挂回决策日志里**正确的**那条建议（只带 id，不带正文）。
-        const message = buildFinalReviewMessage({ advice: gate.advice, route, decisionId })
-        const injected = typeof agent.inject === 'function'
-        if (injected) agent.inject(message)
-        else if (typeof agent.steer === 'function') agent.steer(message)
-        else return
+        // 决策 id 先预留（注入消息里的令牌必须先于提交存在），**提交成功之后**才记送达。
+        // 过去是「先记 injected:true + 推进覆盖基线，再去注入」：注入失败、宿主没有注入入口、
+        // 或这一步被取消时，日志说已送达、采纳推断在等一条从未送达的建议，覆盖基线也白推了（B3）。
+        const decisionId = runtime.reserveDecisionId?.() ?? ''
+        const message = buildFinalReviewMessage({ advice: gate.advice, route: effectiveRoute, decisionId, outcome })
+        // 提交消息前再复核一次：这是「返回后、注入前」那段窗口的最后一道路闸。
+        const beforeInject = guard.check()
+        if (beforeInject) {
+          recordSuperseded(beforeInject, {
+            durationMs,
+            payloadBytes,
+            ...response.usage === undefined ? {} : { usage: response.usage },
+          })
+          return
+        }
+        const recordHandoffFailure = reason => {
+          runtime.recordAdvisorCall?.(sessionId, {
+            id: decisionId,
+            status: 'handoff_failed',
+            route: effectiveRoute,
+            durationMs,
+            finalReview: true,
+            finalOutcome: 'handoff_failed',
+            failureKind: 'unknown',
+            ...response.usage === undefined ? {} : { usage: response.usage },
+            strategy: config.strategy,
+            phase: 'review',
+            trigger,
+            contextMode,
+            payloadBytes,
+            workDelta,
+            turn,
+          })
+          if (decisionId !== '') {
+            runtime.recordDelivery?.({ id: decisionId, sessionId, channel: 'finalReview', state: 'failed', reason })
+          }
+          void writeDiag('final-review:handoff-failed', { sessionId, turn, reason })
+          // 顾问给了建议却没能交回主模型：用户必须看得见，否则会误以为「顾问看过没问题」。
+          noticeReviewFailure(runtime, agent, {
+            route: effectiveRoute,
+            kind: 'handoff_failed',
+            text: '顾问给出了建议，但运行时没能把它交回主模型（宿主没有注入入口，或注入失败）。本轮建议未送达，请自行复核。',
+          })
+        }
+        const via = typeof agent.inject === 'function'
+          ? 'inject'
+          : typeof agent.steer === 'function' ? 'steer' : undefined
+        if (via === undefined) {
+          recordHandoffFailure('no_inject_api')
+          return
+        }
+        try {
+          if (via === 'inject') agent.inject(message)
+          else agent.steer(message)
+        } catch (error) {
+          ctx.logger?.warn?.('consult-advisor: 审阅建议交回主模型失败：%s', String(error))
+          recordHandoffFailure('inject_failed')
+          return
+        }
+        // 已提交：现在才记送达、才推进覆盖基线、才让采纳推断开始等这条建议。
+        runtime.recordAdvisorCall?.(sessionId, {
+          id: decisionId,
+          status: 'ok',
+          verdict,
+          route: effectiveRoute,
+          durationMs,
+          ...response.usage === undefined ? {} : { usage: response.usage },
+          finalReview: true,
+          finalOutcome: outcome,
+          partialReasons,
+          channel: 'finalReview',
+          advice: gate.advice,
+          severity: {
+            ...gate.counts,
+            dropped: gate.dropped,
+            gate: gate.gate,
+            injected: true,
+          },
+          strategy: config.strategy,
+          phase: 'review',
+          trigger,
+          contextMode,
+          payloadBytes,
+          workDelta,
+          turn,
+        })
+        if (outcome !== 'partial') runtime.noteReviewAttempted(agent.session)
+        if (decisionId !== '') {
+          runtime.recordDelivery?.({ id: decisionId, sessionId, channel: 'finalReview', state: 'committed' })
+        }
         void writeDiag('final-review:handed-back', {
           sessionId,
           turn,
-          via: injected ? 'inject' : 'steer',
+          via,
           messageChars: message.content[0].text.length,
         })
-      } finally {
-        deadline.dispose()
       }
     } catch (error) {
       ctx.logger?.warn?.('consult-advisor: 交付前审阅失败（已忽略）：%s', String(error))
     } finally {
+      // 预占在**记账之后**结算（幂等）：先有实际用量，再归还估算额度。
+      runtime.settleDispatches?.(reservations)
+      guard?.dispose()
       inFlight.delete(sessionId)
     }
   }

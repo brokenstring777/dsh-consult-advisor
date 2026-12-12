@@ -671,3 +671,34 @@ test('proactive 早停兜底可被显式关闭', async () => {
   await hook({ agent, turn: 1, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 0, '显式关闭兜底后不审')
 })
+
+test('回归（P0-1）：未成功完成的 consult_advisor 调用不得误判为「顾问已看过」而跳过终审', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const session = { id: 's-failed-consult', header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+
+  runtime.recordSessionEvent(session, userMessage('Fix the parser'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('write', '{"path":"a.js"}'), 100)
+  // 模拟主模型发起了一次 consult_advisor，但调用超时/被拒/超限未成功（未调 noteConsultCovered）。
+  runtime.recordSessionEvent(session, toolCall('consult_advisor'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('已修复。'), 100)
+
+  assert.equal(runtime.reviewWorkState(session).advisorSawAllWork, false, '未成功覆盖时不得标记 advisorSawAllWork')
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => CONFIG,
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '工具咨询未成功时终审必须仍执行')
+
+  // 若之后再写文件并经 noteConsultCovered 确认成功覆盖，则终审应跳过
+  runtime.recordSessionEvent(session, toolCallWith('write', '{"path":"b.js"}'), 100)
+  runtime.noteConsultCovered(session)
+  assert.equal(runtime.reviewWorkState(session).advisorSawAllWork, true)
+  await hook({ agent, turn: 2, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '顾问已成功看过最新工作时终审应跳过')
+})

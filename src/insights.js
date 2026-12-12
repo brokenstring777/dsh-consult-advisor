@@ -21,7 +21,14 @@
 
 import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createBudgetGuard } from './budget.js'
+import { PARTIAL_REASONS } from './advisor-protocol.js'
 import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
+
+/** 决策日志允许落盘的策略/阶段/触发/上下文白名单（只存固定枚举与非负数字，绝不落正文）。 */
+const ALLOWED_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
+const ALLOWED_PHASES = new Set(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide', 'review'])
+const ALLOWED_TRIGGERS = new Set(['manual', 'stuck_nudge', 'periodic', 'final', 'proactive_fallback'])
+const ALLOWED_CONTEXT_MODES = new Set(['full', 'compact'])
 
 /**
  * 创建观测层。
@@ -106,10 +113,16 @@ export function createInsights(deps) {
     return `d-${now().toString(36)}-${sequence.toString(36)}`
   }
 
+  /** 送达状态白名单（固定枚举，绝不落正文）。 */
+  const DELIVERY_STATES = new Set(['committed', 'confirmed', 'failed'])
+  /** 提交失败的原因码白名单（固定枚举）。 */
+  const DELIVERY_REASONS = new Set(['no_inject_api', 'inject_failed'])
+
   /**
    * 记录一次顾问介入。
    *
    * @param {{
+   *   id?: string,
    *   sessionId?: string,
    *   channel: string,
    *   status: string,
@@ -127,19 +140,30 @@ export function createInsights(deps) {
    */
   const record = entry => {
     const config = readConfig() ?? {}
-    const id = nextId()
+    // 调用方预留过 id（注入消息里的令牌）就用它，保证记录与令牌是同一条决策。
+    const id = typeof entry?.id === 'string' && entry.id !== '' ? entry.id : nextId()
     const ts = now()
     const channel = entry?.channel ?? CHANNEL.TOOL
     const outcome = entry?.outcome
       ?? (entry?.status === 'ok' ? 'advice' : 'failed')
     const adviceHash = hashAdvice(entry?.advice)
-    const tokens = Number.isFinite(entry?.tokens) ? entry.tokens : 0
+    // 用量未知必须单列（B5）：宿主没报 usage 时**不写 tokens**，免得日志与
+    // 面板把「没报」读成「这次没花钱」。调用方没表态的仍按旧口径记 0。
+    const usageUnknown = entry?.usageUnknown === true
+    const tokens = usageUnknown ? undefined : (Number.isFinite(entry?.tokens) ? entry.tokens : 0)
     const status = entry?.status ?? 'unknown'
     // 本进程计数：只算真正派发成功的调用（失败/被拦下的没花顾问额度）。
     // 它独立于日志，所以关掉日志时每日上限依然有效。
     if (status === 'ok') countInProcess(dayKey(ts), tokens)
     if (config.decisionLogEnabled === false) return id
     const writer = decisionLog.writer()
+    const strategy = typeof entry?.strategy === 'string' && ALLOWED_STRATEGIES.has(entry.strategy) ? entry.strategy : undefined
+    const phase = typeof entry?.phase === 'string' && ALLOWED_PHASES.has(entry.phase) ? entry.phase : undefined
+    const trigger = typeof entry?.trigger === 'string' && ALLOWED_TRIGGERS.has(entry.trigger) ? entry.trigger : undefined
+    const contextMode = typeof entry?.contextMode === 'string' && ALLOWED_CONTEXT_MODES.has(entry.contextMode) ? entry.contextMode : undefined
+    const payloadBytes = Number.isFinite(entry?.payloadBytes) && entry.payloadBytes >= 0 ? Math.floor(entry.payloadBytes) : undefined
+    const workDelta = Number.isFinite(entry?.workDelta) && entry.workDelta >= 0 ? Math.floor(entry.workDelta) : undefined
+    const partialReasons = PARTIAL_REASONS.filter(reason => Array.isArray(entry?.partialReasons) && entry.partialReasons.includes(reason))
     writer.append({
       kind: 'decision',
       id,
@@ -147,21 +171,30 @@ export function createInsights(deps) {
       channel,
       status,
       outcome,
+      ...(partialReasons.length ? { partialReasons } : {}),
       ...entry?.verdict === undefined ? {} : { verdict: entry.verdict },
       ...entry?.route === undefined ? {} : { route: entry.route },
       ...Number.isFinite(entry?.durationMs) ? { durationMs: entry.durationMs } : {},
-      tokens,
+      ...usageUnknown ? { usageUnknown: true } : { tokens },
       adviceHash,
       adviceChars: typeof entry?.advice === 'string' ? entry.advice.length : 0,
       // 严重度门限的元数据：只有计数与固定枚举（decision-log 侧再白名单化一次）。
       ...entry?.severity === undefined ? {} : { severity: entry.severity },
+      // 独立复核元数据：协议/阶段/隔离/谱系/证据包版本与计数（decision-log 侧再白名单化一次）。
+      ...entry?.audit === undefined ? {} : { audit: entry.audit },
       // 失败类别：固定枚举之一（见 src/failure.js），不含上游原文。
       ...entry?.failureKind === undefined ? {} : { failureKind: entry.failureKind },
+      ...strategy === undefined ? {} : { strategy },
+      ...phase === undefined ? {} : { phase },
+      ...trigger === undefined ? {} : { trigger },
+      ...contextMode === undefined ? {} : { contextMode },
+      ...payloadBytes === undefined ? {} : { payloadBytes },
+      ...workDelta === undefined ? {} : { workDelta },
       ...entry?.turn === undefined ? {} : { turn: entry.turn },
       day: dayKey(ts),
     })
-    // 有建议才需要等采纳信号；静默与失败都没有「后续动作」可言。
-    if (outcome === 'advice' && adviceHash !== '') {
+    // 有建议（含 partial 已注入可用意见）才需要等采纳信号；静默、门限拦截与失败都没有「后续动作」可言。
+    if ((outcome === 'advice' || outcome === 'partial') && adviceHash !== '') {
       adoption.note(entry?.sessionId, {
         id,
         channel,
@@ -170,6 +203,36 @@ export function createInsights(deps) {
       })
     }
     return id
+  }
+
+  /**
+   * 记录一次送达状态（`committed` / `confirmed` / `failed`）。
+   *
+   * 决策记录写的是「顾问这一轮给出了什么」，送达记录写的是「那条建议**到底送没送到**」。
+   * 两者必须分开：顾问给出建议 ≠ 主模型收到建议，更 ≠ 用户看到建议。
+   * 日志是只追加的，所以送达状态各自成条，不改写已经落盘的决策记录。
+   *
+   * 只写元数据：决策 id、会话 id、通道、状态与固定原因码。**正文一个字节都不进盘**。
+   *
+   * @param {{id: string, state: string, sessionId?: string, channel?: string, reason?: string}} entry 送达信息。
+   * @returns {boolean} 是否真的写盘。
+   */
+  const recordDelivery = entry => {
+    const config = readConfig() ?? {}
+    const id = typeof entry?.id === 'string' ? entry.id : ''
+    if (id === '') return false
+    if (!DELIVERY_STATES.has(entry?.state)) return false
+    if (config.decisionLogEnabled === false) return false
+    const reason = typeof entry?.reason === 'string' && DELIVERY_REASONS.has(entry.reason) ? entry.reason : undefined
+    return decisionLog.writer().append({
+      kind: 'delivery',
+      id,
+      sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
+      channel: typeof entry?.channel === 'string' ? entry.channel : CHANNEL.TOOL,
+      state: entry.state,
+      ...reason === undefined ? {} : { reason },
+      day: dayKey(now()),
+    })
   }
 
   /**
@@ -235,6 +298,42 @@ export function createInsights(deps) {
   }
 
   /**
+   * 记录一次**独立复核的处置回执**（主模型对每条风险 id 说了怎么处理）。
+   *
+   * 这是 `kind:'audit-disposition'` 的第四种记录类型：它记的不是一次顾问调用，
+   * 而是「这次复核的异议到底有没有被逐项回应」。**只有计数与固定动作枚举**，
+   * 风险 id、理由与引用一个字节都不进盘。
+   *
+   * 没收到回执的条目就是未决：它们按 `unresolved` 计数如实落盘，
+   * 绝不会被归成「已处理」或「无异议」。
+   *
+   * @param {{id?: string, sessionId?: string, receipts?: readonly object[], missing?: readonly string[]}} entry 回执信息。
+   * @returns {boolean} 是否真的写盘。
+   */
+  const recordAuditDisposition = entry => {
+    const config = readConfig() ?? {}
+    if (config.decisionLogEnabled === false) return false
+    const id = typeof entry?.id === 'string' ? entry.id : ''
+    if (id === '') return false
+    const receipts = Array.isArray(entry?.receipts) ? entry.receipts : []
+    const missing = Array.isArray(entry?.missing) ? entry.missing : []
+    const actions = { accept: 0, partial: 0, maintain: 0, defer: 0 }
+    for (const receipt of receipts) {
+      const action = receipt?.action
+      if (typeof action === 'string' && Object.hasOwn(actions, action)) actions[action] += 1
+    }
+    return decisionLog.writer().append({
+      kind: 'audit-disposition',
+      id,
+      sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
+      receipts: receipts.length,
+      unresolved: missing.length,
+      actions,
+      day: dayKey(now()),
+    })
+  }
+
+  /**
    * 记录一次采纳结论。
    *
    * @param {{id: string, response: string, sessionId?: string}} entry 结论。
@@ -290,6 +389,13 @@ export function createInsights(deps) {
 
   return {
     record,
+    recordDelivery,
+    recordAuditDisposition,
+    /**
+     * 预留一个决策 id（不落盘）：注入消息里的令牌必须先于提交存在。
+     * @returns {string} 决策 id。
+     */
+    reserveId: nextId,
     recordFallback,
     recordIgnore,
     noteResponse,

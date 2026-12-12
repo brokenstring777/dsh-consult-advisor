@@ -77,8 +77,8 @@ function quantile(values, q) {
  * @returns {boolean} 是否已交付。
  */
 function isDelivered(decision) {
-  if (decision?.outcome === 'advice') return true
-  if (decision?.outcome === 'gated') return false
+  if (decision?.outcome === 'advice' || decision?.outcome === 'partial' || decision?.outcome === 'audit') return true
+  if (decision?.outcome === 'gated' || decision?.outcome === 'audit_incomplete' || decision?.outcome === 'no_concerns') return false
   return false
 }
 
@@ -87,9 +87,12 @@ function isDelivered(decision) {
  * @param {object[]} records 原始记录。
  * @returns {object} 报告数据。
  */
-function summarize(records) {
+export function summarize(records) {
   const decisions = records.filter(r => r?.kind === 'decision')
   const responses = records.filter(r => r?.kind === 'response')
+  const deliveries = records.filter(r => r?.kind === 'delivery')
+  const auditDispositions = records.filter(r => r?.kind === 'audit-disposition')
+  const fallbackRecords = records.filter(r => r?.kind === 'fallback')
   // 用户显式忽略（`kind:'ignore'`）：用户亲口说「这条我不采纳」。
   // 它比采纳**推断**更强，所以覆盖推断给出的结论；单独统计条数，
   // 这样「用户主动否掉」和「没观察到信号」在报告里分得开。
@@ -106,53 +109,126 @@ function summarize(records) {
     responseById.set(record.id, record.response)
   }
 
+  const makeBucket = () => ({
+    calls: 0,
+    succeeded: 0,
+    noConcerns: 0,
+    advice: 0,
+    partial: 0,
+    audit: 0,
+    auditIncomplete: 0,
+    gated: 0,
+    failed: 0,
+    tokens: 0,
+    usageUnknown: 0,
+    durations: [],
+  })
+
   const byChannel = new Map()
+  const byStrategy = new Map()
   const durations = []
   let succeeded = 0
   let noConcerns = 0
   let rawAdvice = 0
   let delivered = 0
+  let deliveredWithKnownUsage = 0
   let gated = 0
   let totalTokens = 0
+  let usageUnknown = 0
+  // 独立复核（audit）汇总。
+  const auditSummary = {
+    calls: 0,
+    delivered: 0,
+    incomplete: 0,
+    failed: 0,
+    ignored: 0,
+    dispositions: 0,
+    receipts: 0,
+    unresolved: 0,
+    actions: { accept: 0, partial: 0, maintain: 0, defer: 0 },
+  }
   // 严重度分布与丢弃统计（只读元数据，不涉正文）。
   const severity = { blocker: 0, concern: 0, nit: 0, unknown: 0 }
-  const gates = { severity: 0, fallback: 0, silent: 0, invalid: 0, none: 0 }
+  const gates = { severity: 0, fallback: 0, silent: 0, invalid: 0, partial: 0, none: 0 }
   let severityDecisions = 0
   let droppedLow = 0
 
   for (const decision of decisions) {
     const channel = decision.channel ?? 'tool'
-    if (!byChannel.has(channel)) {
-      byChannel.set(channel, { calls: 0, succeeded: 0, noConcerns: 0, advice: 0, gated: 0, failed: 0, tokens: 0, durations: [] })
-    }
+    if (!byChannel.has(channel)) byChannel.set(channel, makeBucket())
     const bucket = byChannel.get(channel)
+    const strategyName = typeof decision.strategy === 'string' && decision.strategy !== '' ? decision.strategy : ''
+    let stratBucket = null
+    if (strategyName !== '') {
+      if (!byStrategy.has(strategyName)) byStrategy.set(strategyName, makeBucket())
+      stratBucket = byStrategy.get(strategyName)
+      stratBucket.calls += 1
+    }
     bucket.calls += 1
+    if (channel === 'audit') auditSummary.calls += 1
+    if (decision.usageUnknown === true) {
+      usageUnknown += 1
+      bucket.usageUnknown += 1
+      if (stratBucket) stratBucket.usageUnknown += 1
+    }
     if (decision.status === 'ok') {
       succeeded += 1
       bucket.succeeded += 1
-      if (decision.outcome === 'no_concerns') {
+      if (stratBucket) stratBucket.succeeded += 1
+      const outcome = decision.outcome
+      if (outcome === 'no_concerns') {
         noConcerns += 1
         bucket.noConcerns += 1
-      } else if (decision.outcome === 'gated') {
+        if (stratBucket) stratBucket.noConcerns += 1
+      } else if (outcome === 'gated') {
         // 顾问给了 findings，但全被严重度门限丢弃：没打扰主模型，也**不是**顾问沉默。
         gated += 1
         bucket.gated += 1
+        if (stratBucket) stratBucket.gated += 1
+      } else if (outcome === 'audit_incomplete') {
+        // 独立复核证据不足或未结构化：未交付给主模型，不计入 advice 也不计入 delivered。
+        bucket.auditIncomplete += 1
+        if (stratBucket) stratBucket.auditIncomplete += 1
+        if (channel === 'audit') auditSummary.incomplete += 1
+      } else if (outcome === 'audit') {
+        bucket.audit += 1
+        if (stratBucket) stratBucket.audit += 1
+        if (channel === 'audit') auditSummary.delivered += 1
+        delivered += 1
+        if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
+      } else if (outcome === 'partial') {
+        bucket.partial += 1
+        bucket.advice += 1
+        if (stratBucket) {
+          stratBucket.partial += 1
+          stratBucket.advice += 1
+        }
+        delivered += 1
+        if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
       } else {
         bucket.advice += 1
-        if (isDelivered(decision)) delivered += 1
+        if (stratBucket) stratBucket.advice += 1
+        if (isDelivered(decision)) {
+          delivered += 1
+          if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
+        }
       }
       // 「原始 advice 率」按顾问自己的 verdict 算：门限不会把这份数字美化。
-      if (decision.outcome === 'advice' || decision.verdict === 'advice') rawAdvice += 1
-      if (Number.isFinite(decision.tokens)) {
+      if (outcome === 'advice' || outcome === 'partial' || decision.verdict === 'advice') rawAdvice += 1
+      if (decision.usageUnknown !== true && Number.isFinite(decision.tokens)) {
         totalTokens += decision.tokens
         bucket.tokens += decision.tokens
+        if (stratBucket) stratBucket.tokens += decision.tokens
       }
       if (Number.isFinite(decision.durationMs)) {
         durations.push(decision.durationMs)
         bucket.durations.push(decision.durationMs)
+        if (stratBucket) stratBucket.durations.push(decision.durationMs)
       }
     } else {
       bucket.failed += 1
+      if (stratBucket) stratBucket.failed += 1
+      if (channel === 'audit') auditSummary.failed += 1
     }
     const meta = decision.severity
     if (meta !== null && typeof meta === 'object') {
@@ -168,9 +244,28 @@ function summarize(records) {
     }
   }
 
+  for (const record of auditDispositions) {
+    auditSummary.dispositions += 1
+    if (Number.isFinite(record?.receipts)) auditSummary.receipts += record.receipts
+    if (Number.isFinite(record?.unresolved)) auditSummary.unresolved += record.unresolved
+    if (record?.actions && typeof record.actions === 'object') {
+      for (const key of ['accept', 'partial', 'maintain', 'defer']) {
+        if (Number.isFinite(record.actions[key])) auditSummary.actions[key] += record.actions[key]
+      }
+    }
+  }
+
+  const delivery = { committed: 0, confirmed: 0, failed: 0 }
+  for (const record of deliveries) {
+    if (record?.state === 'committed' || record?.state === 'confirmed' || record?.state === 'failed') {
+      delivery[record.state] += 1
+    }
+  }
+
   durations.sort((a, b) => a - b)
 
-  // 采纳统计：只统计「有建议」的 decision。
+  // 采纳统计：统计真正交回主模型的「有建议」记录（含 partial 已注入可用意见；audit 走独立的处置回执口径，
+  // 但用户在 audit 审阅行点「忽略」同样计入 userIgnored 与 audit.ignored）。
   let adviceTotal = 0
   let adopted = 0
   let userIgnored = 0
@@ -180,7 +275,14 @@ function summarize(records) {
   let ignoredButInferredAdopted = 0
   const responseBreakdown = { write: 0, rewrite: 0, none: 0 }
   for (const decision of decisions) {
-    if (decision.outcome !== 'advice') continue
+    if (decision.outcome === 'audit') {
+      if (ignoredDecisionIds.has(decision.id)) {
+        userIgnored += 1
+        auditSummary.ignored += 1
+      }
+      continue
+    }
+    if (decision.outcome !== 'advice' && decision.outcome !== 'partial') continue
     adviceTotal += 1
     const response = responseById.get(decision.id)
     const inferredAdopted = response === 'write' || response === 'rewrite'
@@ -199,21 +301,30 @@ function summarize(records) {
     }
   }
 
-  const channels = {}
-  for (const [channel, bucket] of byChannel) {
+  const serializeBucket = bucket => {
     const sorted = bucket.durations.slice().sort((a, b) => a - b)
-    channels[channel] = {
+    return {
       calls: bucket.calls,
       succeeded: bucket.succeeded,
       failed: bucket.failed,
       advice: bucket.advice,
+      partial: bucket.partial,
+      audit: bucket.audit,
+      auditIncomplete: bucket.auditIncomplete,
       gated: bucket.gated,
       noConcerns: bucket.noConcerns,
       tokens: bucket.tokens,
+      usageUnknown: bucket.usageUnknown,
       p50Ms: Math.round(quantile(sorted, 0.5)),
       p90Ms: Math.round(quantile(sorted, 0.9)),
     }
   }
+
+  const channels = {}
+  for (const [channel, bucket] of byChannel) channels[channel] = serializeBucket(bucket)
+
+  const strategies = {}
+  for (const [strategyName, bucket] of byStrategy) strategies[strategyName] = serializeBucket(bucket)
 
   const finalReview = channels.finalReview ?? null
   return {
@@ -225,13 +336,14 @@ function summarize(records) {
     rawAdvice,
     delivered,
     gated,
+    usageUnknown,
     noConcernsRate: succeeded === 0 ? null : noConcerns / succeeded,
     rawAdviceRate: succeeded === 0 ? null : rawAdvice / succeeded,
     deliveryRate: succeeded === 0 ? null : delivered / succeeded,
     gateDropRate: succeeded === 0 ? null : gated / succeeded,
     p50Ms: Math.round(quantile(durations, 0.5)),
     p90Ms: Math.round(quantile(durations, 0.9)),
-    tokensPerAdvice: delivered === 0 ? null : Math.round(totalTokens / delivered),
+    tokensPerAdvice: deliveredWithKnownUsage === 0 ? null : Math.round(totalTokens / deliveredWithKnownUsage),
     adoption: {
       total: adviceTotal,
       adopted,
@@ -248,10 +360,14 @@ function summarize(records) {
       gates,
       fallbackRate: severityDecisions === 0 ? null : gates.fallback / severityDecisions,
     },
+    audit: auditSummary,
+    delivery,
+    fallbacks: fallbackRecords.length,
     finalReviewIncrement: finalReview === null
       ? null
       : { calls: finalReview.calls, tokens: finalReview.tokens, advice: finalReview.advice, gated: finalReview.gated },
     channels,
+    strategies,
   }
 }
 
@@ -261,7 +377,7 @@ function summarize(records) {
  * @param {string} file 日志路径。
  * @returns {string} Markdown 文本。
  */
-function renderMarkdown(data, file) {
+export function renderMarkdown(data, file) {
   const pct = value => (value === null ? '—' : `${(value * 100).toFixed(1)}%`)
   const lines = [
     '# 顾问效果报告',
@@ -277,11 +393,11 @@ function renderMarkdown(data, file) {
     `| 失败咨询 | ${data.failed} | 其余全部 |`,
     `| NO_CONCERNS 率 | ${pct(data.noConcernsRate)} | 静默次数 / 成功次数 |`,
     `| 原始 advice 率 | ${pct(data.rawAdviceRate)} | 顾问自己给出建议的次数 / 成功次数（门限不影响这个口径） |`,
-    `| 送达率（有效打回） | ${pct(data.deliveryRate)} | 真正交回主模型 / 成功次数 |`,
+    `| 送达率（有效打回） | ${pct(data.deliveryRate)} | 真正交回主模型（advice/partial/audit） / 成功次数 |`,
     `| 门限静默率 | ${pct(data.gateDropRate)} | 有 findings 但全被严重度门限丢弃 / 成功次数 |`,
     `| 时延 p50 | ${data.p50Ms} ms | 成功咨询的发起到结局 |`,
     `| 时延 p90 | ${data.p90Ms} ms | 同上 |`,
-    `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 顾问侧 token / 送达次数 |`,
+    `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 顾问侧 token / 已知用量的送达次数（未知用量 ${data.usageUnknown ?? 0} 条不计分母） |`,
     `| 采纳率 | ${pct(data.adoption.rate)} | 有建议且观察到采纳 / 有建议总数 |`,
     `| 用户显式忽略 | ${data.adoption.userIgnored} | 用户在审阅行点「忽略」的条数（算作未采纳） |`,
     `| 忽略与推断冲突 | ${data.adoption.ignoredButInferredAdopted} | 用户点了忽略、但推断说主模型仍采纳了（用户明说优先算未采纳） |`,
@@ -297,7 +413,7 @@ function renderMarkdown(data, file) {
     `| 合计 findings | ${data.severity.findings} | 上面四档之和 |`,
     `| 因低严重度被丢弃 | ${data.severity.droppedLow} | 被门限静默丢弃、**没有**交回主模型的条数 |`,
     `| 门限生效的决策数 | ${data.severity.decisions} | 带严重度元数据的 decision 条数 |`,
-    `| 门限路径分布 | severity=${data.severity.gates.severity}, fallback=${data.severity.gates.fallback}, silent=${data.severity.gates.silent}, invalid=${data.severity.gates.invalid} | 各门限路径的决策数（fallback 占比 ${pct(data.severity.fallbackRate)}） |`,
+    `| 门限路径分布 | severity=${data.severity.gates.severity}, fallback=${data.severity.gates.fallback}, silent=${data.severity.gates.silent}, invalid=${data.severity.gates.invalid}, partial=${data.severity.gates.partial ?? 0} | 各门限路径的决策数（fallback 占比 ${pct(data.severity.fallbackRate)}） |`,
     '',
     '## 采纳构成',
     '',
@@ -305,15 +421,34 @@ function renderMarkdown(data, file) {
     '|---|---|---|',
     `| write | ${data.adoption.breakdown.write} | 送达后主模型做了写类操作 |`,
     `| rewrite | ${data.adoption.breakdown.rewrite} | 收尾审阅后主模型改写了回复 |`,
-    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号（含用户显式忽略 ${data.adoption.userIgnored} 条） |`,
+    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号（含建议行显式忽略 ${Math.max(0, data.adoption.userIgnored - (data.audit?.ignored ?? 0))} 条） |`,
     '',
     '## 分通道',
     '',
-    '| 通道 | 调用 | 成功 | 失败 | 有建议 | 门限静默 | 静默 | token | p50 | p90 |',
-    '|---|---|---|---|---|---|---|---|---|---|',
+    '| 通道 | 调用 | 成功 | 失败 | 有建议 | 独立复核 | 未完成复核 | 门限静默 | 静默 | token | p50 | p90 |',
+    '|---|---|---|---|---|---|---|---|---|---|---|---|',
   ]
   for (const [channel, stat] of Object.entries(data.channels)) {
-    lines.push(`| ${channel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+    lines.push(`| ${channel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.audit ?? 0} | ${stat.auditIncomplete ?? 0} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+  }
+  const strategyEntries = Object.entries(data.strategies ?? {})
+  if (strategyEntries.length > 0) {
+    lines.push('', '## 分模式', '',
+      '| 模式 | 调用 | 成功 | 失败 | 有建议 | 门限静默 | 静默 | token | p50 | p90 |',
+      '|---|---|---|---|---|---|---|---|---|---|')
+    for (const [strategyName, stat] of strategyEntries) {
+      lines.push(`| ${strategyName} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+    }
+  }
+  if (data.audit && (data.audit.calls > 0 || data.audit.dispositions > 0)) {
+    const a = data.audit
+    lines.push('', '## 独立复核（audit）', '',
+      `- 共 ${a.calls} 次记录：已交付 ${a.delivered}，未完成（证据不足/未结构化） ${a.incomplete}，失败/未执行 ${a.failed}${a.ignored > 0 ? `，用户显式忽略 ${a.ignored}` : ''}。`,
+      `- 处置回执：${a.dispositions} 轮，已回应 ${a.receipts} 项（accept=${a.actions.accept}, partial=${a.actions.partial}, maintain=${a.actions.maintain}, defer=${a.actions.defer}），未决 ${a.unresolved} 项。`)
+  }
+  if (data.delivery && (data.delivery.committed + data.delivery.confirmed + data.delivery.failed > 0 || (data.fallbacks ?? 0) > 0)) {
+    lines.push('', '## 送达确认与降级换路', '',
+      `- 送达事件：committed=${data.delivery.committed}，confirmed=${data.delivery.confirmed}，failed=${data.delivery.failed}；降级换路 ${data.fallbacks ?? 0} 次。`)
   }
   if (data.finalReviewIncrement !== null) {
     lines.push('', '## 终审增量', '',
@@ -322,25 +457,28 @@ function renderMarkdown(data, file) {
   return `${lines.join('\n')}\n`
 }
 
-const records = readRecords(logPath)
-if (records.length === 0) {
-  console.error(`consult-advisor: 决策日志为空或不存在（${logPath}）。`)
-  console.error('consult-advisor: 先在装了插件的 profile 里用过一次顾问，日志才会出现。')
-  process.exit(1)
-}
+const isMain = typeof process.argv[1] === 'string' && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  const records = readRecords(logPath)
+  if (records.length === 0) {
+    console.error(`consult-advisor: 决策日志为空或不存在（${logPath}）。`)
+    console.error('consult-advisor: 先在装了插件的 profile 里用过一次顾问，日志才会出现。')
+    process.exit(1)
+  }
 
-const data = summarize(records)
-const markdown = renderMarkdown(data, logPath)
+  const data = summarize(records)
+  const markdown = renderMarkdown(data, logPath)
 
-if (asJson) {
-  console.log(JSON.stringify(data, null, 2))
-} else {
-  console.log(markdown)
-}
+  if (asJson) {
+    console.log(JSON.stringify(data, null, 2))
+  } else {
+    console.log(markdown)
+  }
 
-if (outPath !== '') {
-  const target = resolve(outPath)
-  mkdirSync(dirname(target), { recursive: true })
-  writeFileSync(target, markdown, 'utf8')
-  console.error(`consult-advisor: wrote ${target}`)
+  if (outPath !== '') {
+    const target = resolve(outPath)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, markdown, 'utf8')
+    console.error(`consult-advisor: wrote ${target}`)
+  }
 }

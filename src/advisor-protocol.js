@@ -13,6 +13,21 @@ import { cutToBytes } from './redaction.js'
 /** 顾问正文返回上限（字节）。约 300 词的建议远小于这个值。 */
 export const MAX_BODY_BYTES = 16384
 
+export const PARTIAL_REASONS = Object.freeze([
+  'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing', 'insufficient_evidence',
+])
+
+/** 仅在路由契约通过后评估完整性。一次调用可同时有多项缺失。 */
+export function partialReasonsOf(request, response, parsed) {
+  const reasons = []
+  if (response.truncated) reasons.push(response.truncationReason ?? 'max_tokens')
+  if (parsed.truncated) reasons.push('local_clip')
+  if (request.payloadTruncated) reasons.push('input_truncated')
+  if (request.imagesMissing || response.imagesOmitted) reasons.push('images_missing')
+  if (INSUFFICIENT_PATTERNS.some(pattern => pattern.test(parsed.text))) reasons.push('insufficient_evidence')
+  return reasons
+}
+
 /** 判定"一切正常"的短语（中英双语，用于 verdict 归类，不改变正文）。 */
 const ON_TRACK_PATTERNS = [
   /\ball (?:the )?requirements? (?:are|is) met\b/i,

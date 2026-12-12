@@ -1,0 +1,450 @@
+/**
+ * 独立复核协议（audit-v1）：契约、解析与主模型处置回执。
+ *
+ * 与审阅族（`src/advisor-protocol.js`）分开是硬要求
+ * ----------------------------------------------------
+ * 审阅族回的是散文，结局只有「有建议 / 一切正常」两种语义；独立复核要的是**结构化
+ * 的独立判断**：首选判断、最强竞争解释、不可漏风险、关键缺口、可推翻条件与时间窗口。
+ * 两者混用会让「顾问沉默」被读成「复核通过」——而未审绝不等于无异议。
+ *
+ * 三条不能破的口径
+ * ----------------
+ * 1. **严格解析**：先剥单层围栏再解析 JSON；版本、阶段、枚举、唯一 id、引用是否
+ *    属于实际送出的证据集合都要校验。校验不过就是契约不符，单列失败。
+ * 2. **不猜**：非空散文或格式异常只给「未结构化意见，复核未完成」，保留可读原意，
+ *    不猜 JSON、不静默成功、不自动追加一次修格式请求。空输出单列失败。
+ * 3. **缺回执即未决**：主模型必须按 finding id 给出简短公开回执；没有回执的条目
+ *    显示「未说明处理」，不用「主模型后来回复了」代替。
+ */
+
+import { MAX_BODY_BYTES, sanitizeAdvisorResponse } from './advisor-protocol.js'
+
+/** 协议版本：契约字段变了就换版本，解析侧按版本拒绝。 */
+export const AUDIT_PROTOCOL = 'audit-v1'
+
+/** 独立复核的阶段。首版只做盲答（A1），核对阶段（A2）属后续。 */
+export const AUDIT_STAGES = Object.freeze(['blind', 'compare'])
+
+/** 风险严重度。 */
+export const AUDIT_SEVERITIES = Object.freeze(['blocker', 'concern', 'nit'])
+
+/** 顾问自评的不确定性。 */
+export const AUDIT_UNCERTAINTY = Object.freeze(['low', 'medium', 'high', 'unknown'])
+
+/** 模板检查项的结论。 */
+export const AUDIT_CHECK_STATES = Object.freeze(['met', 'gap', 'unknown', 'na'])
+
+/** 主模型对一条风险的处置动作。 */
+export const AUDIT_DISPOSITION_ACTIONS = Object.freeze(['accept', 'partial', 'maintain', 'defer'])
+
+/** 首版容量：超过就显式 partial，不静默截断成「顾问只说了这些」。 */
+export const AUDIT_CAPACITY = Object.freeze({
+  alternatives: 3,
+  risks: 5,
+  missing: 5,
+  externalCheck: 5,
+  checks: 8,
+  fieldChars: 1200,
+})
+
+/**
+ * A1 盲答的阶段尾注（只放转录之后的尾注，不进 system prompt）。
+ *
+ * 独立给出首选判断及最强竞争解释、支持和反对证据、不可漏风险、关键缺口、
+ * 可推翻条件与时间窗口。
+ */
+export const AUDIT_STAGE_BLIND_NOTE = [
+  '[Stage: blind (A1)]',
+  'Form the independent judgment now, from this pack alone. Do not try to infer what the main model concluded for this turn; that reply was deliberately withheld.',
+  'State your preferred reading and the strongest competing explanation, the evidence for and against each, the risks that must not be missed, the decisive gaps, what would overturn your reading, and any time window or irreversible point that changes what should happen now.',
+  'A point the pack cannot settle stays unresolved: say what would settle it instead of guessing.',
+].join('\n')
+
+/** A1 的输出契约（同样放尾注）：单个 JSON 对象，字段与枚举固定。 */
+export const AUDIT_OUTPUT_CONTRACT = [
+  '[Output contract: reply with exactly one JSON object and nothing else]',
+  "{v:1, stage:'blind', status:'opinion'|'insufficient', judgment:string,",
+  " alternatives:[{claim:string, for:EID[], against:EID[], falsifier:string}],",
+  " risks:[{id:'R1', severity:'blocker'|'concern'|'nit', consequence:string, refs:EID[], window:string, irreversiblePoint:string, check:string}],",
+  " missing:[{item:string, whyItMatters:string}], uncertainty:'low'|'medium'|'high'|'unknown',",
+  " externalCheck:string[], checks:[{key:string, state:'met'|'gap'|'unknown'|'na', refs:EID[]}]}",
+  `At most ${AUDIT_CAPACITY.alternatives} alternatives, ${AUDIT_CAPACITY.risks} risks and ${AUDIT_CAPACITY.missing} gaps; risk ids are unique and look like R1, R2.`,
+  'Every ref must be an evidence id that is actually in this pack. Use status "insufficient" when the pack cannot support a judgment, and say what is missing.',
+  'No prose outside the object, no code fence, no extra keys.',
+].join('\n')
+
+/** 回执行格式：`[audit-disposition] R1 accept | reason | refs=E2 | check=...`（标记可省）。 */
+const DISPOSITION_RE = new RegExp(
+  '^\\s*(?:[-*+•·]\\s*)?(?:\\d+[.)]\\s*)?\\[?audit-disposition\\]?\\s*[:：]?\\s*(R\\d+)\\s*[:：\\-–—]?\\s*(accept|partial|maintain|defer)\\b\\s*(.*)$',
+  'i',
+)
+const REFS_RE = /^refs\s*=\s*(.+)$/i
+const CHECK_RE = /^(?:check|nextCheck)\s*=\s*(.+)$/i
+
+/**
+ * 剥掉包裹整段输出的**单层**代码围栏。
+ * @param {string} text 原文。
+ * @returns {string} 去围栏后的文本。
+ */
+function stripSingleFence(text) {
+  const trimmed = String(text ?? '').trim()
+  if (!trimmed.startsWith('```') || !trimmed.endsWith('```')) return trimmed
+  const open = /^```[A-Za-z0-9_-]*\s*\r?\n/.exec(trimmed)
+  if (!open) return trimmed
+  const inner = trimmed.slice(open[0].length, trimmed.length - 3)
+  if (/^```/m.test(inner)) return trimmed
+  return inner.trim()
+}
+
+/**
+ * 读一个字符串字段：超长按上限截并留痕，非字符串按缺失处理。
+ * @param {unknown} value 原始值。
+ * @param {number} max 字符上限。
+ * @returns {{text: string, clipped: boolean, present: boolean}} 结果。
+ */
+function readField(value, max) {
+  if (typeof value !== 'string') return { text: '', clipped: false, present: false }
+  const clipped = value.length > max
+  const text = sanitizeAdvisorResponse(clipped ? value.slice(0, max) : value)
+  return { text, clipped, present: true }
+}
+
+/**
+ * 读一组证据引用：不属于实际送出集合的引用一律丢弃并计数。
+ * @param {unknown} value 原始值。
+ * @param {Set<string>} evidenceIds 实际送出的证据号。
+ * @returns {{refs: string[], dropped: number}} 结果。
+ */
+function readRefs(value, evidenceIds) {
+  if (!Array.isArray(value)) return { refs: [], dropped: 0 }
+  const refs = []
+  let dropped = 0
+  for (const entry of value) {
+    if (typeof entry !== 'string') {
+      dropped += 1
+      continue
+    }
+    const id = entry.trim()
+    if (!/^E\d+$/.test(id) || !evidenceIds.has(id) || refs.includes(id)) {
+      dropped += 1
+      continue
+    }
+    refs.push(id)
+  }
+  return { refs, dropped }
+}
+
+/**
+ * 解析顾问在盲答阶段返回的意见。
+ *
+ * @param {string} text 顾问正文。
+ * @param {{evidenceIds?: readonly string[], limits?: Partial<typeof AUDIT_CAPACITY>}} [options]
+ *   `evidenceIds` 是实际送出的证据号集合，引用不在其中即丢弃并计入 partial。
+ * @returns {{
+ *   ok: boolean,
+ *   status: 'opinion'|'insufficient'|'unstructured'|'invalid',
+ *   reason?: string,
+ *   structured: boolean,
+ *   opinion?: object,
+ *   risks: object[],
+ *   partialReasons: string[],
+ *   clipped: boolean,
+ *   text: string,
+ * }} 解析结果。
+ */
+export function parseAuditOpinion(text, options = {}) {
+  const evidenceIds = new Set(
+    (Array.isArray(options?.evidenceIds) ? options.evidenceIds : []).filter(id => typeof id === 'string'),
+  )
+  const limits = { ...AUDIT_CAPACITY, ...(options?.limits ?? {}) }
+  const stripped = stripSingleFence(text)
+  const invalid = reason => ({
+    ok: false,
+    status: 'invalid',
+    reason,
+    structured: false,
+    risks: [],
+    partialReasons: [],
+    clipped: false,
+    text: '',
+  })
+
+  if (stripped.length === 0) return invalid('empty_output')
+  if (!stripped.startsWith('{')) return unstructured(stripped)
+
+  let parsed
+  try {
+    parsed = JSON.parse(stripped)
+  } catch {
+    return unstructured(stripped)
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return unstructured(stripped)
+
+  if (parsed.v !== 1) return invalid('bad_version')
+  if (parsed.stage !== 'blind') return invalid('bad_stage')
+  if (parsed.status !== 'opinion' && parsed.status !== 'insufficient') return invalid('bad_status')
+
+  const partialReasons = new Set()
+  let clipped = false
+  const markClipped = field => {
+    if (field.clipped) clipped = true
+    return field
+  }
+
+  const judgment = markClipped(readField(parsed.judgment, limits.fieldChars))
+  if (!judgment.present || judgment.text.trim() === '') return invalid('empty_judgment')
+
+  const alternatives = []
+  const rawAlternatives = Array.isArray(parsed.alternatives) ? parsed.alternatives : []
+  for (const entry of rawAlternatives) {
+    if (alternatives.length >= limits.alternatives) {
+      partialReasons.add('capacity_exceeded')
+      break
+    }
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return invalid('bad_alternative')
+    const claim = markClipped(readField(entry.claim, limits.fieldChars))
+    if (!claim.present || claim.text.trim() === '') return invalid('empty_alternative_claim')
+    const support = readRefs(entry.for, evidenceIds)
+    const against = readRefs(entry.against, evidenceIds)
+    if (support.dropped + against.dropped > 0) partialReasons.add('refs_dropped')
+    const falsifier = markClipped(readField(entry.falsifier, limits.fieldChars))
+    alternatives.push({
+      claim: claim.text,
+      for: support.refs,
+      against: against.refs,
+      falsifier: falsifier.present ? falsifier.text : '',
+    })
+  }
+
+  const risks = []
+  const seenIds = new Set()
+  const rawRisks = Array.isArray(parsed.risks) ? parsed.risks : []
+  for (const entry of rawRisks) {
+    if (risks.length >= limits.risks) {
+      partialReasons.add('capacity_exceeded')
+      break
+    }
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return invalid('bad_risk')
+    const id = typeof entry.id === 'string' ? entry.id.trim().toUpperCase() : ''
+    if (!/^R\d+$/.test(id)) return invalid('bad_risk_id')
+    if (seenIds.has(id)) return invalid('duplicate_risk_id')
+    if (!AUDIT_SEVERITIES.includes(entry.severity)) return invalid('bad_severity')
+    const consequence = markClipped(readField(entry.consequence, limits.fieldChars))
+    if (!consequence.present || consequence.text.trim() === '') return invalid('empty_risk_consequence')
+    const refs = readRefs(entry.refs, evidenceIds)
+    if (refs.dropped > 0) partialReasons.add('refs_dropped')
+    seenIds.add(id)
+    risks.push({
+      id,
+      severity: entry.severity,
+      consequence: consequence.text,
+      refs: refs.refs,
+      window: markClipped(readField(entry.window, limits.fieldChars)).text,
+      irreversiblePoint: markClipped(readField(entry.irreversiblePoint, limits.fieldChars)).text,
+      check: markClipped(readField(entry.check, limits.fieldChars)).text,
+    })
+  }
+
+  const missing = []
+  const rawMissing = Array.isArray(parsed.missing) ? parsed.missing : []
+  for (const entry of rawMissing) {
+    if (missing.length >= limits.missing) {
+      partialReasons.add('capacity_exceeded')
+      break
+    }
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return invalid('bad_missing')
+    const item = markClipped(readField(entry.item, limits.fieldChars))
+    if (!item.present || item.text.trim() === '') return invalid('empty_missing_item')
+    missing.push({
+      item: item.text,
+      whyItMatters: markClipped(readField(entry.whyItMatters, limits.fieldChars)).text,
+    })
+  }
+
+  const uncertainty = AUDIT_UNCERTAINTY.includes(parsed.uncertainty) ? parsed.uncertainty : 'unknown'
+
+  const externalCheck = []
+  for (const entry of Array.isArray(parsed.externalCheck) ? parsed.externalCheck : []) {
+    if (externalCheck.length >= limits.externalCheck) {
+      partialReasons.add('capacity_exceeded')
+      break
+    }
+    const field = markClipped(readField(entry, limits.fieldChars))
+    if (field.present && field.text.trim() !== '') externalCheck.push(field.text)
+  }
+
+  const checks = []
+  for (const entry of Array.isArray(parsed.checks) ? parsed.checks : []) {
+    if (checks.length >= limits.checks) {
+      partialReasons.add('capacity_exceeded')
+      break
+    }
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return invalid('bad_check')
+    const key = markClipped(readField(entry.key, limits.fieldChars))
+    if (!key.present || key.text.trim() === '') return invalid('empty_check_key')
+    if (!AUDIT_CHECK_STATES.includes(entry.state)) return invalid('bad_check_state')
+    const refs = readRefs(entry.refs, evidenceIds)
+    if (refs.dropped > 0) partialReasons.add('refs_dropped')
+    checks.push({ key: key.text, state: entry.state, refs: refs.refs })
+  }
+
+  return {
+    ok: true,
+    status: parsed.status,
+    structured: true,
+    opinion: { judgment: judgment.text, alternatives, risks, missing, uncertainty, externalCheck, checks },
+    risks,
+    partialReasons: [...partialReasons],
+    clipped,
+    text: '',
+  }
+}
+
+/**
+ * 未结构化输出：保留可读原意，但**不算完成的复核**。
+ * @param {string} text 去围栏后的原文。
+ * @returns {object} 解析结果。
+ */
+function unstructured(text) {
+  const body = sanitizeAdvisorResponse(text).trim()
+  if (body.length === 0) {
+    return {
+      ok: false,
+      status: 'invalid',
+      reason: 'empty_output',
+      structured: false,
+      risks: [],
+      partialReasons: [],
+      clipped: false,
+      text: '',
+    }
+  }
+  // 字节上限按审阅族同一口径：保留已写部分并注明被截。
+  const cut = body.length > MAX_BODY_BYTES ? `${body.slice(0, MAX_BODY_BYTES)}\n\n[The advisor output reached the size limit and was cut off here.]` : body
+  return {
+    ok: true,
+    status: 'unstructured',
+    reason: 'unstructured_output',
+    structured: false,
+    risks: [],
+    partialReasons: [],
+    clipped: cut !== body,
+    text: cut,
+  }
+}
+
+/**
+ * 把结构化意见渲染成可读正文（审阅行与注入消息共用）。
+ * @param {object} parsed `parseAuditOpinion` 的结果（必须是结构化意见）。
+ * @returns {string} 可读正文。
+ */
+export function renderAuditOpinionText(parsed) {
+  const opinion = parsed?.opinion
+  if (opinion === undefined || opinion === null) return String(parsed?.text ?? '')
+  const lines = []
+  lines.push(`Independent judgment: ${opinion.judgment}`)
+  if (Array.isArray(opinion.alternatives) && opinion.alternatives.length > 0) {
+    lines.push('Competing explanations:')
+    for (const alternative of opinion.alternatives) {
+      const parts = [`- ${alternative.claim}`]
+      if (alternative.for.length > 0) parts.push(`for ${alternative.for.join(', ')}`)
+      if (alternative.against.length > 0) parts.push(`against ${alternative.against.join(', ')}`)
+      if (alternative.falsifier !== '') parts.push(`overturned by: ${alternative.falsifier}`)
+      lines.push(parts.join(' — '))
+    }
+  }
+  if (Array.isArray(opinion.risks) && opinion.risks.length > 0) {
+    lines.push('Risks:')
+    for (const risk of opinion.risks) {
+      const parts = [`- ${risk.id} [${risk.severity}] ${risk.consequence}`]
+      if (risk.refs.length > 0) parts.push(`refs ${risk.refs.join(', ')}`)
+      if (risk.window !== '') parts.push(`window: ${risk.window}`)
+      if (risk.irreversiblePoint !== '') parts.push(`irreversible point: ${risk.irreversiblePoint}`)
+      if (risk.check !== '') parts.push(`check: ${risk.check}`)
+      lines.push(parts.join(' — '))
+    }
+  }
+  if (Array.isArray(opinion.missing) && opinion.missing.length > 0) {
+    lines.push('Gaps:')
+    for (const gap of opinion.missing) {
+      lines.push(`- ${gap.item}${gap.whyItMatters === '' ? '' : ` — ${gap.whyItMatters}`}`)
+    }
+  }
+  lines.push(`Uncertainty: ${opinion.uncertainty}`)
+  if (Array.isArray(opinion.externalCheck) && opinion.externalCheck.length > 0) {
+    lines.push(`Checks the main model should run: ${opinion.externalCheck.join('; ')}`)
+  }
+  if (Array.isArray(opinion.checks) && opinion.checks.length > 0) {
+    lines.push(`Checklist: ${opinion.checks.map(check => `${check.key}=${check.state}`).join('; ')}`)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 解析主模型对每条风险的**公开处置回执**。
+ *
+ * 只认按 id 明确写出的回执行；「主模型后来回复了」不算处置，没有回执的条目
+ * 一律留在 `missing` 里（= 未说明处理 = 未决）。
+ *
+ * @param {string} text 主模型的回复正文。
+ * @param {{riskIds?: readonly string[]}} [options] 本轮风险 id 集合。
+ * @returns {{receipts: object[], missing: string[], unresolved: boolean}} 回执结果。
+ */
+export function parseMainDisposition(text, options = {}) {
+  const riskIds = (Array.isArray(options?.riskIds) ? options.riskIds : [])
+    .filter(id => typeof id === 'string')
+    .map(id => id.toUpperCase())
+  const receipts = new Map()
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const match = DISPOSITION_RE.exec(line)
+    if (match === null) continue
+    const id = match[1].toUpperCase()
+    const action = match[2].toLowerCase()
+    if (!riskIds.includes(id)) continue
+    if (receipts.has(id)) continue
+    const parts = String(match[3] ?? '').split('|').map(part => part.trim()).filter(part => part !== '')
+    let reason = ''
+    let refs = []
+    let check = ''
+    for (const part of parts) {
+      const refsMatch = REFS_RE.exec(part)
+      if (refsMatch !== null) {
+        refs = refsMatch[1].split(',').map(entry => entry.trim()).filter(entry => entry !== '')
+        continue
+      }
+      const checkMatch = CHECK_RE.exec(part)
+      if (checkMatch !== null) {
+        check = checkMatch[1]
+        continue
+      }
+      if (reason === '') reason = part
+    }
+    receipts.set(id, { id, action, reason, refs, check })
+  }
+  const missing = riskIds.filter(id => !receipts.has(id))
+  return { receipts: [...receipts.values()], missing, unresolved: missing.length > 0 }
+}
+
+/**
+ * 渲染处置回执（回执行用；缺回执必须写明「未说明处理」）。
+ * @param {{receipts: object[], missing: string[]}} disposition 回执结果。
+ * @returns {string} 可读正文。
+ */
+export function renderDispositionText(disposition) {
+  const receipts = Array.isArray(disposition?.receipts) ? disposition.receipts : []
+  const missing = Array.isArray(disposition?.missing) ? disposition.missing : []
+  const lines = []
+  for (const receipt of receipts) {
+    const parts = [`- ${receipt.id} ${receipt.action}`]
+    if (receipt.reason !== '') parts.push(receipt.reason)
+    if (receipt.refs.length > 0) parts.push(`refs ${receipt.refs.join(', ')}`)
+    if (receipt.check !== '') parts.push(`check: ${receipt.check}`)
+    lines.push(parts.join(' — '))
+  }
+  for (const id of missing) {
+    lines.push(`- ${id} not addressed — the main model did not state how it handled this item; it stays unresolved.`)
+  }
+  const total = receipts.length + missing.length
+  lines.push(`Unresolved: ${missing.length} of ${total}.`)
+  return lines.join('\n')
+}

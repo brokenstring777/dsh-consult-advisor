@@ -10,6 +10,8 @@
  * 工具卡里的建议正文本来就会作为工具结果进入对话记录，所以可以显示。
  */
 
+import { normalizeUsage } from '../usage.js'
+
 /**
  * 建议正文在工具卡里的字数上限（中文一字 3 字节，留足 8 KiB 预算）。 */
 const ADVICE_CHARS = 1200
@@ -148,6 +150,7 @@ export function advisorCardView(_args, value) {
   const children = []
 
   if (status === 'ok') {
+    if (value.partial) children.push({ type: 'text', text: '审阅不完整，仅供参考。', tone: 'muted' })
     const clipped = clipAdvice(typeof value.advice === 'string' ? value.advice : '')
     if (clipped.text.length > 0) {
       children.push({
@@ -161,13 +164,9 @@ export function advisorCardView(_args, value) {
     if (typeof value.durationMs === 'number') {
       row.children.push({ type: 'metric', label: '耗时', value: formatDuration(value.durationMs) })
     }
-    const usage = value.usage
-    if (usage && typeof usage === 'object') {
-      const total = typeof usage.totalTokens === 'number'
-        ? usage.totalTokens
-        : (typeof usage.inputTokens === 'number' ? usage.inputTokens : 0) +
-          (typeof usage.outputTokens === 'number' ? usage.outputTokens : 0)
-      row.children.push({ type: 'metric', label: '顾问 tokens', value: formatCount(total) })
+    const usage = normalizeUsage(value.usage)
+    if (usage !== undefined) {
+      row.children.push({ type: 'metric', label: '顾问 tokens', value: formatCount(usage.totalTokens) })
     }
     if (row.children.length > 0) children.push(row)
     if (value.truncated === true) {

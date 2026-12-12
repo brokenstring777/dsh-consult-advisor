@@ -39,7 +39,7 @@ export function payloadHash(text) {
  * @param {string} previewText 最终发送文本。
  * @returns {string} 预览文本。
  */
-export function buildPreview(route, previewText) {
+export function buildPreview(route, previewText, system = ADVISOR_POLICY) {
   // Desktop renders detail as Markdown. Choose a fence longer than any run of
   // backticks, so literals/JSON escaping display as text rather than markup.
   const fenced = text => {
@@ -53,8 +53,9 @@ export function buildPreview(route, previewText) {
   return [
     `接收方：${route.provider} / ${route.model}`,
     '用途：独立复核；顾问仅给建议，无工具。以下为两条完整模型消息；传输封装和认证信息另由宿主管理。',
-    `固定系统策略（${Buffer.byteLength(ADVISOR_POLICY)} 字节）`,
-    fenced(ADVISOR_POLICY),
+    `固定系统策略（${Buffer.byteLength(system)} 字节）`,
+    fenced(system),
+    ...(route.imageHashes ?? []).map((hash, i) => `图片 ${i + 1}（请求块 SHA-256）：${hash}`),
     `本轮对话（${route.bytes} 字节，UTF-8${imageSuffix}）`,
     fenced(previewText),
   ].join('\n\n')
@@ -78,12 +79,12 @@ export function buildPreview(route, previewText) {
  * 第一问的手输仍然是「不确认」。
  *
  * @param {object} ctx 宿主上下文（用到 ctx.userQuestions）。
- * @param {{agent: object, signal: AbortSignal, route: object, previewText: string}} input 输入。
+ * @param {{agent: object, signal: AbortSignal, route: object, previewText: string, system?: string, notice?: string, readOnly?: boolean}} input 输入。
  * @returns {Promise<{confirmed: boolean, reason?: string, editedText?: string}>} 确认结果。
  */
 export async function requestConsent(ctx, input) {
   const { agent, signal, route, previewText } = input
-  const detail = buildPreview(route, previewText)
+  const detail = buildPreview(route, previewText, input.system)
   const imageCount = typeof route.imageCount === 'number' && route.imageCount > 0 ? route.imageCount : 0
   // 被闸门丢掉的图片必须**看得见**：否则用户会以为顾问看到了图，
   // 却不知道它其实只拿到了文字。
@@ -105,18 +106,18 @@ export async function requestConsent(ctx, input) {
         {
           id: CONFIRM_QUESTION_ID,
           header: '确认发送',
-          question: `把当前对话发送给顾问路由 ${route.provider}/${route.model}（${route.bytes} 字节${imageNote}${droppedNote}），用于一次审阅。是否发送这一次？`,
+          question: `${input.notice ?? ''}把当前对话发送给顾问路由 ${route.provider}/${route.model}（${route.bytes} 字节${imageNote}${droppedNote}），用于一次审阅。是否发送这一次？`,
           detail,
           options: [{ label: CONFIRM_LABEL }, { label: CANCEL_LABEL }],
         },
         {
           id: EDIT_QUESTION_ID,
           header: '改写请求包',
-          question: '要改这份请求包再发吗？要改就把改好的完整内容粘在下面（改过的内容仍会再过一次凭据检查）；不改正样发就选「不改」。',
+          question: '要改写请求包吗？请粘贴完整正文，检查凭据和长度后会再次展示最终稿供确认。',
           detail: '留空即按上面的预览原样发送。注意：改写只影响文字部分，图片仍按上面写的张数发送。',
           options: [{ label: EDIT_KEEP_LABEL }],
         },
-      ],
+      ].slice(0, input.readOnly ? 1 : 2),
     })
   } catch (error) {
     if (signal.aborted) {
@@ -141,6 +142,7 @@ export async function requestConsent(ctx, input) {
 
   // 第二问：只有它的自由文本是「改过的请求包」。
   // 跳过（selected 为空、无文本）与选中「不改」都按原样发。
+  if (input.readOnly) return { confirmed: true }
   const edit = answers.find(entry => entry.id === EDIT_QUESTION_ID)
   const edited = typeof edit?.custom === 'string' ? edit.custom.trim() : ''
   if (edited === '') return { confirmed: true }

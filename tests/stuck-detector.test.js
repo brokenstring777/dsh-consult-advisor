@@ -279,9 +279,34 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
   }, 100)
   assert.ok(runtime.stuckStateOf(session), 'runtime-context 不能清零卡住状态')
 
-  // 调用 consult_advisor 清零
+  // 仅发起 consult_advisor tool/call（或失败结果）不能误清零卡住计数器；只有成功拿到建议才清零
   runtime.recordSessionEvent(session, callEvent(17, 'adv1', 'consult_advisor', { phase: 'stuck' }), 100)
-  assert.equal(runtime.stuckStateOf(session), null, '咨询后应重置卡住计数器')
+  assert.ok(runtime.stuckStateOf(session), '尚未成功返回时不得提前清零卡住计数器')
+  runtime.recordSessionEvent(session, resultEvent(17, 'adv1', '顾问调用未成功，本轮没有给出意见。\n[reason=provider_error]', false), 100)
+  assert.ok(runtime.stuckStateOf(session), '顾问调用失败不得抹掉卡住信号')
+
+  // 成功返回建议（或 runtime.noteConsultCovered）后清零
+  runtime.recordSessionEvent(session, callEvent(18, 'adv2', 'consult_advisor', { phase: 'stuck' }), 100)
+  runtime.recordSessionEvent(session, resultEvent(18, 'adv2', '[advisor — custom/m · 2s]\n[untrusted advisor suggestion]\n\nCheck X.', false), 100)
+  assert.equal(runtime.stuckStateOf(session), null, '咨询成功后应重置卡住计数器')
+
+  // 策略中途切换（syncStrategy）应重置触发窗口（stuck & proactive），但保留成功覆盖水位
+  for (let i = 1; i <= 16; i += 1) {
+    runtime.recordSessionEvent(session, callEvent(20 + i, `sw${i}`, 'read', { file_path: `s${i}.js` }), 100)
+    runtime.recordSessionEvent(session, resultEvent(20 + i, `sw${i}`, 'ok'), 100)
+  }
+  runtime.noteConsultCovered(session)
+  assert.equal(runtime.reviewWorkState(session).advisorSawAllWork, true)
+  for (let i = 1; i <= 16; i += 1) {
+    runtime.recordSessionEvent(session, callEvent(40 + i, `swb${i}`, 'read', { file_path: `b${i}.js` }), 100)
+    runtime.recordSessionEvent(session, resultEvent(40 + i, `swb${i}`, 'ok'), 100)
+  }
+  runtime.recordSessionEvent(session, stepEnd(60), 100)
+  assert.ok(runtime.stuckStateOf(session))
+  assert.equal(runtime.syncStrategy(session, 'breakthrough'), 0)
+  assert.equal(runtime.syncStrategy(session, 'proactive'), 1, '策略切换应递增 epoch')
+  assert.equal(runtime.stuckStateOf(session), null, '策略切换应重置卡住窗口')
+  assert.equal(runtime.stepsSinceProactiveOf(session), 0, '策略切换应重置巡检步数')
 
   // 集成：apply() 后若本轮咨询额度已用完，nudge 必须静默
   apply(ctx, {
@@ -305,8 +330,7 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
   assert.ok(nudgeCtx.text({ agent, modelSelection: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' } }).includes('consult_advisor'))
 })
 
-test('自测通过后未再改动代码时，收尾读取超阈值也不强制打断；再次改写后恢复检测', () => {
-  const clock = fakeClock()
+test('自测通过后未再改动代码时，收尾读取超阈值也不强制打断；再次改写后恢复检测', () => {  const clock = fakeClock()
   const tracker = createSessionStuckTracker({ now: clock.now })
   const config = normalizeConfig({ enabled: true, provider: 'antigravity', model: 'gemini-4-neon' }).config
 
@@ -335,4 +359,105 @@ test('自测通过后未再改动代码时，收尾读取超阈值也不强制�
   const stuck = tracker.evaluate(config)
   assert.ok(stuck)
   assert.equal(stuck.reasons.some(r => r.kind === 'tool_calls'), true)
+})
+
+// --- B7：成功验证不得被判失败 ---------------------------------------------
+
+function verificationConfig() {
+  return normalizeConfig({ enabled: true, provider: 'antigravity', model: 'gemini-4-neon' }).config
+}
+
+function runVerification(tracker, step, callId, command, text, isError = false) {
+  tracker.observeEvent(callEvent(step, callId, 'pwsh', { command }))
+  tracker.observeEvent(resultEvent(step, callId, text, isError))
+}
+
+test('B7 零失败：两次 `12 passed, 0 failed` 不触发 test_failures', () => {
+  const clock = fakeClock()
+  const tracker = createSessionStuckTracker({ now: clock.now })
+  const config = verificationConfig()
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'v1', 'npm test', '12 passed, 0 failed')
+  assert.equal(tracker.evaluate(config), null)
+  runVerification(tracker, 2, 'v2', 'npm test', '12 passed, 0 failed')
+  const stuck = tracker.evaluate(config)
+  assert.equal(stuck, null, '成功的验证一次都不该算失败')
+})
+
+test('B7 明确终态优先：失败数为 0 即通过，哪怕正文里有 FAIL 字样', () => {
+  const clock = fakeClock()
+  const tracker = createSessionStuckTracker({ now: clock.now })
+  const config = verificationConfig()
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'v1', 'npm test', 'FAIL src/legacy.js (skipped)\nTests: 12 passed, 0 failed, 12 total')
+  runVerification(tracker, 2, 'v2', 'npm test', 'Tests: 12 passed, 0 failed, 12 total')
+  assert.equal(tracker.evaluate(config), null)
+})
+
+test('B7 多种输出：正失败数、失败标记与零失败各自判定正确', () => {
+  const cases = [
+    { text: '3 failed, 9 passed', failed: true },
+    { text: 'Tests: 2 failed, 10 passed', failed: true },
+    { text: '0 failing', failed: false },
+    { text: '# pass 12\n# fail 0', failed: false },
+    { text: '# pass 12\n# fail 2', failed: true },
+    { text: 'not ok 3 - bad\n# fail 1', failed: true },
+    { text: 'AssertionError: expected 1 to equal 2', failed: true },
+    { text: 'all good', failed: false },
+  ]
+  for (const { text, failed } of cases) {
+    const tracker = createSessionStuckTracker({ now: fakeClock().now })
+    const config = verificationConfig()
+    tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+    runVerification(tracker, 1, 'v1', 'npm test', text)
+    runVerification(tracker, 2, 'v2', 'npm test', text)
+    const stuck = tracker.evaluate(config)
+    assert.equal(stuck !== null && stuck.reasons.some(r => r.kind === 'test_failures'), failed, text)
+  }
+})
+
+test('B7 失败后同组全过：旧失败被清掉，不再继续触发', () => {
+  const clock = fakeClock()
+  const tracker = createSessionStuckTracker({ now: clock.now })
+  const config = verificationConfig()
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'v1', 'npm test', '2 failed, 10 passed')
+  runVerification(tracker, 2, 'v2', 'npm test', '2 failed, 10 passed')
+  assert.ok(tracker.evaluate(config)?.reasons.some(r => r.kind === 'test_failures'), '两次失败要触发')
+  // 同一个验证器修好之后通过：它的失败集合必须清空。
+  runVerification(tracker, 3, 'v3', 'npm test', '12 passed, 0 failed')
+  assert.equal(tracker.evaluate(config), null, '通过后旧失败不得残留')
+  runVerification(tracker, 4, 'v4', 'npm test', '12 passed, 0 failed')
+  assert.equal(tracker.evaluate(config), null, '两次成功验证不触发')
+})
+
+test('B7 不同验证器：不相干的脚本通过不能抹掉另一个验证器的失败', () => {
+  const clock = fakeClock()
+  const tracker = createSessionStuckTracker({ now: clock.now })
+  const config = verificationConfig()
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'a1', 'npm test', '2 failed, 10 passed')
+  runVerification(tracker, 2, 'a2', 'npm test', '2 failed, 10 passed')
+  // 另一个脚本通过：npm test 的失败必须留存。
+  runVerification(tracker, 3, 'b1', 'npm run lint', '0 problems')
+  const stuck = tracker.evaluate(config)
+  assert.ok(stuck?.reasons.some(r => r.kind === 'test_failures'), '别的验证器通过不该清掉 npm test 的失败')
+  // 只有 npm test 自己通过才清。
+  runVerification(tracker, 4, 'a3', 'npm test', '12 passed, 0 failed')
+  assert.equal(tracker.evaluate(config), null)
+})
+
+test('B7 只读脚本非零退出不算验证失败；验证命令的非零退出仍然算', () => {
+  const clock = fakeClock()
+  const tracker = createSessionStuckTracker({ now: clock.now })
+  const config = verificationConfig()
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  for (let i = 1; i <= 3; i += 1) {
+    runVerification(tracker, i, `s${i}`, 'rg missing src/', '[exit code: 1]')
+  }
+  assert.equal(tracker.evaluate(config), null, 'rg 找不到匹配不是自测失败')
+  // 验证命令自己非零退出（isError=false）仍然必须算失败。
+  runVerification(tracker, 4, 'v1', 'npm test', '[exit code: 1]')
+  runVerification(tracker, 5, 'v2', 'npm test', '[exit code: 1]')
+  assert.ok(tracker.evaluate(config)?.reasons.some(r => r.kind === 'test_failures'))
 })
