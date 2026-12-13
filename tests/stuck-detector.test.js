@@ -255,7 +255,7 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
   const registered = { contexts: [], listeners: [] }
   const ctx = {
     get: () => undefined,
-    tools: { register: () => () => {} },
+    tools: { include: () => () => {} },
     commands: { register: () => () => {} },
     systemPrompt: {
       section: () => () => {},

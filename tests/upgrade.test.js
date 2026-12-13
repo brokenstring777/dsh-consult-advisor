@@ -342,16 +342,22 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   let advisorCalls = 0
   let shouldFail = false
   const listeners = new Map()
-  const registeredTools = []
+  const includedRegistries = []
+  const agentsMap = new Map()
   const ctx = {
     get: () => undefined,
+    agents: {
+      list: () => [...agentsMap.values()],
+      get: id => agentsMap.get(id),
+    },
     tools: {
-      register(def, opts) { registeredTools.push({ def, opts }); return () => {} },
+      include(reg) { includedRegistries.push(reg); return () => {} },
     },
     commands: { register: () => () => {} },
     systemPrompt: { section: () => () => {}, context: () => () => {} },
     on(event, fn) {
-      listeners.set(event, fn)
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(fn)
       return () => {}
     },
     llm: {
@@ -385,15 +391,20 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   })
 
   const session = { id: 's-pro', header: { delegationDepth: 0, isSeeded: false } }
-  const agent = { session }
   const mainSel = { provider: 'antigravity', model: 'gemini-4-neon' }
+  const agent = { session, model: { current: () => mainSel } }
+  agentsMap.set(session.id, agent)
+  for (const fn of listeners.get('agent/created') ?? []) await fn({ agent })
 
   // proactive 模式下工具对主模型隐藏
-  assert.equal(registeredTools[0].opts.when({ agent, modelSelection: mainSel }), false)
+  assert.equal(includedRegistries.length, 1)
+  assert.deepEqual(includedRegistries[0].getAll(agent), [])
 
-  const onEvent = listeners.get('session/event')
-  const onPreStep = listeners.get('agent/pre-step')
-  assert.ok(onEvent && onPreStep)
+  const onEvent = (s, e) => {
+    for (const fn of listeners.get('session/event') ?? []) fn(s, e)
+  }
+  const onPreStep = (listeners.get('agent/pre-step') ?? [])[0]
+  assert.ok((listeners.get('session/event')?.length ?? 0) > 0 && onPreStep)
 
   // 写入首条人工消息 + 助手产出，再模拟 2 步完成（尚未到 3 步）
   onEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Refactor module A' }] } })

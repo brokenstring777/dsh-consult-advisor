@@ -24,7 +24,8 @@ import { advisorCardView } from './dsh-go/views.js'
 import { buildCoverageSummary } from './evidence-inventory.js'
 import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
 import { isNoConcerns } from './review.js'
-import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
+import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
+import { readAgentModelSelection } from './tool-visibility.js'
 import { CONFIRM_LABEL } from './consent.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
@@ -240,6 +241,9 @@ export function createTool(
       if (!isNativeTopLevel(agent) || !isPilotPreset(resolvePresetId(ctx, agent), config)) {
         return buildResult('not_applicable', { reason: 'outside_pilot_scope' })
       }
+      if (config.strategy === 'proactive') {
+        return buildResult('not_applicable', { reason: 'proactive_mode_hides_tool', route })
+      }
       if (sessionRoute.enabled === false) {
         return buildResult('not_applicable', { reason: 'advisor_off_for_session' })
       }
@@ -249,7 +253,11 @@ export function createTool(
       if (typeof isLive === 'function' && !isLive(sessionId)) {
         return buildResult('not_applicable', { reason: 'advisor_off' })
       }
-      if (isSameModel(exec.modelSelection, sessionRoute)) {
+      const effectiveModelSelection = exec.modelSelection ?? readAgentModelSelection(agent)
+      if (!matchesMainModel(effectiveModelSelection, config, session)) {
+        return buildResult('not_applicable', { reason: 'outside_main_model_scope', route })
+      }
+      if (isSameModel(effectiveModelSelection, sessionRoute)) {
         return buildResult('not_applicable', { reason: 'same_model_as_main', route })
       }
       const maxFocusCodePoints = resolveMaxFocusCodePoints(config)

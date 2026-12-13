@@ -223,14 +223,25 @@ export function createFinalReviewHook(deps) {
   // 每个会话的审阅计数（按轮号重置）：同一轮最多审 maxFinalReviewsPerTurn 次。
   const reviewCount = new Map()
 
+  const isAuditBlocked = (sessionId, turn, payload) => {
+    if (typeof auditBlocks !== 'function') return false
+    try {
+      // 认领结果未知（返回非 false 或抛错）一律按 fail-closed 让位，杜绝双重终态。
+      return auditBlocks(sessionId, turn, payload) !== false
+    } catch (error) {
+      ctx?.logger?.warn?.('consult-advisor: 查询本轮 audit 认领状态失败，普通终审按安全优先让位：%s', String(error))
+      return true
+    }
+  }
+
   return async function onTurnStopping(payload) {
     const agent = payload?.agent
     const signal = payload?.signal
     const turn = payload?.turn
     if (!agent || !agent.session) return
-    // 独立复核接管本轮：让位给它。audit 通道先注册并在同步段 claim，
+    // 独立复核接管本轮（或认领结果未知）：让位给它。audit 通道先注册并在同步段 claim，
     // 同一轮只留一个收尾顾问调用（普通终审不是第四档，也不与复核并行）。
-    if (auditBlocks?.(agent.session.id, turn) === true) {
+    if (isAuditBlocked(agent.session.id, turn, payload)) {
       runtime.noteTurnSkipReason?.(agent.session, 'audit_only')
       void writeDiag('final-review:yield-to-audit', { sessionId: agent.session.id, turn })
       return
@@ -369,6 +380,11 @@ export function createFinalReviewHook(deps) {
         phase: 'final-review',
       })
       const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal)
+      if (isAuditBlocked(sessionId, turn, payload)) {
+        runtime.noteTurnSkipReason?.(agent.session, 'audit_only')
+        void writeDiag('final-review:yield-to-audit', { sessionId, turn, stage: 'after-snapshot' })
+        return
+      }
       const conversation = buildConversation(snapshot.events)
       if (conversation.messages.length === 0) return
       if (config.requireOwnerSource && conversation.userMessages.length === 0) return
