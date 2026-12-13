@@ -81,8 +81,8 @@ const index = {
   format: 1,
   title: { en: 'DSH Consultant Advisor', zh: 'DSH 顾问模式' },
   description: {
-    en: 'The dsh-consult-advisor plugin: a read-only second model that reviews the whole conversation and returns written advice.',
-    zh: 'dsh-consult-advisor 插件：只读的第二个模型，复核完整对话并给出书面建议。',
+    en: 'The dsh-consult-advisor plugin: a read-only second model that reviews conversation context and returns written advice.',
+    zh: 'dsh-consult-advisor 插件：只读的第二个模型，复核对话上下文并给出书面建议。',
   },
   metadata: {
     categories: {
@@ -97,8 +97,8 @@ const index = {
       name: pkg.name,
       title: { en: 'Consult advisor', zh: '顾问' },
       description: {
-        en: 'Pair any two models as a main model plus an independent advisor. The advisor reads the whole conversation and only returns written advice; the main model still verifies and delivers.',
-        zh: '把任意两个模型组成「主力 + 顾问」搭档。顾问只读完整对话并给出书面建议，主模型自行核验并完成交付。',
+        en: 'Pair any two models as a main model plus an independent advisor. The advisor reviews conversation context (bounded by byte budget and compaction) and only returns written advice; the main model still verifies and delivers.',
+        zh: '把任意两个模型组成「主力 + 顾问」搭档。顾问只读对话上下文（按字节预算裁剪/压缩）并给出书面建议，主模型自行核验并完成交付。',
       },
       icon: 'icons/consult-advisor.svg',
       author: pkg.author,

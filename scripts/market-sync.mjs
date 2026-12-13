@@ -38,10 +38,52 @@ const checkOnly = args.includes('--check-only')
 const noWait = args.includes('--no-wait')
 const noRemoteVerify = args.includes('--no-remote-verify')
 const requireRemote = args.includes('--require-remote')
+const skipGitHeadCheck = args.includes('--skip-git-head-check')
 const outAt = args.indexOf('--out')
 const outFile = outAt >= 0 ? resolve(ROOT, args[outAt + 1]) : null
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+/**
+ * 校验 npm packument 是否已真实发布目标版本，防止两类假绿：
+ *   1. 目标版本在 npm 上根本不存在；
+ *   2. 同号假绿：忘记 bump 版本号时，npm 上已存在的同名版本实际对应更早的 gitHead。
+ * @param {object} body npm packument JSON。
+ * @param {string} expectedVersion 目标版本号（package.json.version）。
+ * @param {{localGitHead?: string}} [options] 可选本地 git HEAD 哈希。
+ * @returns {{ok: boolean, reason?: string, publishedAt?: string, latest?: string, remoteGitHead?: string}}
+ */
+export function verifyNpmPublishedVersion(body, expectedVersion, options = {}) {
+  const versionEntry = body?.versions?.[expectedVersion]
+  const publishedAt = body?.time?.[expectedVersion]
+  if (!versionEntry || typeof publishedAt !== 'string') {
+    return { ok: false, reason: `version ${expectedVersion} absent on npm` }
+  }
+  const remoteGitHead = typeof versionEntry.gitHead === 'string' ? versionEntry.gitHead.trim() : ''
+  const localGitHead = typeof options?.localGitHead === 'string' ? options.localGitHead.trim() : ''
+  if (localGitHead !== '' && remoteGitHead !== '' && remoteGitHead !== localGitHead) {
+    return {
+      ok: false,
+      reason: `same-version gitHead mismatch (npm=${remoteGitHead.slice(0, 7)}, local=${localGitHead.slice(0, 7)}) — bump package.json version before releasing`,
+      remoteGitHead,
+    }
+  }
+  return {
+    ok: true,
+    publishedAt,
+    latest: body?.['dist-tags']?.latest,
+    ...(remoteGitHead === '' ? {} : { remoteGitHead }),
+  }
+}
+
+function readLocalGitHead() {
+  if (skipGitHeadCheck) return ''
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+}
 
 function run(scriptArgs) {
   return execFileSync(process.execPath, scriptArgs, { cwd: ROOT, encoding: 'utf8' })
@@ -55,21 +97,21 @@ async function packument() {
   return response.json()
 }
 
-async function waitForNpm() {
+async function waitForNpm(localGitHead) {
   const deadline = Date.now() + (noWait ? 0 : 5 * 60_000)
   let lastIssue = ''
   while (true) {
     const body = await packument()
-    const publishedAt = body?.time?.[pkg.version]
-    if (body?.versions?.[pkg.version] && typeof publishedAt === 'string') {
-      return { publishedAt, latest: body['dist-tags']?.latest }
+    const check = verifyNpmPublishedVersion(body, pkg.version, { localGitHead })
+    if (check.ok) {
+      return { publishedAt: check.publishedAt, latest: check.latest }
     }
-    lastIssue = `version ${pkg.version} absent`
-    // 任何模式下，查完仍看不到版本就必须失败：绝不能在“npm 上没这个版本”时产出交接清单。
-    if (Date.now() >= deadline || noWait) {
+    lastIssue = check.reason ?? `version ${pkg.version} absent`
+    // 同号但 gitHead 不匹配不会靠等待自动修复，直接报错退出防止假绿。
+    if (lastIssue.includes('gitHead mismatch') || Date.now() >= deadline || noWait) {
       throw new Error(
-        `${pkg.name}@${pkg.version} is not visible on ${REGISTRY} (${lastIssue}); ` +
-          'wait for npm propagation or run this after the Publish workflow succeeds',
+        `${pkg.name}@${pkg.version} failed npm verification on ${REGISTRY} (${lastIssue}); ` +
+          'wait for npm propagation or run this after bumping version and publishing',
       )
     }
     process.stdout.write(`consult-advisor: waiting for npm ${pkg.version} ...\n`)
@@ -77,77 +119,79 @@ async function waitForNpm() {
   }
 }
 
-const npm = await waitForNpm()
-if (npm.latest !== pkg.version) {
-  process.stderr.write(
-    `consult-advisor: warning: npm dist-tags.latest=${npm.latest ?? '(none)'} but package.json=${pkg.version}\n`,
-  )
-}
-
-if (!checkOnly) process.stdout.write(run(['scripts/build-index.mjs']))
-process.stdout.write(run(['scripts/check-index.mjs', INDEX_URL]))
-
-/**
- * 线上核验：Pages 索引是否已经指向本次版本。Pages 部署有延迟，重试几次。
- * @returns {Promise<{ok: boolean, detail: string, skipped?: boolean}>}
- */
-async function verifyRemoteIndex() {
-  if (noRemoteVerify) return { ok: false, detail: '已用 --no-remote-verify 跳过', skipped: true }
-  const attempts = 6
-  for (let i = 1; i <= attempts; i++) {
-    try {
-      const response = await fetch(INDEX_URL, { headers: { accept: 'application/json', 'cache-control': 'no-cache' } })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const index = await response.json()
-      const plugin = index?.plugins?.find((p) => p.name === pkg.name)
-      const versions = (plugin?.versions ?? []).map((v) => v.version)
-      const latest = versions.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1)
-      const source = (plugin?.versions ?? []).find((v) => v.version === latest)?.source?.type
-      // git source 与 npm source 都是合法可安装的安装目标；核验只要求线上指向本次版本。
-      if (latest === pkg.version) {
-        return { ok: true, detail: `${latest} (source=${source ?? '(none)'})` }
-      }
-      process.stdout.write(
-        `consult-advisor: remote index still at ${latest ?? '(none)'} source=${source ?? '(none)'} (attempt ${i}/${attempts})\n`,
-      )
-    } catch (error) {
-      process.stdout.write(`consult-advisor: remote index fetch failed: ${error?.message ?? error} (attempt ${i}/${attempts})\n`)
-    }
-    if (i < attempts) await sleep(10_000)
+async function main() {
+  const localGitHead = readLocalGitHead()
+  const npm = await waitForNpm(localGitHead)
+  if (npm.latest !== pkg.version) {
+    process.stderr.write(
+      `consult-advisor: warning: npm dist-tags.latest=${npm.latest ?? '(none)'} but package.json=${pkg.version}\n`,
+    )
   }
-  return { ok: false, detail: 'Pages 索引未在新版本发布后指向本次版本（检查 pages.yml 是否已随 main 提交部署）' }
-}
 
-const remote = await verifyRemoteIndex()
-if (!remote.ok && !remote.skipped) {
-  const message = `consult-advisor: 线上索引核验未通过：${remote.detail}`
-  if (requireRemote) throw new Error(message)
-  process.stderr.write(`${message}（仅警告；加 --require-remote 可让 CI 失败）\n`)
-}
-const remoteLine = remote.skipped
-  ? `- [ ] GitHub Pages 线上索引核验：${remote.detail}`
-  : `- [${remote.ok ? 'x' : ' '}] GitHub Pages 线上索引核验：${remote.detail}`
+  if (!checkOnly) process.stdout.write(run(['scripts/build-index.mjs']))
+  process.stdout.write(run(['scripts/check-index.mjs', INDEX_URL]))
 
-const tag = `v${pkg.version}`
-const npmPage = `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`
-const tarball = `${REGISTRY.replace(/\/$/, '')}/${pkg.name}/-/${pkg.name}-${pkg.version}.tgz`
-const releaseUrl = `https://github.com/${REPO}/releases/tag/${tag}`
-const compareUrl = `https://github.com/${REPO}/releases`
-const generatedAt = new Date().toISOString()
+  /**
+   * 线上核验：Pages 索引是否已经指向本次版本。Pages 部署有延迟，重试几次。
+   * @returns {Promise<{ok: boolean, detail: string, skipped?: boolean}>}
+   */
+  async function verifyRemoteIndex() {
+    if (noRemoteVerify) return { ok: false, detail: '已用 --no-remote-verify 跳过', skipped: true }
+    const attempts = 6
+    for (let i = 1; i <= attempts; i++) {
+      try {
+        const response = await fetch(INDEX_URL, { headers: { accept: 'application/json', 'cache-control': 'no-cache' } })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const index = await response.json()
+        const plugin = index?.plugins?.find((p) => p.name === pkg.name)
+        const versions = (plugin?.versions ?? []).map((v) => v.version)
+        const latest = versions.sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1)
+        const source = (plugin?.versions ?? []).find((v) => v.version === latest)?.source?.type
+        // git source 与 npm source 都是合法可安装的安装目标；核验只要求线上指向本次版本。
+        if (latest === pkg.version) {
+          return { ok: true, detail: `${latest} (source=${source ?? '(none)'})` }
+        }
+        process.stdout.write(
+          `consult-advisor: remote index still at ${latest ?? '(none)'} source=${source ?? '(none)'} (attempt ${i}/${attempts})\n`,
+        )
+      } catch (error) {
+        process.stdout.write(`consult-advisor: remote index fetch failed: ${error?.message ?? error} (attempt ${i}/${attempts})\n`)
+      }
+      if (i < attempts) await sleep(10_000)
+    }
+    return { ok: false, detail: 'Pages 索引未在新版本发布后指向本次版本（检查 pages.yml 是否已随 main 提交部署）' }
+  }
 
-const issueBody = [
-  `插件名：\`${pkg.name}\` / \`${tag}\``,
-  `npm：${npmPage}`,
-  `自有市场索引：${INDEX_URL}`,
-  `仓库：https://github.com/${REPO}`,
-  `兼容范围：\`engines.dsh = ${pkg.engines.dsh}\``,
-  '',
-  '简介：主力模型 + 独立顾问模型，顾问只读完整对话并给出书面建议，主模型核验后交付。',
-  '',
-  '仓库已声明 `dsh.bundle`，索引符合 DSH plugin market format 1，已通过 `scripts/check-index.mjs` 校验。',
-].join('\n')
+  const remote = await verifyRemoteIndex()
+  if (!remote.ok && !remote.skipped) {
+    const message = `consult-advisor: 线上索引核验未通过：${remote.detail}`
+    if (requireRemote) throw new Error(message)
+    process.stderr.write(`${message}（仅警告；加 --require-remote 可让 CI 失败）\n`)
+  }
+  const remoteLine = remote.skipped
+    ? `- [ ] GitHub Pages 线上索引核验：${remote.detail}`
+    : `- [${remote.ok ? 'x' : ' '}] GitHub Pages 线上索引核验：${remote.detail}`
 
-const checklist = `# ${pkg.name}@${pkg.version} 市场同步材料
+  const tag = `v${pkg.version}`
+  const npmPage = `https://www.npmjs.com/package/${pkg.name}/v/${pkg.version}`
+  const tarball = `${REGISTRY.replace(/\/$/, '')}/${pkg.name}/-/${pkg.name}-${pkg.version}.tgz`
+  const releaseUrl = `https://github.com/${REPO}/releases/tag/${tag}`
+  const compareUrl = `https://github.com/${REPO}/releases`
+  const generatedAt = new Date().toISOString()
+
+  const issueBody = [
+    `插件名：\`${pkg.name}\` / \`${tag}\``,
+    `npm：${npmPage}`,
+    `自有市场索引：${INDEX_URL}`,
+    `仓库：https://github.com/${REPO}`,
+    `兼容范围：\`engines.dsh = ${pkg.engines.dsh}\``,
+    '',
+    '简介：主力模型 + 独立顾问模型，顾问只读对话上下文并给出书面建议，主模型核验后交付。',
+    '',
+    '仓库已声明 `dsh.bundle`，索引符合 DSH plugin market format 1，已通过 `scripts/check-index.mjs` 校验。',
+  ].join('\n')
+
+  const checklist = `# ${pkg.name}@${pkg.version} 市场同步材料
 
 生成时间：${generatedAt}
 
@@ -194,10 +238,16 @@ dsh plugin --profile scratch-verify add ${pkg.name}@${pkg.version}
 \`\`\`
 `
 
-if (outFile) {
-  mkdirSync(dirname(outFile), { recursive: true })
-  writeFileSync(outFile, checklist, 'utf8')
-  process.stdout.write(`consult-advisor: wrote ${outFile}\n`)
-} else {
-  process.stdout.write(checklist)
+  if (outFile) {
+    mkdirSync(dirname(outFile), { recursive: true })
+    writeFileSync(outFile, checklist, 'utf8')
+    process.stdout.write(`consult-advisor: wrote ${outFile}\n`)
+  } else {
+    process.stdout.write(checklist)
+  }
+}
+
+const isMain = typeof process.argv[1] === 'string' && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
+  await main()
 }
