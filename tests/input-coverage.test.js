@@ -15,6 +15,7 @@ import { normalizeConfig } from '../src/config.js'
 import { computeEvidenceBudget, resolveRouteCapacity } from '../src/context-budget.js'
 import { boundSessionEvents, buildConversation } from '../src/conversation.js'
 import { createDecisionLog } from '../src/decision-log.js'
+import { prepareDispatch } from '../src/dispatch.js'
 import { advisorCardView } from '../src/dsh-go/views.js'
 import { allocateDynamicBudget, buildCoverageSummary, buildEvidenceInventory, HARD_MAX_SINGLE_ITEM_BYTES } from '../src/evidence-inventory.js'
 import { verifyGitSourceConsistency } from '../scripts/check-index.mjs'
@@ -1139,8 +1140,8 @@ test('深度回归：早期巨量日志耗尽累计扫描上限时仍保住首�
   assert.ok(synthText.includes('batch finding condensed for synthesis'))
 })
 
-test('深度回归：final-review 受控多批准确分账，audit 切换更小窗口备用路由时重算且保持盲审隔离', async () => {
-  // 1) final-review 开启 multiBatchEnabled 对 300 KB 必要证据执行多批并准确分账
+test('深度回归：final-review 不继承 tool 多批开关，audit 切换更小窗口备用路由时重算且保持盲审隔离', async () => {
+  // 1) final-review 即使开启 tool 的 multiBatchEnabled 也保持单批收尾复核
   const text300k = Array.from({ length: 150 }, (_, i) => `Section ${i}: ${'k'.repeat(2000)}`).join('\n')
   const frEvents = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
@@ -1183,11 +1184,11 @@ test('深度回归：final-review 受控多批准确分账，audit 切换更小�
     signal: new AbortController().signal,
     turn: 1,
   })
-  assert.ok(frCtx.sent.length >= 3, 'final-review 多批应拆分为多批 + 1 次综合')
+  assert.equal(frCtx.sent.length, 1, 'final-review 不得继承 tool 多批开关，只能单批派发')
   assert.equal(injected.length, 1)
   const frUsage = frRuntime.sessionUsageOf('s-fr-batch')
-  assert.equal(frUsage.totalCalls, frCtx.sent.length, 'final-review 多批账本调用次数必须等于真实派发次数')
-  assert.equal(frUsage.totalTokens, frCtx.sent.length * 900, 'final-review 多批账本绝不双计 chunk token')
+  assert.equal(frUsage.totalCalls, 1, 'final-review 单批账本调用次数必须为一次')
+  assert.equal(frUsage.totalTokens, 900, 'final-review 单批账本只记录一次实际用量')
 
   // 2) audit 切换到更小窗口备用路由时重新按新窗口重算、二次确认且保持盲审隔离（不泄露主答）
   const auditConfirmNotices = []
@@ -1313,6 +1314,58 @@ test('P0-1 回归：未闭合 XML 凭据标签洪泛线性复杂度 + 结构化�
   assert.ok(rejected.plannedBatches > 4)
   assert.equal(rejected.batches, undefined, '拒绝时不得渲染 batches')
   assert.ok(planMs < 500, `超批数规划拒绝应快速返回，实际 ${planMs.toFixed(1)}ms`)
+})
+
+test('仅一批证据加综合也须确认，确认期间重试上限变化使计划失效', async () => {
+  const messages = [{ role: 'tool', name: 'write', content: 'evidence' }]
+  const inventory = buildEvidenceInventory(messages, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
+  const plan = maxChunkRetries => planMultiBatchReview({
+    inventory, sanitizedMessages: messages, effectiveConversationBytes: 8000, maxChunkRetries,
+    maxBatches: 1, phase: 'final', advisorMode: 'review', maxOutputTokens: 512,
+  })
+  const batchPlan = plan(1)
+  assert.equal(batchPlan.plannedCalls, 2)
+  const outbound = { payloadText: 'single', images: [] }
+  const exec = makeExec()
+  const options = {
+    ...exec, config: BASE_CONFIG, readConfig: () => BASE_CONFIG,
+    route: { provider: 'openai', model: 'gpt-advisor' },
+    readRoute: () => ({ provider: 'openai', model: 'gpt-advisor' }),
+    outbound, batchPlan, rebuild: async () => ({ ...outbound, batchPlan: plan(2) }),
+    mainModel: { provider: 'deepseek', model: 'main' },
+  }
+  const noAnswerCtx = { ...makeToolCtx({ events: [] }), userQuestions: undefined }
+  assert.equal((await prepareDispatch(noAnswerCtx, options)).reason, 'no_answerer')
+  assert.equal((await prepareDispatch(makeToolCtx({ events: [] }), options)).status, 'stale')
+})
+
+test('关闭普通确认时，分批未获批准零派发，装得下的单包仍可静默发送', async () => {
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '检查' }] } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{}' } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'X'.repeat(16000) }] } } },
+  ]
+  const config = { ...BASE_CONFIG, multiBatchEnabled: true, maxConsultationsPerTurn: 10, maxConversationBytes: 8000 }
+  for (const [reason, answer] of [
+    ['not_selected', () => ({ answers: [{ id: 'consult-advisor-send', selected: ['不发送'] }] })],
+    ['no_answer', () => ({ answers: [] })],
+    ['confirmation_timeout', ({ signal }) => new Promise(resolve => signal.addEventListener('abort', () => resolve()))],
+  ]) {
+    const runtime = createRuntime()
+    const ctx = makeToolCtx({ events, askAnswer: answer })
+    const tool = createTool(ctx, { ...config, confirmationTimeoutMs: 30 }, runtime)
+    const result = await tool.execute({ phase: 'final' }, makeExec(reason))
+    assert.equal(result.reason, reason)
+    assert.equal(result.status, reason === 'confirmation_timeout' ? 'timeout' : 'not_confirmed')
+    assert.equal(ctx.sent.length, 0)
+    assert.equal(runtime.promptCountOf(`${reason}#1`), 1)
+    assert.equal(runtime.requestCountOf(`${reason}#1`), 0)
+  }
+  const ctx = makeToolCtx({ events, askAnswer: () => ({ answers: [] }) })
+  const tool = createTool(ctx, { ...config, maxConversationBytes: 120000 }, createRuntime())
+  assert.equal((await tool.execute({ phase: 'final' }, makeExec())).status, 'ok')
+  assert.equal(ctx.sent.length, 1)
 })
 
 test('P0-2 + P1-5/6 回归：多批确认预览覆盖全部批次、含逐项字节与最坏派发数、且改后指纹拦截', async () => {
@@ -1931,6 +1984,11 @@ test('57f4062 P1-6 回归：无 status 的 {message:"unauthorized"}/forbidden �
     maxChunkRetries: 2,
     maxConsultationsPerTurn: 10,
   }, createRuntime())
+  const noEntry = await toolThrown.execute({ phase: 'final' }, makeExec('s-no-entry'))
+  assert.equal(noEntry.status, 'not_confirmed')
+  assert.equal(noEntry.reason, 'no_answerer')
+  assert.equal(liveThrownCalls, 0)
+  ctxThrown.userQuestions = makeToolCtx({ events }).userQuestions
   const resThrown = await toolThrown.execute({ phase: 'final' }, makeExec('s-unauth-thrown'))
   assert.equal(resThrown.status, 'unavailable')
   assert.equal(liveThrownCalls, 1, '真实抛错 Error("unauthorized") 必须 1 次即停发')

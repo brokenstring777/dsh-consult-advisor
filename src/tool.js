@@ -559,7 +559,7 @@ export function createTool(
           rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
         })
 
-        if (config.confirmBeforeSend) runtime.notePrompt(turnKey)
+        if (config.confirmBeforeSend || batchPlan?.feasible === true) runtime.notePrompt(turnKey)
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
         const batchConfirmNotice = batchPlan
           ? `多批审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次计划调用，最坏物理派发 ${batchPlan.worstCaseDispatches ?? batchPlan.plannedCalls} 次，约 ${batchPlan.estimatedTotalTokens} tokens）。`

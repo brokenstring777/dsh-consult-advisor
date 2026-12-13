@@ -14,7 +14,13 @@ function snapshot(value) {
 
 const fingerprint = pack => payloadHash(JSON.stringify([
   pack.payloadText,
-  Array.isArray(pack.batchPlan?.batches) ? pack.batchPlan.batches.map(b => b.payloadText) : undefined,
+  pack.batchPlan && [
+    pack.batchPlan.planVersion, pack.batchPlan.plannedBatches, pack.batchPlan.plannedCalls,
+    pack.batchPlan.maxRetries, pack.batchPlan.worstCaseDispatches,
+    Array.isArray(pack.batchPlan.batches)
+      ? pack.batchPlan.batches.map(b => [b.batchIndex, b.batchCount, b.payloadText])
+      : undefined,
+  ],
   pack.images, pack.imagesDropped, pack.imagesMissing, pack.payloadTruncated,
 ]))
 
@@ -69,7 +75,8 @@ export async function prepareDispatch(ctx, options) {
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
   const scope = DISPATCH_SCOPE_KEYS.map(key => config[key])
-  const mustConfirm = config.confirmBeforeSend === true || requireConfirm === true
+  // 即使只分出一批证据，仍有一次综合；按计划本身强制确认，普通单包不受影响。
+  const mustConfirm = config.confirmBeforeSend === true || requireConfirm === true || batchPlan?.feasible === true
   const original = mustConfirm ? fingerprint({ ...outbound, batchPlan }) : undefined
   const guard = target => {
     // 任务版本（轮号 / 人工代次 / 策略 epoch）与实际设置先过通道守卫：

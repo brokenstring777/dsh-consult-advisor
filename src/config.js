@@ -39,11 +39,11 @@ export const DEFAULTS = Object.freeze({
   maxConversationBytes: 120000,
   // 上下文覆盖策略（独立于协作模式与 compact/full）：'economy' 经济 / 'smart' 智能 / 'complete' 完整。
   contextStrategy: 'smart',
-  // 受控多批分块审阅开关：默认关闭（严格遵守不经选择不增加调用次数）；开启后超窗必要证据可有界分批+综合。
+  // 受控多批分块审阅开关：仅作用于主动 tool 通道，默认关闭；收尾复核始终单批。
   multiBatchEnabled: false,
-  // 开启多批模式时，单次逻辑审阅允许的最大证据分块批数（不含综合调用，范围 1–16，默认 6）。
+  // tool 多批模式下，单次逻辑审阅允许的最大证据分块批数（不含综合调用，范围 1–16，默认 6）。
   maxBatchesPerReview: 6,
-  // 开启多批模式时，单个失败分块最多补发次数（范围 0–3，默认 1）。
+  // tool 多批模式下，单个失败分块最多补发次数（范围 0–3，默认 1）。
   maxChunkRetries: 1,
   // focus 提问文本上限（去首尾空白后的 Unicode 码点数，允许范围 256–8192，默认 2048；超限显式拒发并回报精确码点数）。
   maxFocusCodePoints: 2048,
