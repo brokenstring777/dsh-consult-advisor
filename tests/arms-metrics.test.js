@@ -9,7 +9,18 @@ import { buildAuditMessage, buildAuditStatusMessage } from '../src/audit.js'
 import { buildProactiveFailureMessage, buildProactiveNoticeMessage } from '../src/proactive.js'
 import { buildFinalReviewMessage, buildReviewFailureMessage } from '../src/final-review.js'
 import { buildResult, renderResult } from '../src/result.js'
-import { advisorOutcome, classifyFailure, classifyTurnEnd, parseDiagLines, summarize } from '../evaluation/arms-metrics.mjs'
+import {
+  advisorOutcome,
+  classifyFailure,
+  classifyTurnEnd,
+  computeCostPerSuccess,
+  computeDirectionalComparison,
+  computeLatencyQuantiles,
+  exactMcNemarTwoSidedP,
+  parseDiagLines,
+  priceCostWithCacheWrite,
+  summarize,
+} from '../evaluation/arms-metrics.mjs'
 
 function frame(sessionId, event) {
   return { method: 'session.event', params: { sessionId, event } }
@@ -481,4 +492,83 @@ test('P0-5 回归：错误/中止结束不得判 PASS；旧记录缺结束原因
   assert.equal(legacy.rows[0].endedReason, 'unknown', '旧记录缺字段必须标 unknown，不得臆断为 budget_timeout')
   assert.equal(legacy.verdict.endedReasons.flash.unknown, 1)
   assert.equal(legacy.verdict.endedReasons.flash.budget_timeout, undefined)
+})
+
+test('Phase 3 五臂评测：方向性翻转 NER、过纠率、题级首轮精确 McNemar、每成功题成本与 cacheWrite 计价', () => {
+  // 1) cacheWrite 四桶计价：缺 cacheWrite 单价且写入 > 0 时失败关闭返回 undefined
+  const bandNoWrite = { input: 2, cacheHit: 0.2, output: 8 }
+  const bandWithWrite = { input: 2, cacheHit: 0.2, cacheWrite: 2.5, output: 8 }
+  assert.ok(Math.abs(priceCostWithCacheWrite({ uncachedInputTokens: 500_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 0, outputTokens: 100_000 }, bandNoWrite) - 2.0) < 1e-9)
+  assert.equal(priceCostWithCacheWrite({ uncachedInputTokens: 100_000, cacheReadTokens: 0, cacheWriteTokens: 100_000, outputTokens: 50_000 }, bandNoWrite), undefined)
+  assert.ok(Math.abs(priceCostWithCacheWrite({ uncachedInputTokens: 100_000, cacheReadTokens: 0, cacheWriteTokens: 200_000, outputTokens: 100_000 }, bandWithWrite) - 1.5) < 1e-9)
+
+  // 2) 精确 McNemar：b=6, c=0 => 2 * 0.5^6 = 1/32 = 0.03125
+  assert.ok(Math.abs(exactMcNemarTwoSidedP(6, 0) - 0.03125) < 1e-12)
+  assert.equal(exactMcNemarTwoSidedP(0, 0), 1)
+  assert.equal(exactMcNemarTwoSidedP(2, 2), 1)
+
+  // 3) 五臂汇总 + 方向性拆解（NER = (fixed - regressed) / nPaired）+ 每成功题成本含失败分子
+  const mk = (task, arm, rep, passed, costCny, advisorCostCny, durationMs, endedReason = 'turn_end') => ({
+    task,
+    arm,
+    rep,
+    model: arm === 'strong' ? 'deepseek-v4-pro' : 'deepseek-v4.1-flash',
+    durationMs,
+    endedReason,
+    usage: { totalTokens: 1000, calls: 2 },
+    costCny,
+    ...(advisorCostCny !== undefined ? { advisorCostCny } : {}),
+    advisor: { initiated: arm.includes('advisor') ? 1 : 0, delivered: arm.includes('advisor') ? 1 : 0 },
+    grade: { passed, truncated: endedReason !== 'turn_end' },
+  })
+
+  const records = [
+    // T1 rep1: F+ fail, F1 pass (W->R)
+    mk('T1', 'flash-plus', 1, false, 0.04, undefined, 20_000),
+    mk('T1', 'flash-advisor', 1, true, 0.02, 0.01, 30_000),
+    mk('T1', 'flash-advisor-random', 1, false, 0.02, 0.01, 35_000),
+    // T1 rep2: 重复运行不应放大题级首轮 McNemar 的 nTasks
+    mk('T1', 'flash-plus', 2, false, 0.04, undefined, 25_000),
+    mk('T1', 'flash-advisor', 2, true, 0.02, 0.01, 28_000),
+    // T2 rep1: F+ pass, F1 fail (R->W 过纠致害)
+    mk('T2', 'flash-plus', 1, true, 0.04, undefined, 15_000),
+    mk('T2', 'flash-advisor', 1, false, 0.02, 0.01, 40_000, 'budget_timeout'),
+    // T3 rep1: both pass (R->R)
+    mk('T3', 'flash-plus', 1, true, 0.04, undefined, 10_000),
+    mk('T3', 'flash-advisor', 1, true, 0.02, 0.01, 20_000),
+  ]
+
+  const summary = summarize(records)
+  assert.equal(summary.verdict.passRate.flashPlus, 0.5)
+  assert.equal(summary.verdict.passRate.flashAdvisor, 0.75)
+  assert.equal(summary.verdict.passRate.flashAdvisorRandom, 0)
+
+  const dir = summary.verdict.directional.advisorVsFlashPlus
+  assert.equal(dir.nPaired, 4)
+  assert.equal(dir.fixed, 2)
+  assert.equal(dir.regressed, 1)
+  assert.equal(dir.bothPass, 1)
+  assert.ok(Math.abs(dir.netErrorReduction - 0.25) < 1e-9)
+  assert.ok(Math.abs(dir.overcorrectionRate - 0.5) < 1e-9)
+  // 题级首轮只有 T1(W->R), T2(R->W), T3(R->R) 共 3 题，不把 T1 rep2 当独立题
+  assert.deepEqual(dir.taskFirstRunMcNemar, { nTasks: 3, fixed: 1, regressed: 1, pValue: 1 })
+
+  // 每成功题成本：F1 4 轮总成本 4 * 0.03 = 0.12，成功 3 轮 => 0.04 CNY/成功题
+  const cpsF1 = summary.verdict.costPerSuccess.flashAdvisor
+  assert.equal(cpsF1.passedRuns, 3)
+  assert.ok(Math.abs(cpsF1.costPerSuccessCny - 0.04) < 1e-9)
+
+  // 缺顾问价时每成功题成本必须失败关闭为 undefined
+  const missingCps = computeCostPerSuccess([mk('T1', 'flash-advisor', 1, true, 0.02, undefined, 10_000)], 'flash-advisor')
+  assert.equal(missingCps.costPerSuccessCny, undefined)
+  assert.equal(missingCps.missingCostRuns, 1)
+
+  // 时延分位与超时率
+  const lat = computeLatencyQuantiles(records, 'flash-advisor')
+  assert.equal(lat.p50Ms, 28_000)
+  assert.equal(lat.p95Ms, 40_000)
+  assert.equal(lat.timeoutRate, 0.25)
+
+  // 确认 computeDirectionalComparison 无配对返回 undefined
+  assert.equal(computeDirectionalComparison(records, 'flash-advisor', 'strong'), undefined)
 })
