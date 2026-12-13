@@ -208,6 +208,8 @@ function createAdvisorSection(deps) {
         fetchStats().then(function (result) {
           if (!live || !result || result.ok !== true || !result.global || typeof result.global !== 'object') return
           setStatsState({ status: 'ready', data: result.global })
+        }).catch(function () {
+          // 轮询瞬态失败静默忽略，不产生未捕获 Promise 拒绝。
         })
       }, 1000)
       return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
@@ -332,6 +334,8 @@ function createAdvisorSection(deps) {
           setStatsState({ status: 'ready', data: result.global })
           return
         }
+        setStatsState({ status: 'unavailable', data: null })
+      }).catch(function () {
         setStatsState({ status: 'unavailable', data: null })
       })
     }

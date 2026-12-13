@@ -299,7 +299,7 @@ test('模型选择面板：主屏含双开关、单列服务/模型入口与直�
   const toggles = view.children[0].children.filter(c => c.type === 'toggle')
   assert.deepEqual(toggles.map(c => [c.label, c.onChange]), [
     ['顾问开关', 'toggle-enabled'],
-    ['交付前审阅', 'toggle-final-review'],
+    ['收尾复核', 'toggle-final-review'],
   ])
   const entryList = view.children[1].children[0]
   assert.equal(entryList.type, 'list')
@@ -931,10 +931,10 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
 
     const frOff = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: false })
     assert.equal(state.finalReview, false)
-    assert.ok(Array.isArray(frOff) && frOff.some(e => e.type === 'toast' && e.text === '交付前审阅：关闭'))
+    assert.ok(Array.isArray(frOff) && frOff.some(e => e.type === 'toast' && e.text === '收尾复核：关闭'))
     const frOn = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: true })
     assert.equal(state.finalReview, true)
-    assert.ok(Array.isArray(frOn) && frOn.some(e => e.type === 'toast' && e.text === '交付前审阅：开启'))
+    assert.ok(Array.isArray(frOn) && frOn.some(e => e.type === 'toast' && e.text === '收尾复核：开启'))
 
     const mefSet = await modelPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: 'xhigh' })
     assert.equal(state.reasoningEffort, 'xhigh')

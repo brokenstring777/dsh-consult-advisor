@@ -42,23 +42,24 @@ window.__ModuleLoader__.load({
         strategyMinimaxHint: '对齐 MiniMax Code 经典节奏：动手前、卡住、换方向、交付前四个节点介入，顾问输出约 300 词精炼三段复核。',
         strategyBreakthrough: '疑难会诊',
         strategyBreakthroughShort: '会诊',
-        strategyBreakthroughHint: '平时零打扰，遇到难题、关键决策、证据冲突或连续失败时请顾问会诊；覆盖编程、论文、PPT、学习等全场景，允许给出推导、结构与关键改法。',
+        strategyBreakthroughHint: '常规直出任务尽量少打扰，遇到难题、关键决策、证据冲突或连续失败时请顾问会诊；适用编程、论文、PPT、方案取舍等常见多步任务，允许给出推导、结构与关键改法。',
         strategyProactive: '定时巡检',
         strategyProactiveShort: '巡检',
         strategyProactiveHint: '对齐 MiniMax Code v3.1.22 主动巡检模式：不交由主模型自主调用，由运行时每隔固定步数自动请顾问审阅进展并注入建议。',
         reviewEverySteps: '巡检间隔',
         reviewEveryStepsHint: '每隔多少步自动请顾问巡检一次（默认 10 步，可填 1–100）。',
-        finalReview: '交付前审阅',
-        finalReviewHint: '回合收尾时由运行时请顾问复核一次；有建议就让主模型改写回复（对齐上游 0.8.5 收尾审阅）。顾问没问题时保持沉默。',
+        finalReview: '收尾复核',
+        finalReviewHint: '回合收尾时由运行时请顾问复核一次（初答可能已显示）；有建议就让主模型补充或改写回复。顾问判断无必改硬伤时保持沉默。',
         finalReviewOn: '已开启',
         finalReviewOff: '已关闭',
         reviewRowTitle: '顾问审阅建议',
         reviewRowPartialTitle: '顾问审阅建议（审阅不完整）',
         reviewRowFailedTitle: '顾问本轮未给出意见',
-        reviewRowAuditTitle: '独立复核意见',
-        reviewRowDispositionTitle: '独立复核处置回执',
+        reviewRowAuditTitle: '独立复核意见（谱系未核实）',
+        reviewRowDispositionTitle: '独立复核处置回执（谱系未核实）',
         reviewRowUnresolved: '未决 {n} 项',
-        reviewRowAllResolved: '全部已回应',
+        reviewRowDisagreed: '分歧未决 {n} 项',
+        reviewRowAllResolved: '已逐项回应',
         reviewRowFailureKind: '原因',
         reviewRowFailureSep: '：',
         reviewActionIgnore: '忽略',
@@ -71,8 +72,8 @@ window.__ModuleLoader__.load({
         reviewTailReceived: '已附顾问审阅意见',
         reviewTailPartial: '已附顾问意见（审阅不完整）',
         reviewTailFailed: '顾问本轮未给出意见',
-        reviewTailAudit: '已附独立复核意见',
-        reviewTailDisposition: '独立复核回执',
+        reviewTailAudit: '已附独立复核意见（谱系未核实）',
+        reviewTailDisposition: '独立复核回执（谱系未核实）',
         reviewTailResponded: '主模型已回应',
         reviewTailFailuresCount: '本轮另有 {n} 次未完成',
         reviewTailShow: '查看建议',
@@ -105,7 +106,7 @@ window.__ModuleLoader__.load({
         statsFailLabel: '失败',
         statsProactiveLabel: '巡检',
         statsSessionsLabel: '会话',
-        statsFinalReview: '交付前审阅',
+        statsFinalReview: '收尾复核',
         statsFinalAdviceLabel: '有建议',
         statsFinalSilentLabel: '无需改',
         statsBudgetStopped: '已达预算上限，顾问已暂停外发',
@@ -155,6 +156,7 @@ window.__ModuleLoader__.load({
         capsuleManageMain: '勾选主模型',
         capsuleMainModelsTitle: '适用主模型',
         capsuleStatsPrefix: '本会话 ',
+        capsuleStatsGlobalPrefix: '全局 ',
         capsuleStatsCalls: ' 次',
         capsuleStatsEmpty: '本会话尚无顾问调用',
         capsuleBudgetStopped: '已达预算上限',
@@ -182,7 +184,7 @@ window.__ModuleLoader__.load({
         privacyTierSummary: '摘要',
         privacyTierFullBrief: '整段对话都发',
         privacyTierSummaryBrief: '只发对话文字',
-        privacyTierSummaryWarn: '摘要档下顾问看不到工具结果、工具参数与图片，交付前审阅可能漏判或误打回；只在你确认对话文字已足够说明问题时使用。',
+        privacyTierSummaryWarn: '摘要档下顾问看不到工具结果、工具参数与图片，收尾复核可能漏判或误打回；只在你确认对话文字已足够说明问题时使用。',
         outboundImagesMutedHint: '摘要档不外发图片，这里的设置暂不生效。',
         redaction: '脱敏与凭据',
         redactionHint: '脱敏会把路径、邮箱等机器标识打码；凭据处理决定正文命中密钥时是打码继续还是整包拦截。',
@@ -240,17 +242,18 @@ window.__ModuleLoader__.load({
         strategyProactiveHint: 'Matches MiniMax Code v3.1.22 proactive mode: the runtime automatically triggers an advisor review every N steps and injects advice into the conversation.',
         reviewEverySteps: 'Review interval',
         reviewEveryStepsHint: 'Run an automatic advisor review every N steps (default 10, range 1–100).',
-        finalReview: 'Final review',
-        finalReviewHint: 'At the end of a turn the runtime asks the advisor once; if there is advice the main model rewrites its reply (matches upstream 0.8.5 final review). The advisor stays silent when there is nothing to say.',
+        finalReview: 'Turn-end review',
+        finalReviewHint: 'At turn end (initial reply may already be visible) the runtime asks the advisor once; if there is advice the main model follows up or rewrites its reply. The advisor stays silent when there is nothing to fix.',
         finalReviewOn: 'On',
         finalReviewOff: 'Off',
         reviewRowTitle: 'Advisor review',
         reviewRowPartialTitle: 'Advisor review (incomplete)',
         reviewRowFailedTitle: 'Advisor gave no advice this turn',
-        reviewRowAuditTitle: 'Independent audit',
-        reviewRowDispositionTitle: 'Audit disposition',
+        reviewRowAuditTitle: 'Independent audit (lineage unverified)',
+        reviewRowDispositionTitle: 'Audit disposition (lineage unverified)',
         reviewRowUnresolved: '{n} unresolved',
-        reviewRowAllResolved: 'all addressed',
+        reviewRowDisagreed: '{n} open disagreement(s)',
+        reviewRowAllResolved: 'all items responded',
         reviewRowFailureKind: 'Reason',
         reviewRowFailureSep: ': ',
         reviewActionIgnore: 'Ignore',
@@ -263,8 +266,8 @@ window.__ModuleLoader__.load({
         reviewTailReceived: 'Advisor review attached',
         reviewTailPartial: 'Advisor advice attached (incomplete review)',
         reviewTailFailed: 'Advisor gave no advice this turn',
-        reviewTailAudit: 'Independent audit attached',
-        reviewTailDisposition: 'Audit disposition',
+        reviewTailAudit: 'Independent audit attached (lineage unverified)',
+        reviewTailDisposition: 'Audit disposition (lineage unverified)',
         reviewTailResponded: 'main model responded',
         reviewTailFailuresCount: '{n} more incomplete this turn',
         reviewTailShow: 'View advice',
@@ -297,7 +300,7 @@ window.__ModuleLoader__.load({
         statsFailLabel: 'failed',
         statsProactiveLabel: 'patrol',
         statsSessionsLabel: 'sessions',
-        statsFinalReview: 'Final review',
+        statsFinalReview: 'Turn-end review',
         statsFinalAdviceLabel: 'advice',
         statsFinalSilentLabel: 'silent',
         statsBudgetStopped: 'Budget cap reached — advisor paused',
@@ -347,6 +350,7 @@ window.__ModuleLoader__.load({
         capsuleManageMain: 'Pick main',
         capsuleMainModelsTitle: 'Target main models',
         capsuleStatsPrefix: 'This chat ',
+        capsuleStatsGlobalPrefix: 'All chats ',
         capsuleStatsCalls: ' calls',
         capsuleStatsEmpty: 'No calls in this chat yet',
         capsuleBudgetStopped: 'Budget cap reached',
@@ -374,7 +378,7 @@ window.__ModuleLoader__.load({
         privacyTierSummary: 'Summary',
         privacyTierFullBrief: 'Whole conversation',
         privacyTierSummaryBrief: 'Conversation text only',
-        privacyTierSummaryWarn: 'In the summary tier the advisor cannot see tool results, tool arguments or images, so the pre-delivery review may miss real problems or push back on the wrong ones. Use it only when the conversation text already says enough.',
+        privacyTierSummaryWarn: 'In the summary tier the advisor cannot see tool results, tool arguments or images, so the turn-end review may miss real problems or push back on the wrong ones. Use it only when the conversation text already says enough.',
         outboundImagesMutedHint: 'The summary tier never sends images, so these settings do not apply.',
         redaction: 'Redaction and secrets',
         redactionHint: 'Redaction masks machine identifiers such as paths and emails; the secret policy decides whether detected credentials are masked or the whole request is blocked.',
@@ -593,6 +597,12 @@ window.__ModuleLoader__.load({
       '.ca-revisionToggle{margin-left:auto;padding:1px 8px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.24));border-radius:999px;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:11.5px;line-height:18px;cursor:pointer}',
       '.ca-revisionToggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1));color:var(--dsw-alias-label-primary,inherit)}',
       '.ca-revisionBody{padding:8px 10px;border-radius:8px;background:var(--dsw-alias-markdown-code-block,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#374151);font-size:12.5px;line-height:18px;white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}',
+      '.ca-activityPanel,.ca-activitySection{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.18));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.04));font-size:11.5px;line-height:16px}',
+      '.ca-activityRow{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}',
+      '.ca-activityPhase,.ca-activityState{display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;font-size:11px;font-weight:500;background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-activityRow[data-activity="quiet"] .ca-activityState{color:var(--dsw-alias-state-warning,#9a6700)}',
+      '.ca-activityMeta{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary,#4b5563);font-variant-numeric:tabular-nums}',
+      '.ca-activityTimeout{color:var(--dsw-alias-state-danger,#b42318);font-size:11px}',
     ].join('')
 
     function ensureCss() {
@@ -1353,6 +1363,8 @@ window.__ModuleLoader__.load({
             fetchStats().then(function (result) {
               if (!live || !result || result.ok !== true || !result.global || typeof result.global !== 'object') return
               setStatsState({ status: 'ready', data: result.global })
+            }).catch(function () {
+              // 轮询瞬态失败静默忽略，不产生未捕获 Promise 拒绝。
             })
           }, 1000)
           return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
@@ -1477,6 +1489,8 @@ window.__ModuleLoader__.load({
               setStatsState({ status: 'ready', data: result.global })
               return
             }
+            setStatsState({ status: 'unavailable', data: null })
+          }).catch(function () {
             setStatsState({ status: 'unavailable', data: null })
           })
         }
@@ -2140,10 +2154,11 @@ window.__ModuleLoader__.load({
             fetchStats(sessionId).then(function (result) {
               if (!live) return
               if (result && result.ok === true) {
-                var target = (result.session && typeof result.session === 'object') ? result.session : result.global
+                var hasSession = Boolean(result.session && typeof result.session === 'object')
+                var target = hasSession ? result.session : result.global
                 if (target && typeof target === 'object') {
                   hasSuccess = true
-                  setStatsState({ status: 'ready', data: target })
+                  setStatsState({ status: 'ready', data: target, scope: hasSession ? 'session' : 'global' })
                 }
               } else if (!hasSuccess) {
                 setStatsState({ status: 'unavailable', data: null })
@@ -2659,7 +2674,8 @@ window.__ModuleLoader__.load({
             capsuleBudgetExceeded = Boolean(statsState.data.budget && statsState.data.budget.exceeded === true)
             var calls = typeof statsState.data.totalCalls === 'number' ? statsState.data.totalCalls : 0
             if (calls > 0) {
-              var parts = [t.capsuleStatsPrefix + calls + t.capsuleStatsCalls]
+              var prefix = statsState.scope === 'global' ? (t.capsuleStatsGlobalPrefix || t.capsuleStatsPrefix) : t.capsuleStatsPrefix
+              var parts = [prefix + calls + t.capsuleStatsCalls]
               if (typeof statsState.data.totalDurationMs === 'number' && statsState.data.totalDurationMs > 0) {
                 parts.push(formatDurationMs(statsState.data.totalDurationMs / calls))
               }
@@ -2785,15 +2801,17 @@ window.__ModuleLoader__.load({
     }
 
     function parseReviewSummaryMeta(summary) {
-      if (typeof summary !== 'string') return { route: '', outcome: 'advice', hasOutcome: false, unresolved: null }
+      if (typeof summary !== 'string') return { route: '', outcome: 'advice', hasOutcome: false, unresolved: null, disagreed: 0 }
       var routeMatch = summary.match(/route=([^,)\s]+)/)
       var outcomeMatch = summary.match(/outcome=([^,)\s]+)/)
       var unresolvedMatch = summary.match(/unresolved=(\d+)/)
+      var disagreedMatch = summary.match(/disagreed=(\d+)/)
       return {
         route: routeMatch ? routeMatch[1] : '',
         outcome: outcomeMatch ? outcomeMatch[1] : 'advice',
         hasOutcome: outcomeMatch !== null,
         unresolved: unresolvedMatch ? Number(unresolvedMatch[1]) : null,
+        disagreed: disagreedMatch ? Number(disagreedMatch[1]) : 0,
       }
     }
 
@@ -2845,25 +2863,28 @@ window.__ModuleLoader__.load({
       var unresolved = source && typeof source.unresolved === 'number' && Number.isFinite(source.unresolved) && source.unresolved >= 0
         ? Math.floor(source.unresolved)
         : meta.unresolved
+      var disagreed = source && typeof source.disagreed === 'number' && Number.isFinite(source.disagreed) && source.disagreed >= 0
+        ? Math.floor(source.disagreed)
+        : meta.disagreed
       if (structured === 'disposition' || (structured === 'audit' && meta.outcome === 'disposition')) {
-        return { outcome: 'disposition', failureKind: '', unresolved: unresolved }
+        return { outcome: 'disposition', failureKind: '', unresolved: unresolved, disagreed: disagreed }
       }
       if (structured === 'audit') {
-        return { outcome: 'audit', failureKind: '', unresolved: unresolved }
+        return { outcome: 'audit', failureKind: '', unresolved: unresolved, disagreed: 0 }
       }
       if (structured === 'failed' || structured === 'partial' || structured === 'advice' || structured === 'no_concerns') {
-        return { outcome: structured, failureKind: failureKind, unresolved: null }
+        return { outcome: structured, failureKind: failureKind, unresolved: null, disagreed: 0 }
       }
       if (meta.hasOutcome && (meta.outcome === 'failed' || meta.outcome === 'partial' || meta.outcome === 'audit' || meta.outcome === 'disposition')) {
-        return { outcome: meta.outcome, failureKind: failureKind, unresolved: unresolved }
+        return { outcome: meta.outcome, failureKind: failureKind, unresolved: unresolved, disagreed: meta.outcome === 'disposition' ? disagreed : 0 }
       }
       if (failureKind !== '' || (typeof text === 'string' && text.indexOf('</failure>') !== -1)) {
-        return { outcome: 'failed', failureKind: failureKind, unresolved: null }
+        return { outcome: 'failed', failureKind: failureKind, unresolved: null, disagreed: 0 }
       }
       if (typeof text === 'string' && text.indexOf('[Partial review:') !== -1) {
-        return { outcome: 'partial', failureKind: '', unresolved: null }
+        return { outcome: 'partial', failureKind: '', unresolved: null, disagreed: 0 }
       }
-      return { outcome: meta.outcome, failureKind: '', unresolved: null }
+      return { outcome: meta.outcome, failureKind: '', unresolved: null, disagreed: 0 }
     }
 
     /**
@@ -2931,6 +2952,7 @@ window.__ModuleLoader__.load({
             outcome: resolved.outcome,
             failureKind: resolved.failureKind,
             unresolved: resolved.unresolved,
+            disagreed: resolved.disagreed || 0,
             failed: resolved.outcome === 'failed',
             partial: resolved.outcome === 'partial',
             summary: typeof source.summary === 'string' ? source.summary : '',
@@ -3099,6 +3121,9 @@ window.__ModuleLoader__.load({
         var isAudit = outcome === 'audit'
         var isDisposition = outcome === 'disposition'
         var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
+        var disagreed = typeof data.disagreed === 'number' && Number.isFinite(data.disagreed) && data.disagreed > 0
+          ? Math.floor(data.disagreed)
+          : 0
         var bodyText = data.advice || data.summary || ''
         var preview = firstLinePreview(bodyText, 88)
         var titleText = failed
@@ -3110,9 +3135,17 @@ window.__ModuleLoader__.load({
               : isDisposition ? lang.reviewRowDispositionTitle : lang.reviewRowTitle
         var auditBadge = ''
         if ((isAudit || isDisposition) && unresolved !== null) {
-          auditBadge = unresolved > 0
-            ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
-            : (isDisposition ? lang.reviewRowAllResolved : '')
+          var disagreedText = isDisposition && disagreed > 0
+            ? lang.reviewRowDisagreed.replace('{n}', String(disagreed))
+            : ''
+          if (unresolved > 0) {
+            var unresolvedText = lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+            auditBadge = disagreedText !== '' ? (unresolvedText + ' · ' + disagreedText) : unresolvedText
+          } else if (isDisposition) {
+            auditBadge = disagreedText !== ''
+              ? (lang.reviewRowAllResolved + ' · ' + disagreedText)
+              : lang.reviewRowAllResolved
+          }
         }
         var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
         // 「忽略」需要关联令牌（决策 id）；没有令牌就不显示这个按钮——
@@ -3188,8 +3221,9 @@ window.__ModuleLoader__.load({
         data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
         auditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         auditBadge !== '' ? h('span', {
-          className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
+          className: (unresolved > 0 || (isDisposition && disagreed > 0)) ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
           'data-advisor-audit-unresolved': String(unresolved),
+          'data-advisor-audit-disagreed': String(disagreed),
         }, auditBadge) : null,
         failed && failureKind !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         failed && failureKind !== '' ? h('span', {
@@ -3259,6 +3293,9 @@ window.__ModuleLoader__.load({
         var isAudit = outcome === 'audit'
         var isDisposition = outcome === 'disposition'
         var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
+        var disagreed = typeof data.disagreed === 'number' && Number.isFinite(data.disagreed) && data.disagreed > 0
+          ? Math.floor(data.disagreed)
+          : 0
         var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
         // 尾注**不许把失败说成已附意见**：失败与不完整各有自己的口径，
         // 「已按顾问意见修订」这类断言一律不再出现——「之后有助手回复」只说明主模型
@@ -3272,9 +3309,17 @@ window.__ModuleLoader__.load({
               : isDisposition ? lang.reviewTailDisposition : lang.reviewTailReceived
         var tailAuditBadge = ''
         if ((isAudit || isDisposition) && unresolved !== null) {
-          tailAuditBadge = unresolved > 0
-            ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
-            : (isDisposition ? lang.reviewRowAllResolved : '')
+          var tailDisagreedText = isDisposition && disagreed > 0
+            ? lang.reviewRowDisagreed.replace('{n}', String(disagreed))
+            : ''
+          if (unresolved > 0) {
+            var tailUnresolvedText = lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+            tailAuditBadge = tailDisagreedText !== '' ? (tailUnresolvedText + ' · ' + tailDisagreedText) : tailUnresolvedText
+          } else if (isDisposition) {
+            tailAuditBadge = tailDisagreedText !== ''
+              ? (lang.reviewRowAllResolved + ' · ' + tailDisagreedText)
+              : lang.reviewRowAllResolved
+          }
         }
         var respondedText = !failed && responded ? lang.reviewTailResponded : ''
         var failuresChip = failedCount > 0 && !failed
@@ -3293,8 +3338,9 @@ window.__ModuleLoader__.load({
         h('span', { className: 'ca-revisionLabel' }, labelText),
         tailAuditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         tailAuditBadge !== '' ? h('span', {
-          className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-revisionRoute',
+          className: (unresolved > 0 || (isDisposition && disagreed > 0)) ? 'ca-reviewFailureKind' : 'ca-revisionRoute',
           'data-advisor-tail-unresolved': String(unresolved),
+          'data-advisor-tail-disagreed': String(disagreed),
         }, tailAuditBadge) : null,
         respondedText ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         respondedText ? h('span', { className: 'ca-revisionResponded' }, respondedText) : null,

@@ -49,15 +49,17 @@ function extractAdviceBody(text) {
 }
 
 function parseReviewSummaryMeta(summary) {
-  if (typeof summary !== 'string') return { route: '', outcome: 'advice', hasOutcome: false, unresolved: null }
+  if (typeof summary !== 'string') return { route: '', outcome: 'advice', hasOutcome: false, unresolved: null, disagreed: 0 }
   var routeMatch = summary.match(/route=([^,)\s]+)/)
   var outcomeMatch = summary.match(/outcome=([^,)\s]+)/)
   var unresolvedMatch = summary.match(/unresolved=(\d+)/)
+  var disagreedMatch = summary.match(/disagreed=(\d+)/)
   return {
     route: routeMatch ? routeMatch[1] : '',
     outcome: outcomeMatch ? outcomeMatch[1] : 'advice',
     hasOutcome: outcomeMatch !== null,
     unresolved: unresolvedMatch ? Number(unresolvedMatch[1]) : null,
+    disagreed: disagreedMatch ? Number(disagreedMatch[1]) : 0,
   }
 }
 
@@ -109,25 +111,28 @@ function resolveReviewOutcome(source, text) {
   var unresolved = source && typeof source.unresolved === 'number' && Number.isFinite(source.unresolved) && source.unresolved >= 0
     ? Math.floor(source.unresolved)
     : meta.unresolved
+  var disagreed = source && typeof source.disagreed === 'number' && Number.isFinite(source.disagreed) && source.disagreed >= 0
+    ? Math.floor(source.disagreed)
+    : meta.disagreed
   if (structured === 'disposition' || (structured === 'audit' && meta.outcome === 'disposition')) {
-    return { outcome: 'disposition', failureKind: '', unresolved: unresolved }
+    return { outcome: 'disposition', failureKind: '', unresolved: unresolved, disagreed: disagreed }
   }
   if (structured === 'audit') {
-    return { outcome: 'audit', failureKind: '', unresolved: unresolved }
+    return { outcome: 'audit', failureKind: '', unresolved: unresolved, disagreed: 0 }
   }
   if (structured === 'failed' || structured === 'partial' || structured === 'advice' || structured === 'no_concerns') {
-    return { outcome: structured, failureKind: failureKind, unresolved: null }
+    return { outcome: structured, failureKind: failureKind, unresolved: null, disagreed: 0 }
   }
   if (meta.hasOutcome && (meta.outcome === 'failed' || meta.outcome === 'partial' || meta.outcome === 'audit' || meta.outcome === 'disposition')) {
-    return { outcome: meta.outcome, failureKind: failureKind, unresolved: unresolved }
+    return { outcome: meta.outcome, failureKind: failureKind, unresolved: unresolved, disagreed: meta.outcome === 'disposition' ? disagreed : 0 }
   }
   if (failureKind !== '' || (typeof text === 'string' && text.indexOf('</failure>') !== -1)) {
-    return { outcome: 'failed', failureKind: failureKind, unresolved: null }
+    return { outcome: 'failed', failureKind: failureKind, unresolved: null, disagreed: 0 }
   }
   if (typeof text === 'string' && text.indexOf('[Partial review:') !== -1) {
-    return { outcome: 'partial', failureKind: '', unresolved: null }
+    return { outcome: 'partial', failureKind: '', unresolved: null, disagreed: 0 }
   }
-  return { outcome: meta.outcome, failureKind: '', unresolved: null }
+  return { outcome: meta.outcome, failureKind: '', unresolved: null, disagreed: 0 }
 }
 
 /**
@@ -195,6 +200,7 @@ function createAdvisorReviewDefinition() {
         outcome: resolved.outcome,
         failureKind: resolved.failureKind,
         unresolved: resolved.unresolved,
+        disagreed: resolved.disagreed || 0,
         failed: resolved.outcome === 'failed',
         partial: resolved.outcome === 'partial',
         summary: typeof source.summary === 'string' ? source.summary : '',
@@ -363,6 +369,9 @@ function createAdvisorReviewComponents(deps) {
     var isAudit = outcome === 'audit'
     var isDisposition = outcome === 'disposition'
     var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
+    var disagreed = typeof data.disagreed === 'number' && Number.isFinite(data.disagreed) && data.disagreed > 0
+      ? Math.floor(data.disagreed)
+      : 0
     var bodyText = data.advice || data.summary || ''
     var preview = firstLinePreview(bodyText, 88)
     var titleText = failed
@@ -374,9 +383,17 @@ function createAdvisorReviewComponents(deps) {
           : isDisposition ? lang.reviewRowDispositionTitle : lang.reviewRowTitle
     var auditBadge = ''
     if ((isAudit || isDisposition) && unresolved !== null) {
-      auditBadge = unresolved > 0
-        ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
-        : (isDisposition ? lang.reviewRowAllResolved : '')
+      var disagreedText = isDisposition && disagreed > 0
+        ? lang.reviewRowDisagreed.replace('{n}', String(disagreed))
+        : ''
+      if (unresolved > 0) {
+        var unresolvedText = lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+        auditBadge = disagreedText !== '' ? (unresolvedText + ' · ' + disagreedText) : unresolvedText
+      } else if (isDisposition) {
+        auditBadge = disagreedText !== ''
+          ? (lang.reviewRowAllResolved + ' · ' + disagreedText)
+          : lang.reviewRowAllResolved
+      }
     }
     var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
     // 「忽略」需要关联令牌（决策 id）；没有令牌就不显示这个按钮——
@@ -452,8 +469,9 @@ function createAdvisorReviewComponents(deps) {
     data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
     auditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     auditBadge !== '' ? h('span', {
-      className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
+      className: (unresolved > 0 || (isDisposition && disagreed > 0)) ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
       'data-advisor-audit-unresolved': String(unresolved),
+      'data-advisor-audit-disagreed': String(disagreed),
     }, auditBadge) : null,
     failed && failureKind !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     failed && failureKind !== '' ? h('span', {
@@ -523,6 +541,9 @@ function createAdvisorReviewComponents(deps) {
     var isAudit = outcome === 'audit'
     var isDisposition = outcome === 'disposition'
     var unresolved = typeof data.unresolved === 'number' && Number.isFinite(data.unresolved) ? data.unresolved : null
+    var disagreed = typeof data.disagreed === 'number' && Number.isFinite(data.disagreed) && data.disagreed > 0
+      ? Math.floor(data.disagreed)
+      : 0
     var failureKind = typeof data.failureKind === 'string' ? data.failureKind : ''
     // 尾注**不许把失败说成已附意见**：失败与不完整各有自己的口径，
     // 「已按顾问意见修订」这类断言一律不再出现——「之后有助手回复」只说明主模型
@@ -536,9 +557,17 @@ function createAdvisorReviewComponents(deps) {
           : isDisposition ? lang.reviewTailDisposition : lang.reviewTailReceived
     var tailAuditBadge = ''
     if ((isAudit || isDisposition) && unresolved !== null) {
-      tailAuditBadge = unresolved > 0
-        ? lang.reviewRowUnresolved.replace('{n}', String(unresolved))
-        : (isDisposition ? lang.reviewRowAllResolved : '')
+      var tailDisagreedText = isDisposition && disagreed > 0
+        ? lang.reviewRowDisagreed.replace('{n}', String(disagreed))
+        : ''
+      if (unresolved > 0) {
+        var tailUnresolvedText = lang.reviewRowUnresolved.replace('{n}', String(unresolved))
+        tailAuditBadge = tailDisagreedText !== '' ? (tailUnresolvedText + ' · ' + tailDisagreedText) : tailUnresolvedText
+      } else if (isDisposition) {
+        tailAuditBadge = tailDisagreedText !== ''
+          ? (lang.reviewRowAllResolved + ' · ' + tailDisagreedText)
+          : lang.reviewRowAllResolved
+      }
     }
     var respondedText = !failed && responded ? lang.reviewTailResponded : ''
     var failuresChip = failedCount > 0 && !failed
@@ -557,8 +586,9 @@ function createAdvisorReviewComponents(deps) {
     h('span', { className: 'ca-revisionLabel' }, labelText),
     tailAuditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     tailAuditBadge !== '' ? h('span', {
-      className: unresolved > 0 ? 'ca-reviewFailureKind' : 'ca-revisionRoute',
+      className: (unresolved > 0 || (isDisposition && disagreed > 0)) ? 'ca-reviewFailureKind' : 'ca-revisionRoute',
       'data-advisor-tail-unresolved': String(unresolved),
+      'data-advisor-tail-disagreed': String(disagreed),
     }, tailAuditBadge) : null,
     respondedText ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     respondedText ? h('span', { className: 'ca-revisionResponded' }, respondedText) : null,

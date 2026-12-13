@@ -773,7 +773,7 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   assert.ok(gridText.includes('15.0s'))
   assert.ok(gridText.includes('4200 / 680'))
   assert.ok(gridText.includes('custom-gpt/gpt-6.2-sol'))
-  assert.ok(gridText.includes('交付前审阅'))
+  assert.ok(gridText.includes('收尾复核'))
   assert.ok(gridText.includes('1 有建议'))
 
   // 端点 404 时温和降级
@@ -1313,7 +1313,7 @@ test('桌面端胶囊：交付前审阅开关可切换并写入 finalReview=fals
 
   const pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
   assert.ok(pop, 'should render advisor control popover')
-  assert.ok(collectText(pop).join(' ').includes('交付前审阅'), 'popover should label the 交付前审阅 switch')
+  assert.ok(collectText(pop).join(' ').includes('收尾复核'), 'popover should label the 收尾复核 switch')
 
   const sw = findNodes(pop, n => n.type === 'button' && n.props?.['data-final-review'] !== undefined)[0]
   assert.ok(sw, 'should render the 交付前审阅 switch')
@@ -1411,22 +1411,46 @@ test('客户端审阅行与尾注：区分独立复核意见与处置回执、�
     },
   }
 
-  // 1) 独立复核意见行：标题为「独立复核意见」并带「未决 2 项」。
+  // 1) 独立复核意见行：标题带「谱系未核实」并带「未决 2 项」。
   let tree = harness.render(nodeReg.component, { node: auditNode })
   const auditText = collectText(tree).join(' ')
-  assert.ok(auditText.includes('独立复核意见'))
+  assert.ok(auditText.includes('独立复核意见（谱系未核实）'))
   assert.ok(auditText.includes('未决 2 项'))
   harness.unmount()
 
-  // 2) 处置回执行：标题为「独立复核处置回执」，展开后不渲染引用/忽略按钮。
+  // 2) 处置回执行：标题带「谱系未核实」，展开后不渲染引用/忽略按钮；
+  // 且全部已回应但存在 maintain/defer 分歧时，折叠层必须显式标出分歧未决数，不只显示「已逐项回应」。
   tree = harness.render(nodeReg.component, { node: dispNode })
   const dispText = collectText(tree).join(' ')
-  assert.ok(dispText.includes('独立复核处置回执'))
+  assert.ok(dispText.includes('独立复核处置回执（谱系未核实）'))
   assert.ok(dispText.includes('未决 1 项'))
   findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-reviewRowBtn')[0].props.onClick()
   tree = harness.rerender()
   assert.equal(findNodes(tree, n => n.props?.['data-advisor-review-actions'] === 'true').length, 0,
     '处置回执行不得渲染引用/忽略动作栏')
+  harness.unmount()
+
+  const disagreedDispNode = {
+    key: 'node-disp-disagreed',
+    kind: 'advisor-review',
+    anchorSeq: 18,
+    data: {
+      id: 'disp-disagreed',
+      seq: 18,
+      route: 'custom-gpt/gpt-6.2-sol',
+      outcome: 'disposition',
+      unresolved: 0,
+      disagreed: 2,
+      decisionId: '',
+      summary: 'Advisor independent audit (outcome=disposition, unresolved=0, disagreed=2, route=custom-gpt/gpt-6.2-sol)',
+      advice: '- R1 maintain\n- R2 defer\nOpen disagreements (maintain/defer): 2 of 2.\nUnresolved: 0 of 2.',
+    },
+  }
+  tree = harness.render(nodeReg.component, { node: disagreedDispNode })
+  const disagreedText = collectText(tree).join(' ')
+  assert.ok(disagreedText.includes('已逐项回应'), `应标明已逐项回应，实际：${disagreedText}`)
+  assert.ok(disagreedText.includes('分歧未决 2 项'), `maintain/defer 时折叠层必须显示未决分歧数，实际：${disagreedText}`)
+  assert.ok(!disagreedText.includes('全部已回应'), '不得沿用易误导的「全部已回应」旧文案')
   harness.unmount()
 
   // 3) 尾注：意见行 → 主模型回应 → 回执行，尾注应显「独立复核回执 · 未决 1 项 · 主模型已回应」。

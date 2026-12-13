@@ -144,7 +144,7 @@ export function createDshGoHost(deps) {
     return effects
   }
 
-  /** 切换交付前审阅开关并同步刷新双面板。 */
+  /** 切换收尾复核开关并同步刷新双面板。 */
   const setFinalReview = async (nextFinalReview, extraRefreshId) => {
     const ok = await writeGlobal({ finalReview: nextFinalReview })
     notifyConfigChanged()
@@ -154,7 +154,7 @@ export function createDshGoHost(deps) {
     }
     effects.push({
       type: 'toast',
-      text: ok ? `交付前审阅：${nextFinalReview ? '开启' : '关闭'}` : '保存失败，请重试',
+      text: ok ? `收尾复核：${nextFinalReview ? '开启' : '关闭'}` : '保存失败，请重试',
     })
     return effects
   }

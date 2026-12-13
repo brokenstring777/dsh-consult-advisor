@@ -236,7 +236,7 @@ export function advisorPanelView(config, stats, globalStats) {
     ['本会话调用', formatCount(s.totalCalls)],
     ['成功 / 失败', `${formatCount(s.okCalls)} / ${formatCount(s.failedCalls)}`],
     ['巡检次数', formatCount(s.proactiveCalls)],
-    ['交付前审阅', formatCount(s.finalReviewCalls)],
+    ['收尾复核', formatCount(s.finalReviewCalls)],
     ['审阅有建议', formatCount(s.finalReviewAdvices)],
     ['顾问 tokens', formatCount(s.totalTokens)],
     ['主模型 tokens', formatCount(s.mainTotalTokens)],
@@ -309,7 +309,7 @@ export function advisorPanelView(config, stats, globalStats) {
       },
       {
         type: 'text',
-        text: '交付前审阅',
+        text: '收尾复核',
         tone: 'muted',
       },
       {
@@ -317,7 +317,7 @@ export function advisorPanelView(config, stats, globalStats) {
         id: 'advisor-final-review',
         selected: config.finalReview === false ? 'off' : 'on',
         options: [
-          { label: '开启', description: '回合收尾时由运行时请顾问复核一次，有建议就让主模型改写回复', value: 'on' },
+          { label: '开启', description: '回合收尾时由运行时请顾问复核一次（初答可能已显示），有建议就让主模型补充或改写回复', value: 'on' },
           { label: '关闭', description: '只在主模型自己主动询问时才会请顾问', value: 'off' },
         ],
       },
@@ -607,7 +607,7 @@ export function advisorModelPickerView(config, groups, options = {}) {
         },
         {
           type: 'toggle',
-          label: '交付前审阅',
+          label: '收尾复核',
           bind: 'data.finalReview',
           value: finalReviewOn,
           onChange: 'toggle-final-review',

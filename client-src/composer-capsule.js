@@ -143,10 +143,11 @@ function createAdvisorCapsule(deps) {
         fetchStats(sessionId).then(function (result) {
           if (!live) return
           if (result && result.ok === true) {
-            var target = (result.session && typeof result.session === 'object') ? result.session : result.global
+            var hasSession = Boolean(result.session && typeof result.session === 'object')
+            var target = hasSession ? result.session : result.global
             if (target && typeof target === 'object') {
               hasSuccess = true
-              setStatsState({ status: 'ready', data: target })
+              setStatsState({ status: 'ready', data: target, scope: hasSession ? 'session' : 'global' })
             }
           } else if (!hasSuccess) {
             setStatsState({ status: 'unavailable', data: null })
@@ -662,7 +663,8 @@ function createAdvisorCapsule(deps) {
         capsuleBudgetExceeded = Boolean(statsState.data.budget && statsState.data.budget.exceeded === true)
         var calls = typeof statsState.data.totalCalls === 'number' ? statsState.data.totalCalls : 0
         if (calls > 0) {
-          var parts = [t.capsuleStatsPrefix + calls + t.capsuleStatsCalls]
+          var prefix = statsState.scope === 'global' ? (t.capsuleStatsGlobalPrefix || t.capsuleStatsPrefix) : t.capsuleStatsPrefix
+          var parts = [prefix + calls + t.capsuleStatsCalls]
           if (typeof statsState.data.totalDurationMs === 'number' && statsState.data.totalDurationMs > 0) {
             parts.push(formatDurationMs(statsState.data.totalDurationMs / calls))
           }
