@@ -25,6 +25,21 @@ permissions:
   contents: read
 
 jobs:
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: '8.28.0'
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+
   pack:
     runs-on: ubuntu-latest
     outputs:
@@ -33,11 +48,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify the tag matches package.json
         id: verify
         run: |
@@ -60,7 +76,7 @@ jobs:
           path: '*.tgz'
 
   publish:
-    needs: pack
+    needs: [pack, secrets]
     runs-on: ubuntu-latest
     # npm 发布串行化，避免两个版本同时抢 registry 锁。
     # 不声明 environment：Trusted Publisher 在 npm 侧若留空环境名，这里也必须留空，
@@ -70,6 +86,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
@@ -100,8 +118,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   release:
-    # 只依赖 pack：npm 尚未配置身份时，Release 仍然照常产出（市场条目依赖它）。
-    needs: [pack]
+    # 只依赖 pack 与 secrets：npm 尚未配置身份时，Release 仍然照常产出（市场条目依赖它）。
+    needs: [pack, secrets]
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
