@@ -375,8 +375,9 @@ export function apply(ctx, rawConfig) {
             const stuck = runtime.stuckStateOf(session, config)
             if (!stuck) return ''
             const text = stuckNudge(stuck)
-            if (text !== '') runtime.noteStuckNudgeInjected?.(session)
-            return text
+            if (text === '') return ''
+            const recorded = runtime.noteStuckNudgeInjected?.(session, stuck)
+            return recorded === false ? '' : text
           },
         })
       }

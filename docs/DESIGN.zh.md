@@ -206,5 +206,5 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 
 ### 状态
 
-- 已合入 `main` 并通过实机验收——尚未发版。
+- 已合入 `main` 并随 `v0.10.0` 正式发版（`v0.11.0` 已在此基础上继续演进）。
 - 离线单测 630/630（`tests/audit.test.js` 39 条），覆盖登记流程、回合收尾独立分流与普通收尾复核让位、确定性证据包及其版本（含 `summary` 档、图片剥离、窗口裁剪与 `agy_tool` 桥接拆包）、强制确认预览下限、严格 `audit-v1` 契约与处置回执校验（空理由/包外引用拒收与未决分歧展示）、隔离口径判定、宿主事件回调重入 `session.append` 退微任务，以及核心未完成路径与改题作废边界；并已通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机端到端验收（`HOST_SCHEMA_ERRORS: 0`）。

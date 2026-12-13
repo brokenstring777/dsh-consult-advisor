@@ -17,7 +17,7 @@
  *
  * 追加三种记录：
  *   - `{ kind: 'decision', ... }`：一次顾问介入的结局；
- *   - `{ kind: 'response', id, response }`：这条建议后来**有没有被采纳**；
+ *   - `{ kind: 'response', id, response, disposition? }`：建议后的行为证据或明确处置；
  *   - `{ kind: 'delivery', id, state }`：这条建议**送没送到**主模型
  *     （`committed` 已提交 / `confirmed` 会话事件确认 / `failed` 提交失败）。
  *     「顾问给出了建议」不等于「主模型收到了建议」，两者必须分开记。
@@ -36,6 +36,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize } from 'node:path'
+import { DISPOSITIONS, RESPONSE } from './adoption.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { BATCH_SKIP_REASONS } from './result.js'
@@ -170,6 +171,7 @@ const LOG_NUDGE_EXPOSURE = new Set(['injected', 'candidate_only', 'none', 'unkno
 const LOG_CONTEXT_MODES = new Set(['full', 'compact'])
 const LOG_WORK_UNITS = new Set(['tools', 'activity'])
 const LOG_RESPONSES = new Set(['write', 'rewrite', 'none'])
+const LOG_EVIDENCE = new Set(Object.values(RESPONSE))
 const LOG_DELIVERY_STATES = new Set(['committed', 'confirmed', 'failed'])
 const LOG_DELIVERY_REASONS = new Set(['no_inject_api', 'inject_failed'])
 const LOG_DELIVERY_CLASSES = new Set(['final', 'answer', 'interim', 'none'])
@@ -388,8 +390,11 @@ export function sanitizeLogEntry(entry, ts) {
     const out = { ts: baseTs, kind: 'response' }
     if (id !== undefined) out.id = id
     if (sessionId !== undefined) out.sessionId = sessionId
-    const response = enumOf(entry.response, LOG_RESPONSES)
+    const response = enumOf(entry.response, LOG_EVIDENCE)
     if (response !== undefined) out.response = response
+    if (response === RESPONSE.EXPLICIT_DISPOSITION && DISPOSITIONS.includes(entry.disposition)) {
+      out.disposition = entry.disposition
+    }
     if (day !== undefined) out.day = day
     return out
   }
@@ -476,6 +481,16 @@ export function sanitizeLogEntry(entry, ts) {
     if (deliveryClass !== undefined) out.deliveryClass = deliveryClass
     out.nudgeInjected = nonNegInt(entry.nudgeInjected) ?? 0
     out.nudgeFollowed = nonNegInt(entry.nudgeFollowed) ?? 0
+    // 缺失成功计数代表旧口径，不能补成零混入新响应率。
+    for (const key of ['nudgeSucceeded', 'totalSteps', 'firstSolveStep', 'shadowScore', 'shadowPeak', 'shadowSteps', 'shadowWeak', 'shadowStrong']) {
+      const value = nonNegInt(entry[key])
+      if (value !== undefined) out[key] = value
+    }
+    const shadowSignal = enumOf(entry.shadowSignal, new Set(['weak', 'strong', 'none']))
+    if (shadowSignal !== undefined) out.shadowSignal = shadowSignal
+    if (Array.isArray(entry.solveSteps)) {
+      out.solveSteps = entry.solveSteps.slice(0, 128).map(step => nonNegInt(step)).filter(step => step !== undefined)
+    }
     if (typeof entry.declined === 'boolean') out.declined = entry.declined
     const skipReason = enumOf(entry.skipReason, LOG_SKIP_REASONS)
     if (skipReason !== undefined) out.skipReason = skipReason

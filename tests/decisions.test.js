@@ -214,39 +214,78 @@ test('决策日志：保留输入截断的结构化原因，但不落原文或�
   }
 })
 
-test('采纳推断：写类工具调用算采纳，只读工具不算', () => {
+test('采纳推断：只有同一验证器从明确失败转为通过，才记一次验证改善', () => {
+  const tracker = createAdoptionTracker()
+  const check = (id, outcome, key = 'a') => {
+    tracker.observeToolCall('s1', 'pwsh', { command: 'npm test' }, { callId: id, verifierKey: key })
+    tracker.observeToolResult('s1', { callId: id, outcome })
+  }
+  check('before', 'failed')
+  tracker.note('s1', { id: 'd-1' })
+  check('other', 'passed', 'b')
+  check('uncertain', 'unknown')
+  check('again', 'failed')
+  tracker.note('s1', { id: 'd-2' })
+  check('rerun', 'passed')
+  tracker.note('s1', { id: 'd-3' })
+  check('green', 'passed')
+  assert.deepEqual(tracker.settle('s1').map(r => r.response), ['unobserved', 'verified_after_advice', 'unobserved'])
+})
+
+test('采纳推断：慢验证的过期通过结果不吞掉更新的失败基线', () => {
+  const tracker = createAdoptionTracker()
+  const start = callId => tracker.observeToolCall('s1', 'pwsh', {}, { callId, verifierKey: 'a' })
+  const finish = (callId, outcome) => tracker.observeToolResult('s1', { callId, outcome })
+  start('before')
+  finish('before', 'failed')
+  tracker.note('s1', { id: 'old' })
+  start('slow')
+  start('newer')
+  finish('newer', 'failed')
+  finish('slow', 'passed')
+  tracker.note('s1', { id: 'new' })
+  start('after')
+  finish('after', 'passed')
+  assert.deepEqual(tracker.settle('s1').map(r => r.response), ['unobserved', 'verified_after_advice'])
+})
+
+test('采纳推断：仅写操作在结算时标为 mutated_unverified', () => {
   const tracker = createAdoptionTracker({ now: () => 1 })
   tracker.note('s1', { id: 'd-1', channel: CHANNEL.TOOL })
-  assert.equal(tracker.observeToolCall('s1', 'read', {}).length, 0, '只读工具不应算采纳')
-  assert.equal(tracker.observeToolCall('s1', 'grep', {}).length, 0)
-  const hit = tracker.observeToolCall('s1', 'write', { path: 'a.ts' })
-  assert.equal(hit.length, 1)
-  assert.equal(hit[0].response, RESPONSE.WRITE)
-  // 同一条建议不被重复记两次。
-  assert.equal(tracker.observeToolCall('s1', 'write', {}).length, 0)
+  const hits = tracker.observeToolCall('s1', 'write', { path: 'a.ts' })
+  assert.deepEqual(hits.map(r => r.response), ['mutated_unverified'])
+  const settled = tracker.settle('s1')
+  assert.equal(settled[0].response, RESPONSE.MUTATED_UNVERIFIED)
 })
 
-test('采纳推断：工具通道不因「又有一条回复」算改写', () => {
-  const tracker = createAdoptionTracker({ now: () => 1 })
-  tracker.note('s1', { id: 'd-1', channel: CHANNEL.TOOL })
-  assert.equal(tracker.observeAssistantMessage('s1').length, 0, '工具通道的下一条回复不是改写')
+test('采纳推断：一次写入及后续回复只归最近建议，同一事件不回填旧建议', () => {
+  const tracker = createAdoptionTracker()
+  tracker.note('s1', { id: 'old', channel: CHANNEL.TOOL })
+  tracker.note('s1', { id: 'new', channel: CHANNEL.FINAL_REVIEW })
+  tracker.observeToolCall('s1', 'write', { path: 'a.ts' })
+  tracker.observeAssistantMessage('s1', { hasText: true })
+  tracker.observeToolCall('s1', 'edit', { path: 'a.ts' })
+  assert.deepEqual(tracker.settle('s1').map(r => r.response), ['unobserved', 'mutated_unverified'])
 })
 
-test('采纳推断：收尾审阅通道的后续回复算改写', () => {
-  const tracker = createAdoptionTracker({ now: () => 1 })
-  tracker.note('s1', { id: 'd-1', channel: CHANNEL.FINAL_REVIEW })
-  const hit = tracker.observeAssistantMessage('s1')
-  assert.equal(hit.length, 1)
-  assert.equal(hit[0].response, RESPONSE.REWRITE)
+test('采纳推断：无论通道，只有正文后续回复一律只记 reply_only，命令查证不算修改', () => {
+  for (const channel of Object.values(CHANNEL)) {
+    const tracker = createAdoptionTracker()
+    tracker.note('s1', { id: 'd-1', channel })
+    tracker.observeToolCall('s1', 'pwsh', { command: 'npm test' })
+    const hits = tracker.observeAssistantMessage('s1', { hasText: true })
+    assert.deepEqual(hits.map(r => r.response), ['reply_only'])
+    assert.equal(tracker.settle('s1')[0].response, 'reply_only')
+  }
 })
 
-test('采纳推断：settle 把没有信号的记录结为 none', () => {
+test('采纳推断：settle 把没有信号的记录结为 unobserved', () => {
   const tracker = createAdoptionTracker({ now: () => 1 })
   tracker.note('s1', { id: 'd-1', channel: CHANNEL.FINAL_REVIEW })
   const settled = tracker.settle('s1')
   assert.equal(settled.length, 1)
   assert.equal(settled[0].responded, false)
-  assert.equal(settled[0].response, RESPONSE.NONE)
+  assert.equal(settled[0].response, 'unobserved')
 })
 
 test('预算：上限为 0 或非法值一律视为不限', () => {
@@ -305,7 +344,7 @@ test('预算：每日上限跨会话生效，且跨天自动恢复', () => {
   assert.equal(guard.check('s1').allowed, true)
 })
 
-test('观测层：一次带建议的介入会写 decision 记录，并在采纳后补一条 response', () => {
+test('观测层：写入仅在回合结算时补一条修改证据', () => {
   const dir = tempDir()
   try {
     const file = join(dir, 'decisions.jsonl')
@@ -325,19 +364,141 @@ test('观测层：一次带建议的介入会写 decision 记录，并在采纳�
       tokens: 100,
       advice: '请把绝对路径改成相对路径',
     })
-    // 主模型随后做了一次写操作 → 采纳。
     insights.observeEvent({ id: 's1' }, { type: 'tool/call', data: { name: 'write', arguments: { path: 'x' } } })
+    assert.equal(insights.decisionLog.readAll().length, 1)
+    insights.settleTurn({ id: 's1' })
     const records = insights.decisionLog.readAll()
     assert.equal(records.length, 2)
     assert.equal(records[0].kind, 'decision')
     assert.equal(records[0].outcome, 'advice')
     assert.equal(records[0].channel, CHANNEL.FINAL_REVIEW)
     assert.equal(records[1].kind, 'response')
-    assert.equal(records[1].response, RESPONSE.WRITE)
+    assert.equal(records[1].response, 'mutated_unverified')
     assert.equal(records[1].id, records[0].id, 'response 必须指向同一条 decision')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('观测层：仅同会话、同回合、同验证器的明确失败→通过可升级；日志只追加枚举', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const insights = createInsights({ readConfig: () => ({ decisionLogPath: file }) })
+    const session = { id: 's1' }
+    const note = () => insights.record({ sessionId: 's1', status: 'ok', outcome: 'partial', advice: 'PRIVATE' })
+    const call = (callId, command = 'npm test', workdir = 'PRIVATE') => insights.observeEvent(session, {
+      type: 'tool/call', data: { callId, name: 'agy_tool', arguments: JSON.stringify({ tool: 'pwsh', input: { command, workdir } }) },
+    })
+    const result = (callId, text, target = session) => insights.observeEvent(target, {
+      type: 'tool/result', data: { message: { source: { kind: 'tool', callId }, content: [{ type: 'text', text }] } },
+    })
+    call('before')
+    result('before', 'PRIVATE\n1 failed')
+    call('inflight')
+    note()
+    result('inflight', '2 passed')
+    call('failure')
+    result('failure', '2 failed')
+    call('read', 'rg "npm test"')
+    result('read', '2 passed')
+    call('diff', 'npm run lint')
+    result('diff', '2 passed')
+    call('cwd', 'npm test', 'other')
+    result('cwd', '2 passed')
+    call('unknown')
+    result('unknown', 'running')
+    result('unknown', '2 passed')
+    call('other-session')
+    result('other-session', '2 passed', { id: 's2' })
+    note()
+    insights.observeEvent(session, { type: 'tool/call', data: { name: 'edit', arguments: { path: 'PRIVATE' } } })
+    call('fixed')
+    result('fixed', '2 passed')
+    call('next')
+    insights.observeEvent(session, {
+      type: 'tool/result', data: { source: { kind: 'tool', callId: 'next' }, content: '2 failed' },
+    })
+    insights.observeEvent(session, { type: 'user/message', data: { source: { kind: 'user' } } })
+    note()
+    call('new-turn')
+    result('new-turn', '2 passed')
+    insights.settleTurn(session)
+    const records = insights.decisionLog.readAll().filter(r => r.kind === 'response')
+    assert.deepEqual(records.map(r => r.response), ['unobserved', 'verified_after_advice', 'unobserved'])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /PRIVATE|npm test|2 failed|2 passed|other-session/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('明确处置：只认同会话指定建议及白名单动作，普通回复、无效动作和 audit 字样不冒充回执', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const insights = createInsights({ readConfig: () => ({ decisionLogPath: file }) })
+    const note = () => insights.record({ sessionId: 's1', status: 'ok', outcome: 'advice', advice: 'PRIVATE' })
+    const reply = (id, decisionId, disposition) => insights.observeEvent({ id }, {
+      type: 'assistant/message', data: { message: {
+        source: { decisionId, disposition, reason: 'PRIVATE' },
+        content: [{ type: 'text', text: '[audit-disposition] R1 accept | PRIVATE' }],
+      } },
+    })
+    const first = note()
+    const second = note()
+    reply('s2', second, 'accept')
+    reply('s1', first, 'maintain')
+    reply('s1', second, 'PRIVATE')
+    reply('s1', undefined, 'accept')
+    const third = note()
+    insights.observeEvent({ id: 's1' }, {
+      type: 'tool/result', data: { message: { source: { kind: 'tool', decisionId: third, disposition: 'partial' } } },
+    })
+    insights.settleTurn({ id: 's1' })
+    const responses = insights.decisionLog.readAll().filter(r => r.kind === 'response')
+    assert.deepEqual(responses.map(r => [r.response, r.disposition]), [
+      ['explicit_disposition', 'maintain'], ['reply_only', undefined], ['explicit_disposition', 'partial'],
+    ])
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /PRIVATE/)
+    for (const disposition of ['accept', 'partial', 'maintain', 'defer']) {
+      assert.equal(sanitizeLogEntry({ kind: 'response', response: 'explicit_disposition', disposition }).disposition, disposition)
+    }
+    assert.equal(sanitizeLogEntry({ kind: 'response', response: 'explicit_disposition', disposition: 'PRIVATE' }).disposition, undefined)
+    assert.equal(sanitizeLogEntry({ kind: 'response', response: 'reply_only', disposition: 'accept' }).disposition, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('效果报告：六档行为互斥，旧日志只作弱证据，仅明确接受且未忽略计入采纳', () => {
+  const rows = [
+    ['write'], ['rewrite'], ['none'], ['verified_after_advice'], ['mutated_unverified'], ['reply_only'],
+    ['explicit_disposition', 'accept'], ['explicit_disposition', 'partial'], ['explicit_disposition', 'maintain'],
+    ['explicit_disposition', 'defer'], ['explicit_disposition', 'accept'], [undefined],
+  ]
+  const records = rows.flatMap(([response, disposition], index) => [
+    { id: `d-${index}`, kind: 'decision', outcome: 'advice', channel: 'tool', status: 'ok' },
+    { id: `d-${index}`, kind: 'response', response, disposition },
+  ])
+  records.push({ kind: 'ignore', decisionId: 'd-10' })
+  const data = summarize(records)
+  assert.equal(data.adoption.adopted, 2)
+  assert.equal(data.adoption.rate, 2 / 12)
+  assert.deepEqual(data.adoption.breakdown, {
+    verified_after_advice: 1, mutated_unverified: 2, reply_only: 2, unobserved: 2, explicit_disposition: 4, ignored: 1,
+  })
+  assert.deepEqual(data.adoption.dispositions, { accept: 1, partial: 1, maintain: 1, defer: 1 })
+  assert.equal(data.adoption.ignoredButExplicitlyAdopted, 1)
+  const md = renderMarkdown(data, 'decisions.jsonl')
+  assert.match(md, /验证改善不等于采纳/)
+  assert.match(md, /明确采纳率/)
+  assert.match(md, /有效回执覆盖.*4 \/ 12/)
+  const noReceipts = summarize([...records.slice(0, 2),
+    { kind: 'decision', id: 'z', outcome: 'advice' },
+    { kind: 'response', id: 'z', response: 'explicit_disposition', disposition: 'unknown' },
+  ])
+  assert.equal(noReceipts.adoption.breakdown.explicit_disposition, 0)
+  assert.match(renderMarkdown(noReceipts, 'fixture'), /有效回执覆盖.*0 \/ 2.*缺少回执不代表未采纳/)
 })
 
 test('观测层：静默结局不进入待采纳队列', () => {
@@ -374,7 +535,7 @@ test('观测层：decisionLogEnabled=false 时不写任何记录', () => {
   }
 })
 
-test('观测层：settleTurn 把未观察到采纳的记录结为 none', () => {
+test('观测层：settleTurn 把无信号记录结为 unobserved', () => {
   const dir = tempDir()
   try {
     const file = join(dir, 'decisions.jsonl')
@@ -387,7 +548,7 @@ test('观测层：settleTurn 把未观察到采纳的记录结为 none', () => {
     insights.settleTurn({ id: 's1' })
     const records = insights.decisionLog.readAll()
     assert.equal(records.length, 2)
-    assert.equal(records[1].response, RESPONSE.NONE)
+    assert.equal(records[1].response, 'unobserved')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -581,7 +742,8 @@ test('效果报告：正确区分 audit / audit_incomplete / partial、gate=part
   assert.equal(data.usageUnknown, 2)
   assert.equal(data.tokensPerAdvice, 800, '单建议 token 分母只计已知用量的 3 次送达：(1000+600+800)/3=800')
   assert.equal(data.adoption.total, 2, 'advice 与 partial 都纳入采纳追踪，audit 不混入')
-  assert.equal(data.adoption.adopted, 1)
+  assert.equal(data.adoption.adopted, 0, '旧 rewrite 只表示后续回复')
+  assert.equal(data.adoption.breakdown.reply_only, 1)
   assert.equal(data.audit.delivered, 2)
   assert.equal(data.audit.incomplete, 1)
   assert.equal(data.audit.receipts, 1)
@@ -796,13 +958,13 @@ test('focus_too_long 纯元数据记账：仅记 reason 与码点超限数值、
   }
 })
 
-test('效果报告：nudgeInjected 按 sessionId 去重取 max 后跨会话求和，并保留无 sessionId 兼容兜底', () => {
+test('效果报告：提醒按轮累加，保留无 sessionId 的旧记录；旧数据不参与有效响应率', () => {
   const records = [
-    // 会话 s1 三轮上报了累计值 1、3、2 → 应取 max = 3（而不是 1+3+2=6）
+    // s1 每轮计数独立，合计 6 次。
     { kind: 'turn', sessionId: 's1', turn: 1, calls: 0, delivered: 0, nudgeInjected: 1, nudgeFollowed: 0 },
     { kind: 'turn', sessionId: 's1', turn: 2, calls: 1, delivered: 1, nudgeInjected: 3, nudgeFollowed: 1 },
     { kind: 'turn', sessionId: 's1', turn: 3, calls: 0, delivered: 0, nudgeInjected: 2, nudgeFollowed: 0 },
-    // 会话 s2 两轮上报了 5、5 → 应取 max = 5
+    // s2 即使两轮数字相同，也要算两轮。
     { kind: 'turn', sessionId: 's2', turn: 1, calls: 0, delivered: 0, nudgeInjected: 5, nudgeFollowed: 0 },
     { kind: 'turn', sessionId: 's2', turn: 2, calls: 1, delivered: 0, nudgeInjected: 5, nudgeFollowed: 1 },
     // 无 sessionId 的历史兼容记录：直接相加（2 + 4 = 6）
@@ -811,8 +973,9 @@ test('效果报告：nudgeInjected 按 sessionId 去重取 max 后跨会话求�
   ]
   const data = summarize(records)
   assert.equal(data.turns.total, 7)
-  assert.equal(data.turns.nudgeInjected, 3 + 5 + 2 + 4)
+  assert.equal(data.turns.nudgeInjected, 6 + 10 + 2 + 4)
   assert.equal(data.turns.nudgeFollowed, 2)
+  assert.equal(data.turns.nudgeResponse.rate, null)
   const md = renderMarkdown(data, 'decisions.jsonl')
-  assert.ok(md.includes('实注 nudge：注入 14 次，随后跟进 2 次'))
+  assert.ok(md.includes('旧口径 7 轮'))
 })

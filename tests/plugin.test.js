@@ -280,9 +280,15 @@ test('难题突破模式：提示词切到全场景文案，且连续工具失�
   onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c2' }, isError: true } } })
   assert.ok(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }).includes('failed in a row'))
 
-  // 成功一次后清零
+  const render = () => nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } })
+  assert.equal(render(), '', '同一故障重复渲染时不重发')
+  // 成功一次后清零，同类新故障可再次提醒。
   onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c3' }, isError: false } } })
-  assert.equal(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), '')
+  assert.equal(render(), '')
+  for (const callId of ['c4', 'c5']) {
+    onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId }, isError: true } } })
+  }
+  assert.match(render(), /failed in a row/)
 })
 
 test('安全回归 #24：锁文件完整性、package.json 描述与发布/兼容工作流供应链门禁', () => {

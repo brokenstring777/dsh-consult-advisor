@@ -107,7 +107,7 @@ export function summarize(records) {
   const responseById = new Map()
   for (const record of responses) {
     if (typeof record?.id !== 'string') continue
-    responseById.set(record.id, record.response)
+    responseById.set(record.id, record)
   }
   // delivery=failed 且未收到 confirmed 的决策 id：实际未送达主模型，必须从送达计数与采纳分母扣除。
   const confirmedDeliveryIds = new Set()
@@ -353,11 +353,14 @@ export function summarize(records) {
   let adviceTotal = 0
   let adopted = 0
   let userIgnored = 0
-  // 用户点了「忽略」，但推断也说主模型采纳了（write/rewrite）：两者冲突。
-  // 用户明说优先（算未采纳），但推断的结论**不丢**——单列出来，
-  // 这样「用户否掉了但主模型还是照做了」这种矛盾看得见。
+  // 旧 write/rewrite 只能证明后续动作。保留旧推断与用户忽略的冲突数作历史对照。
   let ignoredButInferredAdopted = 0
-  const responseBreakdown = { write: 0, rewrite: 0, none: 0 }
+  let ignoredButExplicitlyAdopted = 0
+  const dispositions = { accept: 0, partial: 0, maintain: 0, defer: 0 }
+  const responseBreakdown = {
+    verified_after_advice: 0, mutated_unverified: 0, reply_only: 0,
+    unobserved: 0, explicit_disposition: 0, ignored: 0,
+  }
   for (const decision of decisions) {
     const deliveryFailed = typeof decision.id === 'string' && decision.id !== '' && failedDeliveryIds.has(decision.id)
     if (decision.outcome === 'audit') {
@@ -369,21 +372,25 @@ export function summarize(records) {
     if (decision.outcome !== 'advice' && decision.outcome !== 'partial') continue
     if (deliveryFailed) continue
     adviceTotal += 1
-    const response = responseById.get(decision.id)
-    const inferredAdopted = response === 'write' || response === 'rewrite'
-    // 用户显式忽略 = 明确没采纳，优先于推断结论。
-    if (ignoredDecisionIds.has(decision.id)) {
+    const { response, disposition } = responseById.get(decision.id) ?? {}
+    const accepted = response === 'explicit_disposition' && (disposition === 'accept' || disposition === 'partial')
+    if (ignoredDecisionIds.has(decision.id) || response === 'ignored') {
       userIgnored += 1
-      if (inferredAdopted) ignoredButInferredAdopted += 1
-      responseBreakdown.none += 1
+      if (response === 'write' || response === 'rewrite') ignoredButInferredAdopted += 1
+      if (accepted) ignoredButExplicitlyAdopted += 1
+      responseBreakdown.ignored += 1
       continue
     }
-    if (inferredAdopted) {
-      adopted += 1
-      responseBreakdown[response] += 1
-    } else {
-      responseBreakdown.none += 1
+    if (accepted) adopted += 1
+    if (response === 'explicit_disposition') {
+      if (typeof disposition !== 'string' || !Object.hasOwn(dispositions, disposition)) {
+        responseBreakdown.unobserved += 1
+        continue
+      }
+      dispositions[disposition] += 1
     }
+    const evidence = response === 'write' ? 'mutated_unverified' : response === 'rewrite' ? 'reply_only' : response
+    responseBreakdown[Object.hasOwn(responseBreakdown, evidence) ? evidence : 'unobserved'] += 1
   }
 
   const serializeBucket = bucket => {
@@ -423,33 +430,64 @@ export function summarize(records) {
     nudgeInjected: 0,
     nudgeFollowed: 0,
     bySkipReason: {},
+    shadow: { rounds: 0, maxScore: 0, maxPeak: 0, steps: 0, weak: 0, strong: 0, signals: { weak: 0, strong: 0, none: 0 } },
   }
-  const nudgeMaxBySession = new Map()
-  let nudgeFallbackTotal = 0
+  const seenTurnRows = new Set()
+  const response = { rounds: 0, injected: 0, followed: 0, succeeded: 0, rate: null }
+  turns.nudgeResponse = response
+  turns.firstSolveByStage = { early: 0, middle: 0, late: 0 }
+  const isCount = n => Number.isSafeInteger(n) && n >= 0
   for (const record of turnRecords) {
+    const { sessionId, turn, humanGeneration, firstSolveStep, totalSteps } = record
+    // 会话号本身不标识一轮；缺回合号的旧记录逐条保留。
+    if (typeof sessionId === 'string' && sessionId !== '' && isCount(turn)) {
+      const key = JSON.stringify([sessionId, turn, isCount(humanGeneration) ? humanGeneration : null])
+      if (seenTurnRows.has(key)) continue
+      seenTurnRows.add(key)
+    }
+    // 缺项不是零分。按每轮模拟提醒计数归类，冷却期间的峰值不代表真的模拟过提醒。
+    const { shadowScore, shadowPeak, shadowSteps, shadowWeak, shadowStrong } = record
+    if ((record.strategy === undefined || record.strategy === 'breakthrough')
+      && [shadowScore, shadowPeak, shadowSteps, shadowWeak, shadowStrong].every(isCount)
+      && shadowScore <= shadowPeak && shadowWeak + shadowStrong <= Math.min(2, shadowSteps)
+      && (shadowPeak === 0 || shadowSteps > 0)
+      && (shadowStrong === 0 || shadowPeak >= 4) && (shadowWeak === 0 || shadowPeak >= 3)) {
+      const shadow = turns.shadow
+      shadow.rounds += 1
+      shadow.maxScore = Math.max(shadow.maxScore, shadowScore)
+      shadow.maxPeak = Math.max(shadow.maxPeak, shadowPeak)
+      shadow.steps += shadowSteps
+      shadow.weak += shadowWeak
+      shadow.strong += shadowStrong
+      shadow.signals[shadowStrong > 0 ? 'strong' : shadowWeak > 0 ? 'weak' : 'none'] += 1
+    }
+    const nudgeInjected = isCount(record.nudgeInjected) ? record.nudgeInjected : 0
+    const nudgeFollowed = isCount(record.nudgeFollowed) ? record.nudgeFollowed : 0
+    // 缺少成功计数的旧记录只进历史总数，不混入响应率分母。
+    if (isCount(record.nudgeSucceeded) && record.nudgeSucceeded <= nudgeFollowed && nudgeFollowed <= nudgeInjected) {
+      response.rounds += 1
+      response.injected += nudgeInjected
+      response.followed += nudgeFollowed
+      response.succeeded += record.nudgeSucceeded
+    }
+    if (isCount(firstSolveStep) && isCount(totalSteps) && totalSteps > 0 && firstSolveStep <= totalSteps) {
+      const ratio = firstSolveStep / totalSteps
+      turns.firstSolveByStage[ratio < 1 / 3 ? 'early' : ratio < 2 / 3 ? 'middle' : 'late'] += 1
+    }
+
     turns.total += 1
     const calls = Number.isFinite(record?.calls) ? record.calls : 0
     const deliv = Number.isFinite(record?.delivered) ? record.delivered : 0
     if (calls <= 0) turns.zeroCall += 1
     else turns.withCalls += 1
     if (deliv > 0) turns.withDelivered += 1
-    if (Number.isFinite(record?.nudgeInjected) && record.nudgeInjected >= 0) {
-      if (typeof record?.sessionId === 'string' && record.sessionId !== '') {
-        nudgeMaxBySession.set(
-          record.sessionId,
-          Math.max(nudgeMaxBySession.get(record.sessionId) ?? 0, record.nudgeInjected),
-        )
-      } else {
-        nudgeFallbackTotal += record.nudgeInjected
-      }
-    }
-    if (Number.isFinite(record?.nudgeFollowed)) turns.nudgeFollowed += record.nudgeFollowed
+    turns.nudgeInjected += nudgeInjected
+    turns.nudgeFollowed += nudgeFollowed
     if (calls <= 0 && typeof record?.skipReason === 'string' && record.skipReason !== '' && record.skipReason !== 'none') {
       turns.bySkipReason[record.skipReason] = (turns.bySkipReason[record.skipReason] ?? 0) + 1
     }
   }
-  for (const maxVal of nudgeMaxBySession.values()) turns.nudgeInjected += maxVal
-  turns.nudgeInjected += nudgeFallbackTotal
+  if (response.injected > 0) response.rate = response.succeeded / response.injected
 
   const finalReview = channels.finalReview ?? null
   return {
@@ -487,6 +525,8 @@ export function summarize(records) {
       adopted,
       userIgnored,
       ignoredButInferredAdopted,
+      ignoredButExplicitlyAdopted,
+      dispositions,
       rate: adviceTotal === 0 ? null : adopted / adviceTotal,
       breakdown: responseBreakdown,
     },
@@ -553,9 +593,11 @@ export function renderMarkdown(data, file) {
     `| 时延 p50 | ${data.p50Ms} ms | 成功咨询的发起到结局 |`,
     `| 时延 p90 | ${data.p90Ms} ms | 同上 |`,
     `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 已送达且已知用量的建议 token / 已送达且已知用量的次数（分子分母同口径；总未知用量 ${data.usageUnknown ?? 0} 条） |`,
-    `| 采纳率 | ${pct(data.adoption.rate)} | 已送达建议中观察到采纳 / 已送达建议总数（不含 audit） |`,
+    `| 明确采纳率 | ${pct(data.adoption.rate)} | 未被用户忽略的 accept 或 partial 回执 / 已送达建议总数（不含 audit）；验证改善不等于采纳 |`,
+    `| 有效回执覆盖 | ${data.adoption.breakdown.explicit_disposition} / ${data.adoption.total} | 有明确处置且未被忽略的建议 / 已送达建议；缺少回执不代表未采纳 |`,
     `| 用户显式忽略 | ${data.adoption.userIgnored} | 建议审阅行点「忽略」的条数（与采纳分母同口径；audit 忽略 ${data.audit?.ignored ?? 0} 条单列在独立复核小节） |`,
-    `| 忽略与推断冲突 | ${data.adoption.ignoredButInferredAdopted} | 用户点了忽略、但推断说主模型仍采纳了（用户明说优先算未采纳） |`,
+    `| 忽略与推断冲突 | ${data.adoption.ignoredButInferredAdopted} | 旧日志中同时有用户忽略和 write/rewrite 的条数，仅供对照 |`,
+    `| 忽略与明确采纳冲突 | ${data.adoption.ignoredButExplicitlyAdopted} | 同时有忽略和 accept/partial 回执，按忽略统计 |`,
     '',
     '## 严重度分布（只含计数，不含正文）',
     '',
@@ -570,13 +612,16 @@ export function renderMarkdown(data, file) {
     `| 门限生效的决策数 | ${data.severity.decisions} | 带严重度元数据的 decision 条数 |`,
     `| 门限路径分布 | severity=${data.severity.gates.severity}, fallback=${data.severity.gates.fallback}, silent=${data.severity.gates.silent}, invalid=${data.severity.gates.invalid}, partial=${data.severity.gates.partial ?? 0} | 各门限路径的决策数（fallback 占比 ${pct(data.severity.fallbackRate)}） |`,
     '',
-    '## 采纳构成',
+    '## 建议送达后的行为',
     '',
-    '| 结论 | 次数 | 含义 |',
+    '| 证据 | 次数 | 含义 |',
     '|---|---|---|',
-    `| write | ${data.adoption.breakdown.write} | 送达后主模型做了写类操作 |`,
-    `| rewrite | ${data.adoption.breakdown.rewrite} | 收尾复核后主模型改写了回复 |`,
-    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号（含建议行显式忽略 ${data.adoption.userIgnored} 条） |`,
+    `| verified_after_advice | ${data.adoption.breakdown.verified_after_advice} | 同一验证器由失败转为通过，仅表示验证改善 |`,
+    `| mutated_unverified | ${data.adoption.breakdown.mutated_unverified} | 有写类调用，未观察到验证改善（含旧 write） |`,
+    `| reply_only | ${data.adoption.breakdown.reply_only} | 仅有后续回复（含旧 rewrite） |`,
+    `| unobserved | ${data.adoption.breakdown.unobserved} | 未观察到相关动作或缺少记录（含旧 none） |`,
+    `| explicit_disposition | ${data.adoption.breakdown.explicit_disposition} | 明确处置：accept=${data.adoption.dispositions.accept}，partial=${data.adoption.dispositions.partial}，maintain=${data.adoption.dispositions.maintain}，defer=${data.adoption.dispositions.defer} |`,
+    `| ignored | ${data.adoption.breakdown.ignored} | 用户显式忽略，优先于其他证据 |`,
     '',
     '## 分通道',
     '',
@@ -613,6 +658,12 @@ export function renderMarkdown(data, file) {
     lines.push('', '## 回合分母（含零调用回合）', '',
       `- 共 ${t.total} 轮：零调用 ${t.zeroCall} 轮，有调用 ${t.withCalls} 轮，有送达 ${t.withDelivered} 轮${skipParts ? `（未触发原因：${skipParts}）` : ''}。`,
       `- 实注 nudge：注入 ${t.nudgeInjected} 次，随后跟进 ${t.nudgeFollowed} 次；旧契约兼容（legacy_default）${data.compat?.legacyDefault ?? 0} 次，未派发早退 ${data.earlyExits ?? 0} 次。`)
+    const r = t.nudgeResponse
+    if (r) lines.push(`- 提醒有效响应率：${pct(r.rate)}（成功返回 ${r.succeeded} / 实注 ${r.injected}，其中派发 ${r.followed}）；旧口径 ${t.total - r.rounds} 轮仅计入历史总数。`)
+    const s = t.shadow
+    if (s?.rounds > 0) lines.push(`- S 影子评分：${s.rounds} 轮，共 ${s.steps} 步，峰值 ${s.maxPeak}；模拟提醒弱 ${s.weak} 次、强 ${s.strong} 次。仅观测，不触发实际提醒。`)
+    const stage = t.firstSolveByStage
+    if (stage) lines.push(`- 首次 solve 派发时机（已完成步数 / 总步数）：前段 ${stage.early} 轮，中段 ${stage.middle} 轮，后段 ${stage.late} 轮；缺少轨迹或总步数为零的回合不分段。`)
   }
   if (data.finalReviewIncrement !== null) {
     lines.push('', '## 终审增量', '',
