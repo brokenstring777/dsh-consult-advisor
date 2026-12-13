@@ -619,11 +619,15 @@ function isNonSensitiveKeyName(keyName) {
   if (typeof keyName !== 'string') return true
   const trimmed = keyName.trim()
   if (trimmed === '') return true
-  const compactFull = trimmed.toLowerCase().replace(/[_.-]/g, '')
-  if (NON_SENSITIVE_ARG_KEYS.has(compactFull)) return true
-  const compactFullNoVer = compactFull.replace(/(?:v?\d{1,3})$/, '')
-  if (compactFullNoVer !== compactFull && NON_SENSITIVE_ARG_KEYS.has(compactFullNoVer)) return true
-  const lastSeg = trimmed.split('.').pop() ?? trimmed
+  if (trimmed.length <= 128) {
+    const compactFull = trimmed.toLowerCase().replace(/[_.-]/g, '')
+    if (NON_SENSITIVE_ARG_KEYS.has(compactFull)) return true
+    const compactFullNoVer = compactFull.replace(/(?:v?\d{1,3})$/, '')
+    if (compactFullNoVer !== compactFull && NON_SENSITIVE_ARG_KEYS.has(compactFullNoVer)) return true
+  }
+  const lastDot = trimmed.lastIndexOf('.')
+  const lastSeg = lastDot >= 0 ? trimmed.slice(lastDot + 1) : trimmed
+  if (lastSeg.length > 128) return false
   const compactSeg = lastSeg.toLowerCase().replace(/[_-]/g, '')
   if (NON_SENSITIVE_ARG_KEYS.has(compactSeg)) return true
   const compactSegNoVer = compactSeg.replace(/(?:v?\d{1,3})$/, '')
@@ -751,10 +755,12 @@ const LONG_VALUE_CREDENTIAL_KEY_RE = new RegExp(
 )
 
 function normalizeArgKey(key) {
-  return key
-    .trim()
+  const trimmed = key.trim()
+  // 键分类规则均为后缀锚定；截取有界尾窗并消除 ([A-Z]+) 回溯，防止长大写 key 触发二次复杂度。
+  const bounded = trimmed.length > 128 ? `~${trimmed.slice(-127)}` : trimmed
+  return bounded
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
     .toLowerCase()
 }
 
@@ -2005,6 +2011,7 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
   let scannedChars = 0
   let actualBytes = 0
   let budgetExceeded = false
+  let byteBudgetExceeded = false
   let depthExceeded = false
 
   const walk = (node, depth) => {
@@ -2018,9 +2025,11 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
     if (typeof node === 'string') {
       visitedLeaves += 1
       const nodeBytes = Buffer.byteLength(node, 'utf8')
+      const hitByteCap = bounds.maxTotalBytes !== Infinity && actualBytes + nodeBytes > bounds.maxTotalBytes
       if (visitedLeaves > bounds.maxLeaves
         || scannedChars >= bounds.maxTotalChars
-        || (bounds.maxTotalBytes !== Infinity && actualBytes + nodeBytes > bounds.maxTotalBytes)) {
+        || hitByteCap) {
+        if (hitByteCap) byteBudgetExceeded = true
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2077,7 +2086,11 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
       const out = {}
       for (const [childKey, childVal] of Object.entries(node)) {
         if (typeof childVal === 'function' || typeof childVal === 'symbol') continue
-        if (budgetExceeded) {
+        const keyBytes = Buffer.byteLength(childKey, 'utf8')
+        const hitKeyByteCap = bounds.maxTotalBytes !== Infinity && actualBytes + keyBytes > bounds.maxTotalBytes
+        if (budgetExceeded || scannedChars >= bounds.maxTotalChars || keyBytes > bounds.maxTotalChars || hitKeyByteCap) {
+          if (hitKeyByteCap || keyBytes > bounds.maxTotalChars) byteBudgetExceeded = true
+          budgetExceeded = true
           Object.defineProperty(out, '__truncated__', {
             value: '[结构过大已省略]',
             enumerable: true,
@@ -2086,6 +2099,8 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
           })
           break
         }
+        scannedChars += Math.min(childKey.length, bounds.perLeafCharChargeCap)
+        actualBytes += keyBytes
         const snapped = walk(childVal, depth + 1)
         if (childKey === '__proto__') {
           Object.defineProperty(out, childKey, {
@@ -2105,7 +2120,7 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
     }
   }
 
-  return { value: walk(value, 0), truncated: budgetExceeded || depthExceeded, actualBytes }
+  return { value: walk(value, 0), truncated: budgetExceeded || depthExceeded, actualBytes, byteBudgetExceeded }
 }
 
 export function snapshotStructuredArgs(value, options) {
@@ -2130,6 +2145,7 @@ export function scanStructuredSecrets(value, options = {}) {
   let visitedNodes = 0
   let visitedLeaves = 0
   let scannedChars = 0
+  let actualBytes = 0
   let budgetExceeded = false
 
   const walk = (node, key, depth, parentSensitive) => {
@@ -2138,11 +2154,15 @@ export function scanStructuredSecrets(value, options = {}) {
     const sensitiveKind = mergeSensitivity(parentSensitive, key, node)
     if (typeof node === 'string') {
       visitedLeaves += 1
-      if (visitedLeaves > bounds.maxLeaves || scannedChars >= bounds.maxTotalChars) {
+      const nodeBytes = Buffer.byteLength(node, 'utf8')
+      if (visitedLeaves > bounds.maxLeaves
+        || scannedChars >= bounds.maxTotalChars
+        || (bounds.maxTotalBytes !== Infinity && actualBytes + nodeBytes > bounds.maxTotalBytes)) {
         budgetExceeded = true
         return
       }
       scannedChars += Math.min(node.length, bounds.perLeafCharChargeCap)
+      actualBytes += nodeBytes
       if (node.trim().length === 0) return
       const isSecretLeaf = sensitiveKind === 'strong'
         ? !isBenignPlaceholderValue(node)
@@ -2194,7 +2214,16 @@ export function scanStructuredSecrets(value, options = {}) {
       }
       for (const [childKey, childVal] of Object.entries(node)) {
         if (typeof childVal === 'function' || typeof childVal === 'symbol') continue
-        if (budgetExceeded) break
+        const keyBytes = Buffer.byteLength(childKey, 'utf8')
+        if (budgetExceeded
+          || scannedChars >= bounds.maxTotalChars
+          || keyBytes > bounds.maxTotalChars
+          || (bounds.maxTotalBytes !== Infinity && actualBytes + keyBytes > bounds.maxTotalBytes)) {
+          budgetExceeded = true
+          break
+        }
+        scannedChars += Math.min(childKey.length, bounds.perLeafCharChargeCap)
+        actualBytes += keyBytes
         for (const id of scanHighConfidenceSecrets(childKey)) hits.add(id)
         walk(childVal, childKey, depth + 1, sensitiveKind)
       }
@@ -2224,6 +2253,7 @@ export function sanitizeStructuredValueWithMeta(value, options = {}) {
   let visitedNodes = 0
   let visitedLeaves = 0
   let scannedChars = 0
+  let actualBytes = 0
   let budgetExceeded = false
   let depthExceeded = false
   let leafClipped = false
@@ -2238,11 +2268,15 @@ export function sanitizeStructuredValueWithMeta(value, options = {}) {
     const sensitiveKind = mergeSensitivity(parentSensitive, key, node)
     if (typeof node === 'string') {
       visitedLeaves += 1
-      if (visitedLeaves > bounds.maxLeaves || scannedChars >= bounds.maxTotalChars) {
+      const nodeBytes = Buffer.byteLength(node, 'utf8')
+      if (visitedLeaves > bounds.maxLeaves
+        || scannedChars >= bounds.maxTotalChars
+        || (bounds.maxTotalBytes !== Infinity && actualBytes + nodeBytes > bounds.maxTotalBytes)) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
       scannedChars += Math.min(node.length, bounds.perLeafCharChargeCap)
+      actualBytes += nodeBytes
       const isSecretLeaf = sensitiveKind === 'strong'
         ? !isBenignPlaceholderValue(node)
         : (sensitiveKind === 'long-value' && isSensitiveLongKeyValue(key || 'auth', node))
@@ -2343,7 +2377,12 @@ export function sanitizeStructuredValueWithMeta(value, options = {}) {
       for (const [childKey, childVal] of Object.entries(node)) {
         // 丢弃函数/符号叶子（含自有 toJSON），禁止在后续 JSON.stringify 时触发钩子重生秘密。
         if (typeof childVal === 'function' || typeof childVal === 'symbol') continue
-        if (budgetExceeded) {
+        const keyBytes = Buffer.byteLength(childKey, 'utf8')
+        if (budgetExceeded
+          || scannedChars >= bounds.maxTotalChars
+          || keyBytes > bounds.maxTotalChars
+          || (bounds.maxTotalBytes !== Infinity && actualBytes + keyBytes > bounds.maxTotalBytes)) {
+          budgetExceeded = true
           Object.defineProperty(out, '__truncated__', {
             value: '[结构过大已省略]',
             enumerable: true,
@@ -2352,6 +2391,8 @@ export function sanitizeStructuredValueWithMeta(value, options = {}) {
           })
           break
         }
+        scannedChars += Math.min(childKey.length, bounds.perLeafCharChargeCap)
+        actualBytes += keyBytes
         const cleanedVal = walk(childVal, childKey, depth + 1, sensitiveKind)
         const baseKey = childKey === '__proto__' ? childKey : sanitizeText(childKey, { mask, scrub })
         const targetKey = baseKey === '__proto__' ? '__proto__' : resolveUniqueSanitizedKey(out, baseKey)

@@ -16,6 +16,7 @@ import { createHash } from 'node:crypto'
 import { renderConversation } from './outbound.js'
 import { utf8Bytes } from './evidence-inventory.js'
 import { verifyBatchCoverage } from './chunk-planner.js'
+import { classifyFailure, isClientErrorFailure, isFallbackEligible } from './failure.js'
 import { cutToBytes, sanitizeText, scanHighConfidenceSecrets } from './redaction.js'
 
 function sha256Hex(text) {
@@ -283,32 +284,39 @@ export async function executeMultiBatchReview(options) {
         }
       }
 
-      // 额度不足 / 内容拦截 / 未确认 / 取消 / 4xx 请求或凭据错误：立即停止后续重试与后续批次（T09 + P1#7）。
-      const httpStatus = Number.isInteger(response?.httpStatus)
-        ? response.httpStatus
-        : Number.isInteger(response?.failure?.status)
-          ? response.failure.status
-          : undefined
-      const isNonRetryable4xx = Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429
-      const codeLower = String(response?.code ?? response?.failure?.code ?? '').toLowerCase()
+      // 额度不足 / 内容拦截 / 未确认 / 取消 / 4xx 请求或凭据错误（含无 status 的 failure.message 生产形状）：
+      // 复用 failure.js 统一分类，与 failover 规则一致，命中即立即停止重试与后续批次（T09 + P1#6/#7）。
       const reasonLower = String(response?.reason ?? '').toLowerCase()
-      const isAuthOrContractError = codeLower === '401' || codeLower === '403'
-        || codeLower.includes('unauthorized') || codeLower.includes('forbidden')
-        || codeLower.includes('invalid_api_key') || codeLower.includes('authentication')
-        || reasonLower.includes(':401') || reasonLower.includes(':403')
-        || reasonLower.includes('same_model_as_main') || reasonLower.includes('route_blocked')
+      const isContractOrConfigBlock = reasonLower.includes('same_model_as_main')
+        || reasonLower.includes('route_blocked')
+        || reasonLower.includes('antigravity_requires_cli_transport')
+        || reasonLower.includes('budget_exceeded')
+      const isClientAuthError = isClientErrorFailure({
+        reason: response?.reason,
+        code: response?.code,
+        httpStatus: response?.httpStatus,
+        failure: response?.failure,
+      })
+      const classifiedKind = response?.failureKind ?? classifyFailure({
+        status: response?.status,
+        reason: response?.reason,
+        code: response?.code,
+        httpStatus: response?.httpStatus,
+        failure: response?.failure,
+      })
+      const isNonRetryableUnavailable = response?.status === 'unavailable' && !isFallbackEligible(classifiedKind)
       if (response?.status === 'blocked_content'
         || response?.status === 'not_confirmed'
         || response?.status === 'cancelled'
         || response?.status === 'stale'
         || response?.status === 'not_applicable'
-        || response?.reason?.includes('budget_exceeded')
-        || isNonRetryable4xx
-        || isAuthOrContractError) {
+        || isContractOrConfigBlock
+        || isClientAuthError
+        || isNonRetryableUnavailable) {
         return {
           status: response.status,
           reason: response.reason,
-          failureKind: response.failureKind,
+          failureKind: response.failureKind ?? classifiedKind,
           failureText: response.failureText,
           dispatches,
           totalDispatches: dispatches.length,
@@ -486,11 +494,11 @@ export async function executeMultiBatchReview(options) {
     }
   }
 
-  const synthesisTruncated = synthesisResponse.truncated === true
-    || synthesisParsed.truncated === true
-    || synthesisInputCondensed
+  const synthesisOutputTruncated = synthesisResponse.truncated === true || synthesisParsed.truncated === true
   const anyBatchTruncated = batchOutputs.some(b => b.truncated === true)
-  const synthesizedCleanly = !synthesisTruncated && !anyBatchTruncated
+  const outputTruncated = synthesisOutputTruncated || anyBatchTruncated
+  const synthesisTruncated = synthesisOutputTruncated || synthesisInputCondensed
+  const synthesizedCleanly = !outputTruncated && !synthesisInputCondensed
   const usage = sumDispatchUsage(dispatches)
   const totalPayloadBytes = totalPayloadSoFar()
 
@@ -501,9 +509,14 @@ export async function executeMultiBatchReview(options) {
       usage,
       synthesisUsage: synthesisResponse.usage,
       payloadBytes: synthesisResponse.payloadBytes ?? utf8Bytes(synthesisPayload),
-      truncated: synthesisTruncated || anyBatchTruncated,
-      truncationReason: synthesisResponse.truncationReason
-        ?? (synthesisParsed.truncated ? 'local_clip' : batchOutputs.find(b => b.truncated)?.truncationReason),
+      truncated: outputTruncated,
+      ...(outputTruncated
+        ? {
+          truncationReason: synthesisResponse.truncationReason
+            ?? (synthesisParsed.truncated ? 'local_clip' : batchOutputs.find(b => b.truncated)?.truncationReason),
+        }
+        : { truncationReason: undefined }),
+      ...(synthesisInputCondensed ? { synthesisInputCondensed: true } : {}),
     },
     parsed: synthesisParsed,
     dispatches,
@@ -513,14 +526,16 @@ export async function executeMultiBatchReview(options) {
     usage,
     coverageCheck,
     anyBatchTruncated,
+    synthesisInputCondensed,
     synthesisTruncated,
     batchSummary: {
       batchesPlanned: plan.plannedCalls,
-      batchesCompleted: batchOutputs.length + (synthesizedCleanly ? 1 : 0),
+      batchesCompleted: batchOutputs.length + 1,
       synthesized: synthesizedCleanly,
       requiredCovered: coverageCheck.requiredCovered,
       missingRefs: coverageCheck.missingRefs,
-      synthesisTruncated: synthesisTruncated || anyBatchTruncated,
+      synthesisInputCondensed,
+      synthesisTruncated: outputTruncated,
       totalDispatches: dispatches.length,
       totalPayloadBytes,
       totalTokens: usage?.totalTokens,

@@ -487,6 +487,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       : undefined
     const argsSnapshot = snappedMeta?.value
     const structuredSnapshotTruncated = snappedMeta?.truncated === true
+    const structuredHitByteCap = structuredSkippedByQuota || snappedMeta?.byteBudgetExceeded === true
     const structuredHitTotalQuota = structuredSkippedByQuota
       || (structuredSnapshotTruncated && remainingTotalBeforeArgs < maxRawArgsScan)
     if (snappedMeta !== undefined) {
@@ -515,7 +516,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       structuredSnapshotTruncated,
       rawArgsString,
       rawArgsFullBytes,
-      rawArgsCapped: boundedRawArgs.truncated || unscannedArgs || structuredHitTotalQuota,
+      rawArgsCapped: boundedRawArgs.truncated || unscannedArgs || structuredHitByteCap,
       unscannedArgs,
       rawName,
     }
@@ -1029,6 +1030,7 @@ export function createRouteReplanner(options) {
       payloadTruncated: fbOutbound.payloadTruncated,
       inputTruncation: fbOutbound.inputTruncation,
       coverage: fbOutbound.coverage,
+      itemBreakdown: fbOutbound.itemBreakdown,
       imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
       resized: fbBytes < primaryBytes,
     }

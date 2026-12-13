@@ -101,6 +101,7 @@ const AUDIT_FAMILY = new Set(['same', 'different', 'unknown'])
 const AUDIT_PARTIAL = new Set([
   'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing',
   'insufficient_evidence', 'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
+  'synthesis_condensed',
 ])
 /** 终态原因码（`delivered` / `resolved` / `unresolved` 与全部「未执行」原因）。 */
 const AUDIT_TERMINALS = new Set([

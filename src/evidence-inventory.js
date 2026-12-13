@@ -47,6 +47,7 @@ export const COVERAGE_GAPS = Object.freeze([
   'privacy_summary',
   'images_missing',
   'missing_chunks',
+  'synthesis_condensed',
   'synthesis_truncated',
   'insufficient_capacity',
   'batch_budget_insufficient',
@@ -729,7 +730,10 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
   const keptIndices = new Set(selectedRequired.map(item => item.index))
   const softCapFor = msg => {
     const hasArgs = typeof msg?.args === 'string' && msg.args.length > 0
-    return softBodyBytes + (hasArgs ? softArgsBytes + ARGS_FRAMING_BYTES : 0) + MESSAGE_FRAMING_BYTES
+    return Math.min(
+      HARD_MAX_SINGLE_ITEM_BYTES,
+      softBodyBytes + (hasArgs ? softArgsBytes + ARGS_FRAMING_BYTES : 0) + MESSAGE_FRAMING_BYTES,
+    )
   }
 
   // 第一轮：先给每个入选必要项计算「软封顶需求」，为背景项留出公平呼吸空间。
@@ -757,10 +761,10 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     remainingBudget = Math.max(0, remainingBudget)
   }
 
-  // 从新到旧填充相关背景项（跳过放不下的大项，允许更早的小背景项进入，避免被大项一刀切）。
+  // 从新到旧填充相关背景项（跳过放不下的大项，允许更早的小背景项进入，避免被大项一刀切；同样受 512 KiB 单项硬天花板约束）。
   const backgroundNewestFirst = [...backgroundItems].sort((a, b) => b.index - a.index)
   for (const item of backgroundNewestFirst) {
-    const cost = messageSerializedCost(working[item.index])
+    const cost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
     if (cost <= remainingBudget) {
       keptIndices.add(item.index)
       allocatedByIndex.set(item.index, cost)
@@ -790,11 +794,11 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     }
   }
 
-  // 若仍有剩余预算，最后从新到旧填充可选历史项。
+  // 若仍有剩余预算，最后从新到旧填充可选历史项（同样受 512 KiB 单项硬天花板约束）。
   if (remainingBudget > 0) {
     const optionalNewestFirst = [...optionalItems].sort((a, b) => b.index - a.index)
     for (const item of optionalNewestFirst) {
-      const cost = messageSerializedCost(working[item.index])
+      const cost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
       if (cost <= remainingBudget) {
         keptIndices.add(item.index)
         allocatedByIndex.set(item.index, cost)
@@ -966,6 +970,7 @@ export function buildCoverageSummary(input) {
     requiredCovered = input.batchSummary.requiredCovered
     missingRefs = Array.isArray(input.batchSummary.missingRefs) ? [...input.batchSummary.missingRefs] : []
     if (missingRefs.length > 0 || batchesCompleted < batchesPlanned) gaps.add('missing_chunks')
+    if (input.batchSummary.synthesisInputCondensed === true) gaps.add('synthesis_condensed')
     if (input.batchSummary.synthesisTruncated === true) gaps.add('synthesis_truncated')
     if (Number.isSafeInteger(input.batchSummary.totalDispatches)) totalDispatches = input.batchSummary.totalDispatches
     if (Number.isSafeInteger(input.batchSummary.totalPayloadBytes)) totalPayloadBytes = input.batchSummary.totalPayloadBytes
@@ -986,6 +991,7 @@ export function buildCoverageSummary(input) {
     || gaps.has('source_clipped')
     || gaps.has('scan_cap')
     || gaps.has('missing_chunks')
+    || gaps.has('synthesis_condensed')
     || gaps.has('synthesis_truncated')
 
   let status = 'partial'

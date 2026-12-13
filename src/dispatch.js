@@ -98,8 +98,10 @@ export async function prepareDispatch(ctx, options) {
     }
     return guard(target)
   }
-  const ask = (target, active, notice = '', readOnly = false) => {
-    const isMultiBatch = !target.edited
+  const ask = (target, active, notice = '', readOnly = false, { singleTarget = false } = {}) => {
+    // 批次合并预览仅用于首发确认；换路/去图重试（confirmRetry）必须原样展示本次 target 的实际载荷与字节。
+    const isMultiBatch = !singleTarget
+      && !target.edited
       && batchPlan?.feasible === true
       && Array.isArray(batchPlan.batches)
       && batchPlan.batches.length > 0
@@ -109,7 +111,12 @@ export async function prepareDispatch(ctx, options) {
       : target.payloadText
     const bytes = isMultiBatch
       ? batchBytes.reduce((s, b) => s + b, 0)
-      : Buffer.byteLength(target.payloadText)
+      : Buffer.byteLength(target.payloadText, 'utf8')
+    const effectiveBreakdown = isMultiBatch
+      ? (Array.isArray(batchPlan.itemBreakdown) ? batchPlan.itemBreakdown : undefined)
+      : (singleTarget || target.edited
+        ? (Array.isArray(target.itemBreakdown) ? target.itemBreakdown : undefined)
+        : (Array.isArray(outbound.itemBreakdown) ? outbound.itemBreakdown : undefined))
     return requestConsent(ctx, {
       agent, signal: active, notice, readOnly,
       system: target.system, previewText,
@@ -117,7 +124,7 @@ export async function prepareDispatch(ctx, options) {
         provider: target.provider, model: target.model, bytes,
         imageCount: target.images.length, imagesDropped: outbound.imagesDropped,
         imageHashes: target.images.map(img => payloadHash(JSON.stringify(img))),
-        ...(Array.isArray(outbound.itemBreakdown) ? { itemBreakdown: outbound.itemBreakdown } : {}),
+        ...(effectiveBreakdown ? { itemBreakdown: effectiveBreakdown } : {}),
         ...(isMultiBatch ? {
           batchCount: batchPlan.plannedBatches,
           batchBytes,
@@ -132,8 +139,17 @@ export async function prepareDispatch(ctx, options) {
     const blocked = guard(target)
     if (blocked || target.signal.aborted) return blocked ?? { status: 'cancelled' }
     if (original === undefined) return
-    const answer = await ask(target, target.signal, notice, true)
-    return answer.confirmed ? verify(target, target.signal) : declined(answer)
+    // 把重试确认指纹严格绑定到本次实际派发的 target（单批 / 综合 / 换路重裁正文），防止预览与实际派发不同源。
+    const retryHashOf = t => payloadHash(JSON.stringify([
+      t.provider, t.model, t.system, t.payloadText, t.images,
+    ]))
+    const approvedHash = retryHashOf(target)
+    const answer = await ask(target, target.signal, notice, true, { singleTarget: true })
+    if (!answer.confirmed) return declined(answer)
+    if (retryHashOf(target) !== approvedHash) {
+      return { status: 'stale', reason: 'retry_payload_changed_after_confirmation' }
+    }
+    return verify(target, target.signal)
   }
   const deliveredEvidenceIds = Object.freeze(
     (Array.isArray(outbound?.trim?.messages) ? outbound.trim.messages : [])

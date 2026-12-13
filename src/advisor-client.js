@@ -248,6 +248,7 @@ async function requestWithRetry(ctx, request) {
           ...(typeof replanned.payloadTruncated === 'boolean' ? { payloadTruncated: replanned.payloadTruncated } : {}),
           ...(replanned.inputTruncation !== undefined ? { inputTruncation: replanned.inputTruncation } : { inputTruncation: undefined }),
           ...(replanned.coverage !== undefined ? { coverage: replanned.coverage } : {}),
+          ...(Array.isArray(replanned.itemBreakdown) ? { itemBreakdown: replanned.itemBreakdown } : { itemBreakdown: undefined }),
           ...(typeof replanned.imagesMissing === 'boolean' ? { imagesMissing: replanned.imagesMissing } : {}),
         }
         replannedMeta = {

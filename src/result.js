@@ -167,16 +167,25 @@ function formatOutputTruncationDetail(info) {
 
 function formatCoverageHeader(coverage, verdict) {
   if (coverage === null || coverage === undefined || typeof coverage !== 'object') return ''
+  const missing = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
+    ? ` · missing: ${coverage.missingRefs.join(', ')}`
+    : ''
+  const synthNote = (coverage.batchesPlanned ?? 1) > 1
+    ? ' · synthesis saw per-batch findings only (relevant/optional background omitted)'
+    : ''
+  const gaps = Array.isArray(coverage.gaps) && coverage.gaps.length > 0
+    ? ` (${coverage.gaps.join(', ')})`
+    : ''
   if (verdict === 'insufficient_evidence') {
     const scope = coverage.unknownDenominator
       ? 'coverage unknown'
       : coverage.emptyInventory
         ? 'no reviewable evidence'
         : `required evidence ${coverage.requiredCovered}/${coverage.requiredTotal}`
-    return `[Coverage: ${scope}; advisor verdict: insufficient_evidence]`
+    return `[Coverage: ${scope}${missing}${synthNote}${gaps}; advisor verdict: insufficient_evidence]`
   }
   if (coverage.emptyInventory) return '[Coverage: no reviewable evidence]'
-  if (coverage.unknownDenominator) return '[Coverage: unknown — earlier session events overflowed the local window]'
+  if (coverage.unknownDenominator) return `[Coverage: unknown — earlier session events overflowed the local window${synthNote}]`
   if (coverage.status === 'complete') {
     return `[Coverage: single-pass · required evidence ${coverage.requiredCovered}/${coverage.requiredTotal}]`
   }
@@ -187,15 +196,6 @@ function formatCoverageHeader(coverage, verdict) {
     const chunkCount = Math.max(1, coverage.batchesPlanned - 1)
     return `[Coverage: chunked · ${chunkCount}/${chunkCount} batch(es) · required evidence ${coverage.requiredCovered}/${coverage.requiredTotal} · synthesis saw per-batch findings only (relevant/optional background omitted)]`
   }
-  const missing = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
-    ? ` · missing: ${coverage.missingRefs.join(', ')}`
-    : ''
-  const synthNote = (coverage.batchesPlanned ?? 1) > 1
-    ? ' · synthesis saw per-batch findings only (relevant/optional background omitted)'
-    : ''
-  const gaps = Array.isArray(coverage.gaps) && coverage.gaps.length > 0
-    ? ` (${coverage.gaps.join(', ')})`
-    : ''
   return `[Coverage: partial · required evidence ${coverage.requiredCovered}/${coverage.requiredTotal}${missing}${synthNote}${gaps}]`
 }
 

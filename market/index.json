@@ -70,11 +70,11 @@
       "versions": [
         {
           "version": "0.11.0",
-          "publishTimestamp": 1797123108,
+          "publishTimestamp": 1797142765,
           "source": {
             "type": "git",
             "url": "https://github.com/raj601822-debug/dsh-consult-advisor.git",
-            "commit": "9a4a9117b28caf57f5b429b89d7c7a0f4ccf7f01"
+            "commit": "57f406259e563a581890b059cf9700aa1966c2df"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.1 <0.3.0-0"

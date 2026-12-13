@@ -39,13 +39,20 @@ function outputTruncationText(info) {
 
 function coverageCardText(coverage, verdict) {
   if (!coverage || typeof coverage !== 'object') return ''
+  const synthNote = (coverage.batchesPlanned ?? 1) > 1 ? ' · 综合仅见各批发现' : ''
+  const condensedNote = Array.isArray(coverage.gaps) && coverage.gaps.includes('synthesis_condensed')
+    ? ' · 综合输入已浓缩'
+    : ''
+  const missingPart = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
+    ? ` · 缺 ${coverage.missingRefs.slice(0, 3).join('、')}`
+    : ''
   if (verdict === 'insufficient_evidence') {
-    if (coverage.unknownDenominator) return '证据不足 · 覆盖未知'
+    if (coverage.unknownDenominator) return `证据不足 · 覆盖未知${synthNote}`
     if (coverage.emptyInventory) return '证据不足 · 无可审阅证据'
-    return `证据不足 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
+    return `证据不足 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${missingPart}${condensedNote}${synthNote}`
   }
   if (coverage.emptyInventory) return '无可审阅证据'
-  if (coverage.unknownDenominator) return '部分审阅 · 覆盖未知（事件超窗）'
+  if (coverage.unknownDenominator) return `部分审阅 · 覆盖未知（事件超窗）${synthNote}`
   if (coverage.status === 'complete') {
     return `单次审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
   }
@@ -56,11 +63,7 @@ function coverageCardText(coverage, verdict) {
     const chunks = Math.max(1, (coverage.batchesPlanned ?? 2) - 1)
     return `分批审阅 · ${chunks}/${chunks} 块 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 综合仅见各批发现`
   }
-  const synthNote = (coverage.batchesPlanned ?? 1) > 1 ? ' · 综合仅见各批发现' : ''
-  if (Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0) {
-    return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 缺 ${coverage.missingRefs.slice(0, 3).join('、')}${synthNote}`
-  }
-  return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${synthNote}`
+  return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${missingPart}${condensedNote}${synthNote}`
 }
 
 /**

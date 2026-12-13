@@ -57,7 +57,18 @@ export function buildPreview(route, previewText, system = ADVISOR_POLICY) {
       const parts = []
       if (it.contentSentBytes > 0) parts.push(`正文${it.contentSentBytes}B`)
       if (it.argsSentBytes > 0) parts.push(`参数${it.argsSentBytes}B`)
-      return `${it.id}(${parts.join('+') || '0B'})`
+      const base = parts.join('+') || '0B'
+      if (Number.isInteger(it.repeatBatches) && it.repeatBatches > 1) {
+        const total = Number.isInteger(it.totalTransmittedBytes)
+          ? it.totalTransmittedBytes
+          : (it.contentSentBytes + it.argsSentBytes) * it.repeatBatches
+        return `${it.id}(${base}×${it.repeatBatches}批=${total}B)`
+      }
+      if (Number.isInteger(it.chunkCount) && it.chunkCount > 0) {
+        const ov = Number.isInteger(it.overlapBytes) && it.overlapBytes > 0 ? `+重叠${it.overlapBytes}B` : ''
+        return `${it.id}(${base}${ov}，${it.chunkCount}块)`
+      }
+      return `${it.id}(${base})`
     }).join('、')}`
     : ''
   const batchLine = isMultiBatch

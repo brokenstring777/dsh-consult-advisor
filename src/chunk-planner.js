@@ -579,6 +579,65 @@ export function planMultiBatchReview(input) {
     }
   }
 
+  // 汇总每个证据项在多批计划中的实际发送字节（与各批字节对账一致，避免沿用单次裁剪值低报）。
+  const chunkStatsByItem = new Map()
+  for (const batch of batches) {
+    for (const ch of batch.chunks) {
+      let st = chunkStatsByItem.get(ch.itemId)
+      if (!st) {
+        st = { contentBytes: 0, argsBytes: 0, overlapBytes: 0, chunkCount: 0 }
+        chunkStatsByItem.set(ch.itemId, st)
+      }
+      if (ch.field === 'args') st.argsBytes += ch.contentBytes
+      else st.contentBytes += ch.contentBytes
+      if (typeof ch.overlapText === 'string' && ch.overlapText.length > 0) {
+        st.overlapBytes += utf8Bytes(ch.overlapText)
+      }
+      st.chunkCount += 1
+    }
+  }
+  const itemBreakdown = Object.freeze(
+    (inventory?.items ?? []).map(item => {
+      if (taskIncludedIds.has(item.id)) {
+        return Object.freeze({
+          id: item.id,
+          level: item.level,
+          kept: true,
+          complete: item.availability === 'complete',
+          contentSentBytes: item.contentBytes,
+          argsSentBytes: 0,
+          repeatBatches: batchCount,
+          totalTransmittedBytes: item.contentBytes * batchCount,
+        })
+      }
+      const st = chunkStatsByItem.get(item.id)
+      if (st) {
+        return Object.freeze({
+          id: item.id,
+          level: item.level,
+          kept: true,
+          complete: item.availability === 'complete'
+            && st.contentBytes >= item.contentBytes
+            && st.argsBytes >= item.argsBytes,
+          contentSentBytes: st.contentBytes,
+          argsSentBytes: st.argsBytes,
+          overlapBytes: st.overlapBytes,
+          chunkCount: st.chunkCount,
+          totalTransmittedBytes: st.contentBytes + st.argsBytes + st.overlapBytes,
+        })
+      }
+      return Object.freeze({
+        id: item.id,
+        level: item.level,
+        kept: false,
+        complete: false,
+        contentSentBytes: 0,
+        argsSentBytes: 0,
+        totalTransmittedBytes: 0,
+      })
+    }),
+  )
+
   return Object.freeze({
     feasible: true,
     planVersion,
@@ -587,6 +646,7 @@ export function planMultiBatchReview(input) {
     taskMessages: Object.freeze(taskMessages),
     taskIncludedIds: Object.freeze([...taskIncludedIds]),
     requiredSegments: Object.freeze(requiredSegments),
+    itemBreakdown,
     plannedBatches: batchCount,
     requiresSynthesis: true,
     plannedCalls: totalPlannedCalls,

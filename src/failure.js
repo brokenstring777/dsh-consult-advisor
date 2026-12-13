@@ -191,6 +191,24 @@ export function httpStatusOf(failure) {
 }
 
 /**
+ * 判断一次失败是否属于客户端/鉴权 4xx 错误（含无数字状态码但 `failure.message` 含 unauthorized/forbidden 等生产形状）。
+ * 429 限流不在此列（允许重试与换路）。
+ * @param {object} [input] 失败信息。
+ * @returns {boolean} 是否为不可重试的 4xx 客户端/凭据错误。
+ */
+export function isClientErrorFailure(input = {}) {
+  const httpStatus = parseHttpStatus(input?.httpStatus) ?? httpStatusOf(input?.failure)
+  if (httpStatus === 429) return false
+  if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus <= 499) return true
+  const reason = typeof input?.reason === 'string' ? input.reason : ''
+  const code = typeof input?.code === 'string' ? input.code : ''
+  const failureCodeStr = typeof input?.failure?.code === 'string' ? input.failure.code : ''
+  const failureMsg = typeof input?.failure?.message === 'string' ? input.failure.message : ''
+  const fullHint = `${reason} ${code} ${failureCodeStr} ${failureMsg}`.trim()
+  return fullHint !== '' && CLIENT_ERROR_MARKERS.test(fullHint)
+}
+
+/**
  * 判断一次失败属于哪个类别。
  *
  * 判定顺序（先判超时，再判取消，再判 HTTP，最后才看文本）：
