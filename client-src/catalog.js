@@ -176,13 +176,27 @@ function postReviewAction(payload) {
  * @param {object|undefined} namespace 独立注入的命名空间服务。
  * @returns {object|undefined} 带 `catalog` 方法的命名空间，没有则 undefined。
  */
+function safeReadProp(target, key) {
+  if (target === null || target === undefined) return undefined
+  try {
+    return target[key]
+  } catch (_error) {
+    // Cordis 4.2 的 ctx/remote Proxy 在未声明对应子服务 inject 时读属性会同步抛错；
+    // 这里吞掉越权探测异常，避免把 React 组件树炸成白屏。
+    return undefined
+  }
+}
+
 function resolveCatalogNamespace(remote, namespace) {
   var candidates = []
   if (namespace !== null && namespace !== undefined) candidates.push(namespace)
-  if (remote !== null && remote !== undefined) candidates.push(remote.models)
+  if (remote !== null && remote !== undefined) {
+    var remoteModels = safeReadProp(remote, 'models')
+    if (remoteModels !== undefined && remoteModels !== null) candidates.push(remoteModels)
+  }
   for (var index = 0; index < candidates.length; index += 1) {
     var candidate = candidates[index]
-    if (candidate !== null && candidate !== undefined && typeof candidate.catalog === 'function') return candidate
+    if (typeof safeReadProp(candidate, 'catalog') === 'function') return candidate
   }
   return undefined
 }
@@ -215,7 +229,13 @@ function loadCatalogFromRemote(remote, namespace) {
   if (source === undefined) {
     return Promise.resolve({ groups: [], error: 'no_remote' })
   }
-  return source.catalog().then(function (response) {
+  var pending
+  try {
+    pending = source.catalog()
+  } catch (_error) {
+    return Promise.resolve({ groups: [], error: 'catalog_failed' })
+  }
+  return Promise.resolve(pending).then(function (response) {
     if (response !== undefined && response !== null && response.ok === false) {
       return { groups: [], error: 'catalog_failed' }
     }

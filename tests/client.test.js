@@ -462,6 +462,104 @@ test('仅通过聚合 remote.models 提供目录时立即就绪且无需等待�
   ctx.dispose()
 })
 
+test('Cordis 4.2 严格 Proxy 回归：仅 inject ["remote"] 读 .models 会抛错，必须经 ["remote","remote.models"] 安全读取且不炸崩胶囊与设置页', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const registrations = []
+
+  const realModels = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }],
+        },
+      }
+    },
+  }
+
+  // 模拟真实 DSH 0.3 / Cordis 4.2 的严格依赖代理：
+  // 只有当 inject 同时声明了 'remote' 与 'remote.models'，scope.remote.models 才允许读取；
+  // 仅声明 ['remote'] 时读取 .models 会同步抛出 cannot get property "remote.models" without inject。
+  const strictRemoteFor = deps => new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'models') {
+        if (!deps.includes('remote.models')) {
+          throw new Error('cannot get property "remote.models" without inject')
+        }
+        return realModels
+      }
+      return undefined
+    },
+  })
+
+  const disposers = []
+  const strictCtx = {
+    inject(deps, cb) {
+      const scope = {
+        effect(fn) {
+          const cleanup = fn()
+          if (typeof cleanup === 'function') disposers.push(cleanup)
+          return cleanup ?? (() => {})
+        },
+      }
+      if (deps.includes('remote')) {
+        scope.remote = strictRemoteFor(deps)
+      }
+      if (deps.includes('slots')) {
+        scope.slots = {
+          inject: (_name, fn) => fn(),
+          register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+        }
+      }
+      if (deps.includes('locale')) {
+        scope.locale = { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} }
+      }
+      if (deps.includes('configForms')) {
+        scope.configForms = {
+          get: () => ({
+            getSnapshot: () => ({ status: 'ready', writable: true, value: { enabled: true, provider: '', model: '' } }),
+            subscribe: () => () => {},
+            mutate: async () => true,
+          }),
+        }
+      }
+      if (deps.every(d => d === 'remote' || d === 'remote.models' || d === 'slots' || d === 'locale' || d === 'configForms')) {
+        cb(scope)
+      }
+    },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+      return cleanup ?? (() => {})
+    },
+    dispose() {
+      for (const fn of disposers.splice(0)) fn()
+    },
+  }
+
+  mod.apply(strictCtx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  assert.ok(capsuleReg, '严格 Proxy 下胶囊应正常注册')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const texts = await openModelPickerTexts(harness, tree)
+  assert.ok(texts.includes('Gemini 4 Neon'), `严格 Proxy 下胶囊应正常拉到模型目录, got ${JSON.stringify(texts)}`)
+
+  harness.unmount()
+
+  const settingsReg = registrations.find(r => r.meta.name === 'settings.section')
+  assert.ok(settingsReg, '严格 Proxy 下设置页应正常注册')
+  let sTree = harness.render(settingsReg.component, {})
+  await flush()
+  sTree = harness.rerender()
+  const sTexts = collectText(sTree)
+  assert.ok(sTexts.includes('顾问模型') && sTexts.includes('选择模型'), `严格 Proxy 下设置页应正常渲染不白屏, got ${JSON.stringify(sTexts)}`)
+
+  harness.unmount()
+  strictCtx.dispose()
+})
+
 test('等待 models 命名空间期间卸载插件会清理等待计时器', async () => {
   const harness = createReactHarness()
   const scheduled = []

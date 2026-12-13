@@ -859,13 +859,27 @@ window.__ModuleLoader__.load({
      * @param {object|undefined} namespace 独立注入的命名空间服务。
      * @returns {object|undefined} 带 `catalog` 方法的命名空间，没有则 undefined。
      */
+    function safeReadProp(target, key) {
+      if (target === null || target === undefined) return undefined
+      try {
+        return target[key]
+      } catch (_error) {
+        // Cordis 4.2 的 ctx/remote Proxy 在未声明对应子服务 inject 时读属性会同步抛错；
+        // 这里吞掉越权探测异常，避免把 React 组件树炸成白屏。
+        return undefined
+      }
+    }
+
     function resolveCatalogNamespace(remote, namespace) {
       var candidates = []
       if (namespace !== null && namespace !== undefined) candidates.push(namespace)
-      if (remote !== null && remote !== undefined) candidates.push(remote.models)
+      if (remote !== null && remote !== undefined) {
+        var remoteModels = safeReadProp(remote, 'models')
+        if (remoteModels !== undefined && remoteModels !== null) candidates.push(remoteModels)
+      }
       for (var index = 0; index < candidates.length; index += 1) {
         var candidate = candidates[index]
-        if (candidate !== null && candidate !== undefined && typeof candidate.catalog === 'function') return candidate
+        if (typeof safeReadProp(candidate, 'catalog') === 'function') return candidate
       }
       return undefined
     }
@@ -898,7 +912,13 @@ window.__ModuleLoader__.load({
       if (source === undefined) {
         return Promise.resolve({ groups: [], error: 'no_remote' })
       }
-      return source.catalog().then(function (response) {
+      var pending
+      try {
+        pending = source.catalog()
+      } catch (_error) {
+        return Promise.resolve({ groups: [], error: 'catalog_failed' })
+      }
+      return Promise.resolve(pending).then(function (response) {
         if (response !== undefined && response !== null && response.ok === false) {
           return { groups: [], error: 'catalog_failed' }
         }
@@ -3537,12 +3557,28 @@ window.__ModuleLoader__.load({
       }
 
       function hasCatalogMethod(target) {
-        return target !== null && target !== undefined && typeof target.catalog === 'function'
+        if (target === null || target === undefined) return false
+        try {
+          return typeof target.catalog === 'function'
+        } catch (_error) {
+          return false
+        }
+      }
+
+      function safeProp(target, key) {
+        if (target === null || target === undefined) return undefined
+        try {
+          return target[key]
+        } catch (_error) {
+          return undefined
+        }
       }
 
       function setRemote(next) {
         handles.remote = next
-        if (next !== null && next !== undefined && hasCatalogMethod(next.models)) {
+        // Cordis 4.2 的 `remote` Proxy 在仅 inject `['remote']` 时读取 `.models` 会同步抛错，
+        // 所以必须用 safeProp 保护；仅当宿主把普通对象或已授权对象挂在 `remote` 上时才提前就绪。
+        if (hasCatalogMethod(safeProp(next, 'models'))) {
           clearModelsWaitTimer()
           handles.catalogState = 'ready'
         }
@@ -3608,27 +3644,28 @@ window.__ModuleLoader__.load({
         }, 'consult-advisor: remote handle')
       })
 
-      // `models` 命名空间单独挂：它可能晚于本插件就绪，所以先按「未就绪」起步，
-      // 到了再唤醒界面重拉目录；等超时还没到，就认定这台宿主没有它。
-      ctx.inject(['remote.models'], function (scope) {
+      // `models` 命名空间必须与 `remote` 同时声明在同一个 `ctx.inject` 里：
+      // Cordis 4.2 严格校验嵌套服务访问权限，只有同时注入 `['remote', 'remote.models']`
+      // 后，在该 scope 上读取 `scope.remote.models` 才合法且不会抛 `without inject`。
+      ctx.inject(['remote', 'remote.models'], function (scope) {
         clearModelsWaitTimer()
-        // 命名空间服务可能以点分键注入（`scope['remote.models']`）、挂在聚合对象上
-        // （`scope.remote.models`），或在单测假上下文里直接作为 `scope.remote` 传入；
-        // 按最具体到最宽松依次取带 `catalog` 方法的那一个。
+        var directNs = safeProp(scope, 'remote.models')
+        var scopedRemote = safeProp(scope, 'remote')
+        var nestedNs = safeProp(scopedRemote, 'models')
         var ns = null
-        if (hasCatalogMethod(scope['remote.models'])) {
-          ns = scope['remote.models']
-        } else if (scope.remote !== undefined && scope.remote !== null && hasCatalogMethod(scope.remote.models)) {
-          ns = scope.remote.models
-        } else if (hasCatalogMethod(scope.remote)) {
-          ns = scope.remote
+        if (hasCatalogMethod(nestedNs)) {
+          ns = nestedNs
+        } else if (hasCatalogMethod(directNs)) {
+          ns = directNs
+        } else if (hasCatalogMethod(scopedRemote)) {
+          ns = scopedRemote
         }
         handles.catalogNamespace = ns
         setCatalogState('ready')
         scope.effect(function () {
           return function () {
             handles.catalogNamespace = null
-            var fallbackReady = handles.remote !== null && handles.remote !== undefined && hasCatalogMethod(handles.remote.models)
+            var fallbackReady = hasCatalogMethod(safeProp(handles.remote, 'models'))
             setCatalogState(fallbackReady ? 'ready' : 'absent')
           }
         }, 'consult-advisor: models namespace handle')

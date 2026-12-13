@@ -59,12 +59,28 @@ function register(ctx) {
   }
 
   function hasCatalogMethod(target) {
-    return target !== null && target !== undefined && typeof target.catalog === 'function'
+    if (target === null || target === undefined) return false
+    try {
+      return typeof target.catalog === 'function'
+    } catch (_error) {
+      return false
+    }
+  }
+
+  function safeProp(target, key) {
+    if (target === null || target === undefined) return undefined
+    try {
+      return target[key]
+    } catch (_error) {
+      return undefined
+    }
   }
 
   function setRemote(next) {
     handles.remote = next
-    if (next !== null && next !== undefined && hasCatalogMethod(next.models)) {
+    // Cordis 4.2 的 `remote` Proxy 在仅 inject `['remote']` 时读取 `.models` 会同步抛错，
+    // 所以必须用 safeProp 保护；仅当宿主把普通对象或已授权对象挂在 `remote` 上时才提前就绪。
+    if (hasCatalogMethod(safeProp(next, 'models'))) {
       clearModelsWaitTimer()
       handles.catalogState = 'ready'
     }
@@ -130,27 +146,28 @@ function register(ctx) {
     }, 'consult-advisor: remote handle')
   })
 
-  // `models` 命名空间单独挂：它可能晚于本插件就绪，所以先按「未就绪」起步，
-  // 到了再唤醒界面重拉目录；等超时还没到，就认定这台宿主没有它。
-  ctx.inject(['remote.models'], function (scope) {
+  // `models` 命名空间必须与 `remote` 同时声明在同一个 `ctx.inject` 里：
+  // Cordis 4.2 严格校验嵌套服务访问权限，只有同时注入 `['remote', 'remote.models']`
+  // 后，在该 scope 上读取 `scope.remote.models` 才合法且不会抛 `without inject`。
+  ctx.inject(['remote', 'remote.models'], function (scope) {
     clearModelsWaitTimer()
-    // 命名空间服务可能以点分键注入（`scope['remote.models']`）、挂在聚合对象上
-    // （`scope.remote.models`），或在单测假上下文里直接作为 `scope.remote` 传入；
-    // 按最具体到最宽松依次取带 `catalog` 方法的那一个。
+    var directNs = safeProp(scope, 'remote.models')
+    var scopedRemote = safeProp(scope, 'remote')
+    var nestedNs = safeProp(scopedRemote, 'models')
     var ns = null
-    if (hasCatalogMethod(scope['remote.models'])) {
-      ns = scope['remote.models']
-    } else if (scope.remote !== undefined && scope.remote !== null && hasCatalogMethod(scope.remote.models)) {
-      ns = scope.remote.models
-    } else if (hasCatalogMethod(scope.remote)) {
-      ns = scope.remote
+    if (hasCatalogMethod(nestedNs)) {
+      ns = nestedNs
+    } else if (hasCatalogMethod(directNs)) {
+      ns = directNs
+    } else if (hasCatalogMethod(scopedRemote)) {
+      ns = scopedRemote
     }
     handles.catalogNamespace = ns
     setCatalogState('ready')
     scope.effect(function () {
       return function () {
         handles.catalogNamespace = null
-        var fallbackReady = handles.remote !== null && handles.remote !== undefined && hasCatalogMethod(handles.remote.models)
+        var fallbackReady = hasCatalogMethod(safeProp(handles.remote, 'models'))
         setCatalogState(fallbackReady ? 'ready' : 'absent')
       }
     }, 'consult-advisor: models namespace handle')
