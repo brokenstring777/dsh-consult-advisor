@@ -34,7 +34,7 @@ export const DISPATCH_SCOPE_KEYS = Object.freeze([
   'contextMode', 'contextModeExplicit', 'contextStrategy', 'contextStrategyExplicit',
   'multiBatchEnabled', 'maxBatchesPerReview', 'maxChunkRetries', 'modelContextWindow',
   'outboundImagesEnabled', 'maxOutboundImages',
-  'maxOutboundImageBytes', 'maxConversationBytes', 'maxOutputTokens', 'maxResponseBytes', 'reasoningEffort',
+  'maxOutboundImageBytes', 'maxConversationBytes', 'maxConversationBytesExplicit', 'maxOutputTokens', 'maxResponseBytes', 'reasoningEffort',
   'requireOwnerSource', 'finalReview', 'finalReviewProactiveFallback',
 ])
 
@@ -205,7 +205,9 @@ export async function prepareDispatch(ctx, options) {
         : []
       const effectiveEditBudget = Number.isSafeInteger(outbound?.budgetPlan?.effectiveConversationBytes)
         && outbound.budgetPlan.effectiveConversationBytes > 0
-        ? Math.min(config.maxConversationBytes, outbound.budgetPlan.effectiveConversationBytes)
+        ? config.maxConversationBytesExplicit === false
+          ? outbound.budgetPlan.effectiveConversationBytes
+          : Math.min(config.maxConversationBytes, outbound.budgetPlan.effectiveConversationBytes)
         : config.maxConversationBytes
       const edited = applyEditedPayload(answer.editedText, {
         ...config,
@@ -230,6 +232,7 @@ export async function prepareDispatch(ctx, options) {
           inventory: outbound.inventory,
           strategy: outbound.coverage?.strategy,
           edited: true,
+          batchSkipReason: outbound.needsChunking === true || batchPlan?.feasible === true ? 'user_edited' : undefined,
           editedClipped: edited.truncated,
           truncationCauses: edited.truncated ? ['edited_clip'] : [],
           tierRestricted: outbound.tier === 'summary' && (outbound.tierDroppedMessages ?? 0) > 0,

@@ -50,7 +50,7 @@ export const COVERAGE_GAPS = Object.freeze([
   'synthesis_condensed',
   'synthesis_truncated',
   'insufficient_capacity',
-  'batch_budget_insufficient',
+  'batch_budget_insufficient', // 仅兼容历史日志；新计划通过 batchSkipReason 解释跳批。
 ])
 
 /** 证据必要性级别。 */
@@ -147,11 +147,14 @@ function isReadOnlyOptionalCandidate(message, index, recentToolIndices) {
  *   sourceMeta?: {overflow?: boolean, droppedEvents?: number, droppedHumanMessages?: number, missingCallBackfills?: number},
  *   privacyTier?: 'full'|'summary',
  *   tierDroppedMessages?: number,
+ *   sourceSlots?: object[],
  * }} [options] 选项。
  * @returns {object} 冻结的证据清单。
  */
 export function buildEvidenceInventory(sanitizedMessages, options = {}) {
-  const list = Array.isArray(sanitizedMessages) ? sanitizedMessages : []
+  const visible = Array.isArray(sanitizedMessages) ? sanitizedMessages : []
+  const list = options.sourceSlots?.map(slot => slot.visibleIndex === undefined
+    ? slot : visible[slot.visibleIndex]) ?? visible
   const isAudit = options?.advisorMode === 'audit'
   const contextMode = options?.contextMode === 'compact' ? 'compact' : 'full'
   const strategy = options?.strategy ?? 'smart'
@@ -191,10 +194,15 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
 
   // 预分配每条消息在本轮的稳定证据 ID（audit 沿用 pack 已有 evidenceId）。
   const assignedIds = list.map((msg, i) => (
-    typeof msg?.evidenceId === 'string' && msg.evidenceId !== '' ? msg.evidenceId : `E${i + 1}`
+    isAudit && typeof msg?.evidenceId === 'string' && /^E[1-9]\d{0,5}$/.test(msg.evidenceId) ? msg.evidenceId : `E${i + 1}`
   ))
 
+  // 模型 focus 只作提问。只有明确标记的最新人工消息能点名可见背景。
+  const instruction = list[lastHuman]?.human === true ? String(list[lastHuman].content ?? '') : ''
+  const refs = new Set(instruction.match(/\bE[1-9]\d{0,5}\b/g) ?? [])
+  let promotionsLeft = 8
   const items = []
+  const excluded = []
   for (let i = 0; i < list.length; i += 1) {
     const msg = list[i]
     const id = assignedIds[i]
@@ -277,6 +285,12 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
       priority = 45
     }
 
+    const hidden = options.sourceSlots !== undefined && options.sourceSlots[i].visibleIndex === undefined
+    if (!hidden && level === 'relevant_background' && promotionsLeft > 0 && refs.has(id)) {
+      level = 'required_evidence'
+      priority = 86
+      promotionsLeft--
+    }
     const required = level === 'required_task' || level === 'required_evidence'
     let availability = 'complete'
     if (msg?.scanCapped === true || msg?.rawContentCapped === true || msg?.rawArgsCapped === true) {
@@ -285,9 +299,13 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
       availability = 'source_clipped'
     }
 
+    if (hidden) {
+      excluded.push(Object.freeze({ id, level, required }))
+      continue
+    }
     items.push(Object.freeze({
       id,
-      index: i,
+      index: items.length,
       role: msg?.role ?? 'unknown',
       ...(typeof msg?.name === 'string' && msg.name !== '' ? { name: msg.name } : {}),
       level,
@@ -313,14 +331,15 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
     : 0
   const upstreamEventsOverflow = sourceMeta.overflow === true || droppedEvents > 0
   const unknownDenominator = upstreamEventsOverflow
-  const requiredTotal = items.filter(item => item.required).length
-  const versionHash = sha256Hex(JSON.stringify(items.map(item => [
+  const requiredTotal = items.filter(item => item.required).length + excluded.filter(item => item.required).length
+  const versionHash = sha256Hex(JSON.stringify([...items, ...excluded].map(item => [
     item.id, item.role, item.level, item.availability, item.totalBytes, item.contentHash,
   ]))).slice(0, 12)
 
   return Object.freeze({
     version: `inv1-${versionHash}`,
     items: Object.freeze(items),
+    excluded: Object.freeze(excluded),
     requiredTotal,
     totalItems: items.length,
     emptyInventory: requiredTotal === 0,
@@ -332,6 +351,8 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
       missingCallBackfills,
       sourceClippedItems: items.filter(item => item.availability === 'source_clipped').length,
       scanCappedItems: items.filter(item => item.availability === 'scan_capped').length,
+      requiredSourceClippedItems: items.filter(item => item.required && item.availability === 'source_clipped').length,
+      requiredScanCappedItems: items.filter(item => item.required && item.availability === 'scan_capped').length,
     }),
   })
 }
@@ -543,7 +564,6 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
       omittedIndices: new Set(),
       compactedOptionalCount: 0,
       deduplicatedCount: 0,
-      omittedNonOptionalCount: 0,
       requiredCoveredCount: 0,
       requiredIncompleteRefs: [],
       needsChunking: false,
@@ -645,7 +665,6 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
       omittedIndices: new Set(),
       compactedOptionalCount,
       deduplicatedCount,
-      omittedNonOptionalCount: 0,
       requiredCoveredCount,
       requiredIncompleteRefs,
       needsChunking: false,
@@ -693,7 +712,6 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
         omittedIndices: new Set(),
         compactedOptionalCount,
         deduplicatedCount,
-        omittedNonOptionalCount: 0,
         requiredCoveredCount,
         requiredIncompleteRefs,
         needsChunking: false,
@@ -812,7 +830,6 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
   const itemDelivery = new Map()
   const omittedIndices = new Set()
   let omittedOptionalCount = 0
-  let omittedNonOptionalCount = 0
   let requiredCoveredCount = 0
   const requiredIncompleteRefs = []
   let anyClipped = false
@@ -824,7 +841,6 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
       omittedIndices.add(i)
       gap += 1
       if (item?.level === 'optional_history') omittedOptionalCount += 1
-      else omittedNonOptionalCount += 1
       if (item) {
         itemDelivery.set(i, {
           id: item.id,
@@ -851,6 +867,7 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
         id: item.id,
         kept: true,
         complete: intact,
+        messageIndex: finalMessages.length - 1,
         contentSentBytes: fitted.contentSentBytes,
         argsSentBytes: fitted.argsSentBytes,
       })
@@ -885,7 +902,6 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     omittedIndices,
     compactedOptionalCount: compactedOptionalCount + omittedOptionalCount,
     deduplicatedCount,
-    omittedNonOptionalCount,
     requiredCoveredCount,
     requiredIncompleteRefs,
     needsChunking,
@@ -912,7 +928,9 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
  *   edited?: boolean,
  *   editedClipped?: boolean,
  *   insufficientCapacity?: boolean,
- *   batchBudgetInsufficient?: boolean,
+ *   batchSkipReason?: string,
+ *   plannedBatches?: number,
+ *   maxBatches?: number,
  *   batchSummary?: {
  *     batchesPlanned: number,
  *     batchesCompleted: number,
@@ -934,23 +952,43 @@ export function buildCoverageSummary(input) {
   const gaps = new Set()
 
   if (inventory?.sourceGaps?.upstreamEventsOverflow) gaps.add('source_overflow')
-  if ((inventory?.sourceGaps?.sourceClippedItems ?? 0) > 0) gaps.add('source_clipped')
-  if ((inventory?.sourceGaps?.scanCappedItems ?? 0) > 0) gaps.add('scan_cap')
+  if ((inventory?.sourceGaps?.requiredSourceClippedItems ?? 0) > 0) gaps.add('source_clipped')
+  if ((inventory?.sourceGaps?.requiredScanCappedItems ?? 0) > 0) gaps.add('scan_cap')
 
   for (const cause of Array.isArray(input.truncationCauses) ? input.truncationCauses : []) {
     if (COVERAGE_GAPS.includes(cause)) gaps.add(cause)
   }
-  if (input.tierRestricted) gaps.add('privacy_summary')
+  const excluded = inventory?.excluded ?? []
+  // 受限项只计入覆盖分母和隐私缺口，不向主模型返回隐藏编号。
+  if (excluded.some(item => item.required) || (input.tierRestricted && !excluded.length)) gaps.add('privacy_summary')
   if (input.imagesMissing) gaps.add('images_missing')
   if (input.edited) gaps.add('user_edited')
   if (input.editedClipped) gaps.add('edited_clip')
   if (input.insufficientCapacity) gaps.add('insufficient_capacity')
-  if (input.batchBudgetInsufficient) gaps.add('batch_budget_insufficient')
+  // 未分批只解释发送方式；证据缺口由实际交付决定。
+  const batchSkipReason = typeof input.batchSkipReason === 'string' ? input.batchSkipReason : undefined
 
   const requiredTotal = inventory?.requiredTotal ?? 0
   const unknownDenominator = inventory?.unknownDenominator === true
   const emptyInventory = inventory?.emptyInventory === true || requiredTotal === 0
-  const compactedOptional = allocation?.compactedOptionalCount ?? 0
+  // 只看最终交付；先压缩再省略也只计一次。多批只投递必要项。
+  const soft = { omittedBackground: 0, clippedBackground: 0, omittedOptional: 0, clippedOptional: 0 }
+  for (const item of inventory?.items ?? []) {
+    if (item.required) continue
+    const delivery = allocation?.itemDelivery?.get(item.index)
+    const background = item.level === 'relevant_background'
+    if (input.batchSummary || delivery?.kept === false) {
+      soft[background ? 'omittedBackground' : 'omittedOptional']++
+    } else if (delivery && (!delivery.complete || allocation.workingMessages?.[item.index]?.compacted)) {
+      soft[background ? 'clippedBackground' : 'clippedOptional']++
+    }
+  }
+  for (const item of excluded) {
+    if (!item.required) soft[item.level === 'relevant_background' ? 'omittedBackground' : 'omittedOptional']++
+  }
+  const compactedOptional = allocation?.itemDelivery || input.batchSummary
+    ? soft.omittedOptional + soft.clippedOptional
+    : allocation?.compactedOptionalCount ?? 0
 
   let requiredCovered = allocation?.requiredCoveredCount ?? 0
   let missingRefs = Array.isArray(allocation?.requiredIncompleteRefs)
@@ -980,7 +1018,7 @@ export function buildCoverageSummary(input) {
   const hasHardGap = unknownDenominator
     || emptyInventory
     || requiredCovered < requiredTotal
-    || input.tierRestricted === true
+    || gaps.has('privacy_summary')
     || input.imagesMissing === true
     || input.edited === true
     || input.editedClipped === true
@@ -1000,7 +1038,7 @@ export function buildCoverageSummary(input) {
       ? 'chunked_complete'
       : 'partial'
   } else if (!hasHardGap) {
-    status = compactedOptional > 0 ? 'compacted' : 'complete'
+    status = compactedOptional + soft.omittedBackground + soft.clippedBackground > 0 ? 'compacted' : 'complete'
   }
 
   return Object.freeze({
@@ -1011,6 +1049,10 @@ export function buildCoverageSummary(input) {
     unknownDenominator,
     emptyInventory,
     compactedOptional,
+    ...soft,
+    ...(batchSkipReason ? { batchSkipReason } : {}),
+    plannedBatches: input.plannedBatches ?? (input.batchSummary?.batchesPlanned ?? undefined),
+    maxBatches: input.maxBatches,
     batchesPlanned,
     batchesCompleted,
     synthesized,

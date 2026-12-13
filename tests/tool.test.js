@@ -811,7 +811,9 @@ test('输入契约路线一：动态预算下装得下不误截，超动态软�
   assert.equal(resBudget.status, 'ok')
   assert.equal(resBudget.payloadTruncated, true)
   assert.ok(resBudget.inputTruncation.causes.includes('budget_trim'))
-  assert.ok(resBudget.inputTruncation.omittedMessages > 0)
+  assert.equal(resBudget.inputTruncation.omittedMessages, 0, '两个必要锚点均保留了片段')
+  assert.equal(resBudget.coverage.omittedBackground, 11)
   const renderedBudget = toolBudget.output.render({}, resBudget)[0].text
-  assert.match(renderedBudget, /\d+ earlier message\(s\) omitted \(budget 1200B\)/)
+  assert.doesNotMatch(renderedBudget, /earlier message\(s\) omitted/)
+  assert.match(renderedBudget, /trimmed to fit budget 1200B|clipped to fit dynamic budget/)
 })

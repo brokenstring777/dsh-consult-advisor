@@ -31,6 +31,7 @@ const ALLOWED_PROTOCOLS = new Set(['solve', 'audit', 'checkpoint', 'silent-revie
 const ALLOWED_PHASES = new Set(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide', 'review'])
 const ALLOWED_TRIGGERS = new Set(['manual', 'stuck_nudge', 'periodic', 'final', 'proactive_fallback', 'explicit_audit'])
 const ALLOWED_COMPAT = new Set(['legacy_default'])
+const ALLOWED_DECISION_REASONS = new Set(['focus_too_long'])
 const ALLOWED_NUDGE_EXPOSURE = new Set(['injected', 'candidate_only', 'none', 'unknown'])
 const ALLOWED_CONTEXT_MODES = new Set(['full', 'compact'])
 const ALLOWED_WORK_UNITS = new Set(['tools', 'activity'])
@@ -175,6 +176,7 @@ export function createInsights(deps) {
     const phase = typeof entry?.phase === 'string' && ALLOWED_PHASES.has(entry.phase) ? entry.phase : undefined
     const trigger = typeof entry?.trigger === 'string' && ALLOWED_TRIGGERS.has(entry.trigger) ? entry.trigger : undefined
     const compat = typeof entry?.compat === 'string' && ALLOWED_COMPAT.has(entry.compat) ? entry.compat : undefined
+    const reason = typeof entry?.reason === 'string' && ALLOWED_DECISION_REASONS.has(entry.reason) ? entry.reason : undefined
     const nudgeExposure = typeof entry?.nudgeExposure === 'string' && ALLOWED_NUDGE_EXPOSURE.has(entry.nudgeExposure)
       ? entry.nudgeExposure
       : undefined
@@ -195,6 +197,8 @@ export function createInsights(deps) {
       sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
       channel,
       status,
+      ...(reason === undefined ? {} : { reason }),
+      ...(entry?.focusLimit === undefined ? {} : { focusLimit: entry.focusLimit }),
       outcome,
       ...(partialReasons.length ? { partialReasons } : {}),
       ...entry?.inputTruncation === undefined ? {} : { inputTruncation: entry.inputTruncation },
@@ -463,6 +467,8 @@ export function createInsights(deps) {
 
   return {
     record,
+    // 与逻辑审阅共享预算账本，但不触发建议采纳追踪。
+    recordPhysicalAttempt: entry => record({ ...entry, outcome: 'physical_attempt' }),
     recordDelivery,
     recordAuditDisposition,
     /**

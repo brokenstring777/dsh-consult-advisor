@@ -13,6 +13,7 @@
 
 import { createHash } from 'node:crypto'
 
+import { normalizeUsage } from './usage.js'
 import { renderConversation } from './outbound.js'
 import { utf8Bytes } from './evidence-inventory.js'
 import { verifyBatchCoverage } from './chunk-planner.js'
@@ -34,20 +35,27 @@ export function sumDispatchUsage(dispatches) {
   let sawAny = false
   for (const entry of dispatches) {
     const usage = entry?.usage
-    if (!usage || typeof usage !== 'object') continue
+    const normalized = normalizeUsage(usage)
+    if (!normalized) continue
     for (const field of fields) {
-      const value = usage[field]
+      const value = field === 'totalTokens' ? normalized.totalTokens : usage[field]
       if (typeof value === 'number' && Number.isFinite(value)) {
         totals[field] = (totals[field] ?? 0) + value
         sawAny = true
       }
     }
   }
-  if (!sawAny) return undefined
-  if (totals.totalTokens === undefined && (totals.inputTokens !== undefined || totals.outputTokens !== undefined)) {
-    totals.totalTokens = (totals.inputTokens ?? 0) + (totals.outputTokens ?? 0)
-  }
-  return totals
+  return sawAny ? totals : undefined
+}
+
+// 仅收录真实派发。旧 dispatchBatch 适配器未返回逐次明细时仍以 dispatched 为准。
+function appendAttempts(dispatches, response, last) {
+  if (Array.isArray(response?.physicalAttempts)) {
+    for (const physical of response.physicalAttempts) {
+      dispatches.push({ kind: last.kind, batchIndex: last.batchIndex, attempt: last.attempt, ...physical })
+    }
+    if (last.dispatched) dispatches[dispatches.length - 1] = last
+  } else if (last.dispatched) dispatches.push(last)
 }
 
 /**
@@ -257,7 +265,7 @@ export async function executeMultiBatchReview(options) {
         attempt,
       })
       const durationMs = Date.now() - startedAt
-      dispatches.push({
+      appendAttempts(dispatches, response, {
         kind: 'chunk',
         batchIndex: batch.batchIndex,
         attempt,
@@ -437,7 +445,7 @@ export async function executeMultiBatchReview(options) {
     truncated: synthesisResponse?.truncated === true,
     truncationReason: synthesisResponse?.truncationReason,
   }
-  dispatches.push(synthesisDispatch)
+  appendAttempts(dispatches, synthesisResponse, synthesisDispatch)
 
   const postSynth = checkAbortOrStale()
   if (postSynth) {
@@ -506,6 +514,9 @@ export async function executeMultiBatchReview(options) {
     status: 'ok',
     response: {
       ...synthesisResponse,
+      physicalAttempts: dispatches,
+      totalDispatches: dispatches.length,
+      totalUsage: usage,
       usage,
       synthesisUsage: synthesisResponse.usage,
       payloadBytes: synthesisResponse.payloadBytes ?? utf8Bytes(synthesisPayload),

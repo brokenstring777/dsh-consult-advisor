@@ -31,6 +31,9 @@ export const MAX_SAFETY_MARGIN_TOKENS = 16384
 /** 模型上下文窗口未知时采用的保守默认窗口（Token），用于预留输出与安全余量。 */
 export const CONSERVATIVE_UNKNOWN_WINDOW_TOKENS = 128_000
 
+/** 主动 tool 在可信窗口下的自适应对话字节上限。 */
+export const ADAPTIVE_MAX_CONVERSATION_BYTES = 320_000
+
 /** 支持的上下文策略（独立于协作模式与 compact/full）。 */
 export const CONTEXT_STRATEGIES = Object.freeze(['economy', 'smart', 'complete'])
 
@@ -153,6 +156,8 @@ export function resolveEffectiveContextStrategy(channel, config = {}) {
  *   imageCount?: number,
  *   maxOutputTokens?: number,
  *   maxConversationBytes?: number,
+ *   maxConversationBytesExplicit?: boolean,
+ *   channel?: string,
  *   safetyMarginRatio?: number,
  * }} [options] 计算参数。
  * @returns {{
@@ -170,7 +175,6 @@ export function resolveEffectiveContextStrategy(channel, config = {}) {
  * }}
  */
 export function computeEvidenceBudget(options = {}) {
-  const maxConversationBytes = positiveSafeInt(options?.maxConversationBytes) || 120_000
   const maxOutputTokens = positiveSafeInt(options?.maxOutputTokens) || 2048
   const systemBytes = typeof options?.systemText === 'string'
     ? Buffer.byteLength(options.systemText, 'utf8')
@@ -204,6 +208,15 @@ export function computeEvidenceBudget(options = {}) {
 
   const fixedTokens = systemAndProtocolTokens + imageTokens + outputReserve + safetyMargin
   const availableEvidenceTokens = windowTokens - fixedTokens
+  const tokenDerivedBytes = Math.max(0, availableEvidenceTokens) * BYTES_PER_TOKEN_CONSERVATIVE
+  const adaptive = options?.channel === 'tool'
+    && (options.maxConversationBytes === undefined
+      || (options.maxConversationBytesExplicit === false && options.maxConversationBytes === 120_000))
+    && !estimated && capacity.estimated !== true
+    && ['route', 'catalog', 'config'].includes(windowSource)
+  const maxConversationBytes = adaptive
+    ? ADAPTIVE_MAX_CONVERSATION_BYTES
+    : positiveSafeInt(options?.maxConversationBytes) || 120_000
   if (availableEvidenceTokens <= 0) {
     return Object.freeze({
       insufficientCapacity: true,
@@ -220,7 +233,6 @@ export function computeEvidenceBudget(options = {}) {
     })
   }
 
-  const tokenDerivedBytes = availableEvidenceTokens * BYTES_PER_TOKEN_CONSERVATIVE
   const effectiveConversationBytes = Math.min(maxConversationBytes, tokenDerivedBytes)
   return Object.freeze({
     insufficientCapacity: false,

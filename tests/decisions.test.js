@@ -11,11 +11,13 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 
-import { createDecisionLog, dayKey, hashAdvice, resolveDshHome } from '../src/decision-log.js'
+import { createDecisionLog, dayKey, hashAdvice, resolveDshHome, sanitizeLogEntry } from '../src/decision-log.js'
 import { CHANNEL, RESPONSE, createAdoptionTracker } from '../src/adoption.js'
 import { BUDGET_SCOPE, createBudgetGuard, normalizeLimit } from '../src/budget.js'
+import { normalizeConfig } from '../src/config.js'
 import { createInsights } from '../src/insights.js'
 import { createRuntime } from '../src/runtime.js'
+import { createTool } from '../src/tool.js'
 import { renderMarkdown, summarize } from '../scripts/report.mjs'
 import { verifyNpmPublishedVersion } from '../scripts/market-sync.mjs'
 
@@ -689,4 +691,128 @@ test('安全审查回归 #22：决策日志读取侧复用白名单、未知 kin
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('focus_too_long 纯元数据记账：仅记 reason 与码点超限数值、不落 focus 正文、不计预算且进 report 汇总', async () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const nowMs = 1_700_000_000_000
+    const day = dayKey(nowMs)
+    const config = normalizeConfig({
+      enabled: true,
+      pilotPreset: 'pilot',
+      provider: 'llm-deepseek',
+      model: 'deepseek-v4',
+      confirmBeforeSend: false,
+      maxFocusCodePoints: 256,
+      budgetMaxCallsPerSession: 1,
+      budgetMaxCallsPerDay: 1,
+      decisionLogEnabled: true,
+      decisionLogPath: file,
+    }).config
+
+    const insights = createInsights({
+      readConfig: () => config,
+      sessionUsage: sessionId => runtime.sessionUsageOf(sessionId),
+      now: () => nowMs,
+    })
+    const runtime = createRuntime({ insights, now: () => nowMs })
+    let llmCalls = 0
+    const ctx = {
+      get: () => undefined,
+      userQuestions: { async ask() { throw new Error('should not ask') } },
+      llm: {
+        async prepareCall() {
+          llmCalls += 1
+          throw new Error('should not dispatch')
+        },
+      },
+    }
+    const tool = createTool(ctx, () => config, runtime, () => ({ events: [], overflow: false, turn: 1 }))
+    const session = { id: 's-focus-log', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
+    const secretFocus = `SECRET_FOCUS_MARKER_DO_NOT_PERSIST ${'x'.repeat(300)}`
+    const expectedActual = [...secretFocus].length
+    const expectedExcess = expectedActual - 256
+
+    const res = await tool.execute(
+      { phase: 'solve', focus: secretFocus },
+      { agent: { session }, signal: new AbortController().signal, modelSelection: { provider: 'deepseek', model: 'deepseek-chat' } },
+    )
+    assert.equal(res.status, 'not_applicable')
+    assert.equal(res.reason, 'focus_too_long')
+    assert.equal(llmCalls, 0)
+
+    // 不计入任何会话或日预算消耗
+    assert.deepEqual(runtime.sessionUsageOf('s-focus-log'), { totalCalls: 0, totalTokens: 0 })
+    assert.deepEqual(insights.decisionLog.dayTotals(day), { calls: 0, tokens: 0 })
+    assert.equal(insights.decisionLog.dayCallsAll(day), 0)
+    assert.equal(runtime.budgetCheck('s-focus-log').allowed, true)
+
+    // 磁盘仅存纯元数据（reason 与 focusLimit），绝不含 focus 正文
+    const rawDisk = readFileSync(file, 'utf8')
+    assert.ok(!rawDisk.includes('SECRET_FOCUS_MARKER_DO_NOT_PERSIST'), 'focus 正文不得落盘')
+    const records = insights.decisionLog.readAll()
+    assert.equal(records.length, 1)
+    assert.equal(records[0].status, 'not_applicable')
+    assert.equal(records[0].dispatched, false)
+    assert.equal(records[0].reason, 'focus_too_long')
+    assert.deepEqual(records[0].focusLimit, {
+      actualCodePoints: expectedActual,
+      maxCodePoints: 256,
+      excessCodePoints: expectedExcess,
+    })
+
+    // 白名单防御：非法 reason 与 focusLimit 中夹带的自由字段均被剥离
+    const sanitized = sanitizeLogEntry({
+      kind: 'decision',
+      status: 'not_applicable',
+      reason: 'free-text-evil',
+      focusLimit: { actualCodePoints: 300.9, maxCodePoints: 256, excessCodePoints: -5, focus: 'SECRET_LEAK' },
+    }, nowMs)
+    assert.equal(sanitized.reason, undefined)
+    assert.deepEqual(sanitized.focusLimit, { actualCodePoints: 300, maxCodePoints: 256 })
+
+    // report.mjs 正确汇总与展示 focus_too_long，且不污染已发起分母
+    const reportRecords = [
+      ...records,
+      { kind: 'decision', id: 'd-ok', sessionId: 's-focus-log', channel: 'tool', status: 'ok', outcome: 'advice', dispatched: true, tokens: 500, durationMs: 100 },
+    ]
+    const data = summarize(reportRecords)
+    assert.equal(data.decisions, 2)
+    assert.equal(data.dispatchedCalls, 1)
+    assert.equal(data.earlyExits, 1)
+    assert.equal(data.focusTooLong.count, 1)
+    assert.equal(data.focusTooLong.rate, 0.5)
+    assert.equal(data.focusTooLong.toolRate, 0.5)
+    assert.equal(data.focusTooLong.maxActualCodePoints, expectedActual)
+    assert.equal(data.focusTooLong.maxExcessCodePoints, expectedExcess)
+    const md = renderMarkdown(data, file)
+    assert.ok(md.includes('focus_too_long 早退'))
+    assert.ok(md.includes('1（50.0%）'))
+    assert.ok(md.includes(`最大实际 ${expectedActual} / 超出 ${expectedExcess} 码点`))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('效果报告：nudgeInjected 按 sessionId 去重取 max 后跨会话求和，并保留无 sessionId 兼容兜底', () => {
+  const records = [
+    // 会话 s1 三轮上报了累计值 1、3、2 → 应取 max = 3（而不是 1+3+2=6）
+    { kind: 'turn', sessionId: 's1', turn: 1, calls: 0, delivered: 0, nudgeInjected: 1, nudgeFollowed: 0 },
+    { kind: 'turn', sessionId: 's1', turn: 2, calls: 1, delivered: 1, nudgeInjected: 3, nudgeFollowed: 1 },
+    { kind: 'turn', sessionId: 's1', turn: 3, calls: 0, delivered: 0, nudgeInjected: 2, nudgeFollowed: 0 },
+    // 会话 s2 两轮上报了 5、5 → 应取 max = 5
+    { kind: 'turn', sessionId: 's2', turn: 1, calls: 0, delivered: 0, nudgeInjected: 5, nudgeFollowed: 0 },
+    { kind: 'turn', sessionId: 's2', turn: 2, calls: 1, delivered: 0, nudgeInjected: 5, nudgeFollowed: 1 },
+    // 无 sessionId 的历史兼容记录：直接相加（2 + 4 = 6）
+    { kind: 'turn', turn: 1, calls: 0, delivered: 0, nudgeInjected: 2, nudgeFollowed: 0 },
+    { kind: 'turn', sessionId: '', turn: 2, calls: 0, delivered: 0, nudgeInjected: 4, nudgeFollowed: 0 },
+  ]
+  const data = summarize(records)
+  assert.equal(data.turns.total, 7)
+  assert.equal(data.turns.nudgeInjected, 3 + 5 + 2 + 4)
+  assert.equal(data.turns.nudgeFollowed, 2)
+  const md = renderMarkdown(data, 'decisions.jsonl')
+  assert.ok(md.includes('实注 nudge：注入 14 次，随后跟进 2 次'))
 })

@@ -23,6 +23,7 @@ export const OUTPUT_TRUNCATION_CAUSES = Object.freeze([
 
 export const PARTIAL_REASONS = Object.freeze([
   'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing', 'insufficient_evidence', 'synthesis_condensed',
+  'privacy_summary', 'empty_inventory',
 ])
 
 /**
@@ -71,6 +72,8 @@ export function partialReasonsOf(request, response, parsed) {
   if (parsed.truncated) reasons.push('local_clip')
   if (response.synthesisInputCondensed === true) reasons.push('synthesis_condensed')
   if (request.payloadTruncated) reasons.push('input_truncated')
+  if (request.coverage?.gaps?.includes('privacy_summary')) reasons.push('privacy_summary')
+  if (request.coverage?.emptyInventory === true) reasons.push('empty_inventory')
   if (request.imagesMissing || response.imagesOmitted) reasons.push('images_missing')
   if (INSUFFICIENT_PATTERNS.some(pattern => pattern.test(parsed.text))) reasons.push('insufficient_evidence')
   return reasons

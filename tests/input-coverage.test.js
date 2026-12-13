@@ -97,7 +97,159 @@ function makeToolCtx({ events, advisorHandler, modelsByProvider, askAnswer }) {
 }
 
 // =========================================================================
+// 通过会话读取、确认、模型目录和实际 stream 请求验证预算，避免只测计算函数。
+async function replayLongTool({ bytes = 200_000, known = true, edited = false, ...options } = {}) {
+  const text = '原始证据\n' + 'x'.repeat(bytes) + '_ORIGINAL_END'
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '检查长日志' }] } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{}' } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text }] } } },
+  ]
+  let asks = 0
+  const ctx = makeToolCtx({
+    events,
+    modelsByProvider: known ? {
+      openai: [{ id: 'gpt-advisor', contextWindow: 200_000 }],
+      backup: [{ id: 'second', contextWindow: 160_000 }],
+    } : {},
+    askAnswer() {
+      const answers = [{ id: 'consult-advisor-send', selected: ['发送这一次'] }]
+      if (edited && asks++ === 0) answers.push({ id: 'consult-advisor-edit', selected: [], custom: 'z'.repeat(180_000) + '_EDIT_END' })
+      return { answers }
+    },
+    async *advisorHandler(req, n) {
+      if (edited && n === 1) {
+        yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'rate_limit' } } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: 'No issues found.' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const config = normalizeConfig({ enabled: true, provider: 'openai', model: 'gpt-advisor', confirmBeforeSend: true,
+    ...(edited ? { fallbackRoute: 'backup/second' } : {}), ...options }).config
+  const result = await createTool(ctx, () => config, createRuntime()).execute({ phase: 'final', focus: '检查' }, makeExec())
+  assert.equal(result.status, 'ok')
+  return { result, sent: ctx.sent.map(req => req.messages[0].content[0].text), text }
+}
+
+test('工具入口：可信窗口缺省可完整送达 200 KB，320 KB 封顶，显式和未知仍为 120 KB', async () => {
+  const full = await replayLongTool()
+  assert.equal(full.sent.length, 1)
+  assert.ok(full.sent[0].includes(full.text))
+  assert.equal(full.result.coverage.status, 'complete')
+  for (const [opts, expected] of [[{ bytes: 360_000 }, 320_000], [{ maxConversationBytes: 120_000 }, 120_000], [{ known: false }, 120_000]]) {
+    const { result, sent } = await replayLongTool(opts)
+    assert.equal(result.inputTruncation?.maxConversationBytes, expected)
+    assert.equal(result.coverage.batchSkipReason, 'disabled_by_config')
+    assert.equal(result.coverage.maxBatches, undefined)
+    assert.equal(sent.length, 1)
+    assert.ok(Math.abs(Buffer.byteLength(sent[0]) - expected) < 4000)
+  }
+})
+
+test('工具入口：改稿后 429 换路仍完整派发已批准的 180 KB，短于预算不提示跳批', async () => {
+  const { result, sent } = await replayLongTool({ edited: true })
+  assert.equal(sent.length, 2)
+  assert.ok(sent[0].includes('z'.repeat(180_000) + '_EDIT_END'))
+  assert.ok(sent[1] === sent[0] && !sent[1].includes('原始证据'))
+  assert.equal(result.payloadTruncated, undefined)
+  assert.equal(result.inputTruncation, undefined)
+  assert.ok(!result.partialReasons?.includes('input_truncated'))
+  assert.equal(result.coverage.batchSkipReason, undefined)
+})
+
+test('引用权限：仅最新人工消息可提升最多 8 项可见背景，模型提问和可选历史不扩容', () => {
+  const history = Array.from({ length: 10 }, (_, i) => ({ role: 'assistant', content: `旧回答 ${i}` }))
+  const list = [ { role: 'notice', content: '旧通知' }, ...history, { role: 'user', human: true, content: '核实' },
+    { role: 'assistant', content: '最近回答' } ]
+  const refs = 'E1 E2 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11'
+  const base = buildEvidenceInventory(list)
+  assert.equal(buildEvidenceInventory(list, { focusText: refs }).version, base.version)
+  list[11].content = refs
+  const inv = buildEvidenceInventory(list)
+  assert.equal(inv.requiredTotal, base.requiredTotal + 8)
+  assert.equal(inv.items[0].level, 'optional_history')
+  assert.equal(inv.items[9].level, 'relevant_background')
+  assert.equal(buildEvidenceInventory([...list, { role: 'user', human: true, content: '新指令' }]).items[1].required, false)
+})
+
+test('摘要按原位置映射，不采信上游编号，也不回显隐藏项编号', () => {
+  const out = prepareAdvisorOutbound([
+    { role: 'user', human: true, content: '检查 E2 E3 E4' },
+    { role: 'notice', content: 'PRIVATE', evidenceId: 'E77' },
+    { role: 'tool', name: 'read', content: 'PRIVATE', evidenceId: 'INVALID_REF' },
+    { role: 'assistant', content: '可见背景', evidenceId: 'INVALID_REF' },
+    { role: 'assistant', content: '最新回答' },
+  ], { privacyTier: 'summary', focusText: 'E2 E3' })
+  assert.deepEqual(out.inventory.items.map(x => [x.id, x.index]), [['E1', 0], ['E4', 1], ['E5', 2]])
+  assert.deepEqual(out.inventory.excluded.map(x => x.required), [false, true])
+  assert.equal(out.coverage.requiredTotal, 4)
+  assert.equal(out.coverage.requiredCovered, 3)
+  assert.equal(out.coverage.missingRefs, undefined)
+  assert.ok(out.coverage.gaps.includes('privacy_summary'))
+  assert.doesNotMatch(out.payloadText, /PRIVATE|INVALID_REF/)
+})
+
+test('缺失编号只允许合法证据、参数与分块标签', () => {
+  const valid = ['E1', 'E2(args)', 'E3#2', 'E999999(args)#12']
+  const missingRefs = ['E0', 'E01', 'E1234567', 'E2#0', 'E2#3\nFREE_TEXT', 'E1(x)', ' E2', ...valid]
+  const result = buildResult('ok', { coverage: { status: 'partial', missingRefs } })
+  assert.deepEqual(result.coverage.missingRefs, valid)
+  assert.doesNotMatch(renderResult({}, result)[0].text, /FREE_TEXT/)
+})
+
+test('源缺口只按必要项判定，明确点名后恢复硬缺口', () => {
+  for (const [flag, key, gap] of [['sourceClipped', 'requiredSourceClippedItems', 'source_clipped'], ['scanCapped', 'requiredScanCappedItems', 'scan_cap']]) {
+    const messages = [{ role: 'assistant', content: '旧背景', [flag]: true, clipped: true, contentClipped: true }, { role: 'user', human: true, content: '核实' }, { role: 'assistant', content: '新回答' }]
+    const soft = prepareAdvisorOutbound(messages)
+    assert.equal(soft.inventory.sourceGaps[key], 0)
+    assert.equal(soft.coverage.status, 'compacted')
+    assert.equal(soft.coverage.clippedBackground, 1)
+    assert.equal(soft.payloadTruncated, false)
+    assert.deepEqual(soft.coverage.gaps, [])
+    messages[1].content = '复核 E1'
+    const hard = prepareAdvisorOutbound(messages)
+    assert.equal(hard.inventory.sourceGaps[key], 1)
+    assert.ok(hard.payloadTruncated && hard.coverage.gaps.includes(gap))
+    assert.deepEqual(hard.coverage.missingRefs, ['E1'])
+    assert.equal(hard.inputTruncation.contentClippedMessages, 1)
+  }
+})
+
 // T01 + §1.1 离线对照实验：3/20/100 KB 工具参数，30/100/500 KB 正文
+
+test('冻结分母：引用旧证据和仅省略可选历史得到不同裁决', () => {
+  const messages = [
+    { role: 'user', human: true, content: 'first' },
+    { role: 'notice', content: 'N'.repeat(22000) },
+    { role: 'user', human: true, content: 'next' },
+    { role: 'assistant', content: 'latest' },
+  ]
+  const opts = { ...BASE_CONFIG, maxConversationBytes: 12000, contextMode: 'full', phase: 'final' }
+  const soft = prepareAdvisorOutbound(messages, opts)
+  assert.equal(soft.coverage.status, 'compacted')
+  assert.equal(soft.coverage.omittedOptional, 1)
+  assert.deepEqual(soft.coverage.gaps, [])
+  assert.equal(soft.payloadTruncated, false)
+  const focused = prepareAdvisorOutbound(messages, { ...opts, focusText: '检查证据 E2' })
+  assert.equal(focused.needsChunking, false)
+  assert.equal(focused.coverage.status, 'compacted')
+  messages[1].role = 'assistant'
+  messages[2].content = '检查证据 E2'
+  const hard = prepareAdvisorOutbound(messages, opts)
+  assert.equal(hard.inventory.items[1].required, true)
+  assert.equal(hard.payloadTruncated, true)
+  assert.deepEqual(hard.coverage.missingRefs, ['E2'])
+  assert.equal(hard.needsChunking, true)
+  const capped = prepareAdvisorOutbound([{ role: 'user', human: true, content: '检查' },
+    { role: 'tool', name: 'read', content: 'X'.repeat(900000) }],
+  { ...opts, maxConversationBytes: 1048576, modelContextWindow: 2000000 })
+  assert.ok(capped.allocation.itemDelivery.get(1).contentSentBytes <= HARD_MAX_SINGLE_ITEM_BYTES)
+  assert.equal(capped.payloadTruncated, true)
+  assert.deepEqual(capped.coverage.missingRefs, ['E2'])
+})
 // =========================================================================
 
 test('T01 + §1.1：总预算充足时 3/20/100 KB 参数与 30/100 KB 正文首中尾逐字节保留且只派发一次', async () => {
@@ -383,9 +535,12 @@ test('T05：§1.1 第三组 120K/240K 对照、模型窗口计算与切换更小
     contextMode: 'full', secretPolicy: 'mask', redactBeforeSend: false,
     maxConversationBytes: 120_000, maxOutputTokens: 2048, phase: 'final', advisorMode: 'review',
   })
-  assert.equal(at120.payloadTruncated, true)
+  assert.equal(at120.payloadTruncated, false)
   assert.ok(at120.omittedMessages > 0)
-  assert.ok(at120.inputTruncation.causes.includes('budget_trim'))
+  assert.equal(at120.coverage.omittedBackground, at120.omittedMessages)
+  assert.equal(at120.coverage.status, 'compacted')
+  assert.equal(at120.inputTruncation, undefined)
+  assert.equal(at120.needsChunking, false)
   assert.ok(at120.payloadText.includes('END_TOOL'), '优先保留关键工具证据，不让后续大助手消息挤掉唯一工具结果')
 
   const at240 = prepareAdvisorOutbound(msgsGroup3, {
@@ -559,6 +714,21 @@ test('T06：改稿不借分块恢复删去内容、确认后变更作废、摘�
   assert.equal(outSummary.coverage.status, 'partial')
   assert.ok(outSummary.coverage.gaps.includes('privacy_summary'))
   assert.ok(!outSummary.payloadText.includes('pytest failed'))
+  assert.equal(outSummary.coverage.requiredTotal, 3)
+  assert.equal(outSummary.coverage.missingRefs, undefined)
+  const ctx = makeToolCtx({ events: [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '检查' }] } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c', name: 'write', arguments: '{}' } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c' }, content: [{ type: 'text', text: 'PRIVATE_TOOL' }] } } },
+  ] })
+  const review = await createTool(ctx, { ...BASE_CONFIG, privacyTier: 'summary' }, createRuntime()).execute({ phase: 'final' }, makeExec())
+  assert.equal(review.verdict, 'insufficient_evidence')
+  assert.deepEqual(review.partialReasons, ['privacy_summary'])
+  assert.ok(!JSON.stringify(ctx.sent).includes('PRIVATE_TOOL'))
+  const optional = prepareAdvisorOutbound([{ role: 'notice', content: 'private' }, { role: 'user', human: true, content: 'task' }], { ...BASE_CONFIG, privacyTier: 'summary' })
+  assert.equal(optional.coverage.status, 'compacted')
+  assert.equal(optional.coverage.omittedOptional, 1)
 
   // 3) 必要图片丢失（offloaded 或被图片闸门丢弃）→ coverage 不显 complete
   const outImg = prepareAdvisorOutbound([
@@ -686,7 +856,8 @@ test('T08 + T09：500KB 多批完成、综合截断降级 partial、额度规划
     maxConversationBytes: 120_000,
     multiBatchEnabled: true,
     maxBatchesPerReview: 8,
-    maxConsultationsPerTurn: 10,
+    strategy: 'breakthrough',
+    breakthroughMaxPerTurn: 1,
   }, runtimeFull)
   const resFull = await toolFull.execute({ phase: 'final', focus: '全量核对' }, makeExec('s-t08-ok'))
   assert.equal(resFull.status, 'ok')
@@ -696,6 +867,7 @@ test('T08 + T09：500KB 多批完成、综合截断降级 partial、额度规划
   // 校验多批分账：runtime 统计的累计 token 必须等于每次物理派发之和（绝不双计 chunk token）
   const expectedTotalTokens = ctxFullBatch.sent.length * 1100
   assert.equal(resFull.usage?.totalTokens, expectedTotalTokens, '返回给主模型的总用量应等于所有物理派发之和')
+  assert.equal(runtimeFull.successCountOf('s-t08-ok#1'), 1)
   const sessionUsage = runtimeFull.sessionUsageOf('s-t08-ok')
   assert.equal(sessionUsage?.totalTokens, expectedTotalTokens, '运行时账本绝不得对 chunk token 重复记账')
   assert.equal(sessionUsage?.totalCalls, ctxFullBatch.sent.length, '运行时调用次数必须与实际物理派发次数一致')
@@ -724,7 +896,7 @@ test('T08 + T09：500KB 多批完成、综合截断降级 partial、额度规划
   assert.ok(resTrunc.coverage?.gaps.includes('synthesis_truncated'))
   assert.deepEqual(resTrunc.outputTruncation?.causes, ['max_tokens'])
 
-  // 2) T09：只剩 3 次额度但计划需要 4+ 次（缺综合调用额度）→ 规划期提前识别，不走多批，只做单次调用并标 batch_budget_insufficient
+  // 2) T09：只剩 3 次额度但计划需要 4+ 次（缺综合调用额度）→ 规划期提前识别，不走多批，仅用单包，跳批原因与证据缺口分开
   const tmpDir = mkdtempSync(join(tmpdir(), 'ca-t09-'))
   try {
     const cfgQuota = normalizeConfig({
@@ -732,7 +904,7 @@ test('T08 + T09：500KB 多批完成、综合截断降级 partial、额度规划
       maxConversationBytes: 120_000,
       multiBatchEnabled: true,
       maxBatchesPerReview: 8,
-      maxConsultationsPerTurn: 3, // 需要 >4 次（至少 5 批 + 1 综合），本轮只剩 3 次
+      budgetMaxCallsPerSession: 3, // 物理额度不足，和本轮逻辑额度无关
       decisionLogEnabled: true,
       decisionLogPath: join(tmpDir, 'decisions.jsonl'),
     }).config
@@ -744,7 +916,10 @@ test('T08 + T09：500KB 多批完成、综合截断降级 partial、额度规划
     assert.equal(resQuota.status, 'ok')
     assert.equal(ctxQuota.sent.length, 1, '额度不够分批+综合时不得盲发多批')
     assert.equal(resQuota.coverage?.status, 'partial')
-    assert.ok(resQuota.coverage?.gaps.includes('batch_budget_insufficient'))
+    assert.deepEqual(resQuota.coverage.gaps, ['message_clip'])
+    assert.equal(resQuota.coverage.maxBatches, 8)
+    assert.equal(resQuota.coverage.batchSkipReason, 'session_call_budget_exceeded')
+    assert.ok(resQuota.coverage.plannedBatches >= 5)
     assert.equal(insightsQuota.budget.pendingCount(), 0, '结束后不得残留未结算预占')
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
@@ -1106,7 +1281,11 @@ test('深度回归：早期巨量日志耗尽累计扫描上限时仍保住首�
   assert.ok(outScan.payloadText.includes('FIRST_TASK_MUST_SURVIVE'), '首条人工指令不得被早期大日志饿死扫描配额')
   assert.ok(outScan.payloadText.includes('LATEST_TASK_MUST_SURVIVE'), '最新人工指令不得被早期大日志饿死扫描配额')
   assert.ok(outScan.payloadText.includes('LATEST_TEST_RESULT_OK'), '最新工具输出不得被早期大日志饿死扫描配额')
-  assert.ok(outScan.coverage.gaps.includes('scan_cap'), '超扫描上限的老日志必须上报 scan_cap 缺口')
+  assert.ok(outScan.inventory.sourceGaps.scanCappedItems > 0)
+  assert.equal(outScan.inventory.sourceGaps.requiredScanCappedItems, 0)
+  assert.equal(outScan.coverage.status, 'compacted')
+  assert.equal(outScan.payloadTruncated, false)
+  assert.deepEqual(outScan.coverage.gaps, [])
 
   // 2) 综合浓缩超长中文 + 4 字节 Emoji 批次发现时严格按 UTF-8 字符边界切分，零 U+FFFD 乱码
   const synthText = buildSynthesisPayload({
@@ -1404,7 +1583,7 @@ test('P0-2 + P1-5/6 回归：多批确认预览覆盖全部批次、含逐项字
   assert.equal(askRequests.length, 1)
   const q = askRequests[0].questions[0]
   assert.ok(!q.question.includes('用于一次审阅'), '多批确认不得写「用于一次审阅」')
-  assert.ok(q.question.includes('最坏物理派发'), '确认问题应写明最坏物理派发数')
+  assert.match(q.question, /^【高调用成本】.*最坏物理派发 \d+ 次.*未设置会话或每日调用次数上限/)
   assert.ok(q.detail.includes('逐项外发字节'), '确认卡详情应含逐项外发字节')
   assert.ok(q.detail.includes('[Batch 1/'), '确认预览必须覆盖第 1 批')
   assert.ok(q.detail.includes('[Batch 2/'), '确认预览必须覆盖第 2 批')
@@ -1906,7 +2085,10 @@ test('57f4062 P1-5 回归：900KB 早期 assistant/read/notice 在 1MiB 预算�
       bigDelivery.contentSentBytes <= HARD_MAX_SINGLE_ITEM_BYTES,
       `${label} 发送字节 ${bigDelivery.contentSentBytes} 不得旁路 512 KiB 硬天花板`,
     )
-    assert.equal(out.payloadTruncated, true, `${label} 被硬天花板裁剪后必须标 payloadTruncated`)
+    assert.equal(out.payloadTruncated, false, `${label} 背景收敛不属于必要输入截断`)
+    assert.equal(out.coverage.status, 'compacted')
+    assert.equal(out.coverage.clippedBackground + out.coverage.clippedOptional + out.coverage.omittedOptional + out.coverage.omittedBackground, 1)
+    assert.equal(out.needsChunking, false)
     assert.notEqual(out.coverage.status, 'complete', `${label} 被硬天花板裁剪后不得标 complete`)
   }
 })

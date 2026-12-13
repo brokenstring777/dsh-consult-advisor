@@ -257,6 +257,9 @@ function bool(value, fallback) {
   return typeof value === 'boolean' ? value : fallback
 }
 
+// 只信任本模块生成的缺省值。复制后显式写回 120000 与缺省同值，也必须按硬上限处理。
+const implicitConversationBudgets = new WeakSet()
+
 /**
  * 归一化插件行配置。
  * @param {unknown} raw 插件行里的 config 对象（字面值或 volatile 引用字段）。
@@ -338,7 +341,11 @@ export function normalizeConfig(raw) {
   config.maxOutputTokens = positiveInt(read('maxOutputTokens', DEFAULTS.maxOutputTokens), DEFAULTS.maxOutputTokens)
   config.maxResponseBytes = Math.min(131072, Math.max(4096, positiveInt(read('maxResponseBytes', DEFAULTS.maxResponseBytes), DEFAULTS.maxResponseBytes)))
   config.modelContextWindow = nonNegativeInt(read('modelContextWindow', DEFAULTS.modelContextWindow), DEFAULTS.modelContextWindow)
-  config.maxConversationBytes = Math.min(1_048_576, positiveInt(read('maxConversationBytes', DEFAULTS.maxConversationBytes), DEFAULTS.maxConversationBytes))
+  const rawConversationBytes = read('maxConversationBytes', undefined)
+  config.maxConversationBytesExplicit = rawConversationBytes !== undefined
+    && !(rawConversationBytes === DEFAULTS.maxConversationBytes && implicitConversationBudgets.has(source))
+  if (!config.maxConversationBytesExplicit) implicitConversationBudgets.add(config)
+  config.maxConversationBytes = Math.min(1_048_576, positiveInt(rawConversationBytes, DEFAULTS.maxConversationBytes))
   config.maxFocusCodePoints = Math.min(8192, Math.max(256, positiveInt(read('maxFocusCodePoints', DEFAULTS.maxFocusCodePoints), DEFAULTS.maxFocusCodePoints)))
   config.maxEvents = positiveInt(read('maxEvents', DEFAULTS.maxEvents), DEFAULTS.maxEvents)
   config.confirmationTimeoutMs = positiveInt(read('confirmationTimeoutMs', DEFAULTS.confirmationTimeoutMs), DEFAULTS.confirmationTimeoutMs)
