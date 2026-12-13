@@ -28,6 +28,9 @@ export const DEFAULT_SAFETY_MARGIN_RATIO = 0.1
 export const MIN_SAFETY_MARGIN_TOKENS = 1024
 export const MAX_SAFETY_MARGIN_TOKENS = 16384
 
+/** 模型上下文窗口未知时采用的保守默认窗口（Token），用于预留输出与安全余量。 */
+export const CONSERVATIVE_UNKNOWN_WINDOW_TOKENS = 128_000
+
 /** 支持的上下文策略（独立于协作模式与 compact/full）。 */
 export const CONTEXT_STRATEGIES = Object.freeze(['economy', 'smart', 'complete'])
 
@@ -60,7 +63,6 @@ export function extractVerifiedContextWindow(source) {
     'context_length',
     'max_context_tokens',
     'inputTokenLimit',
-    'maxInputTokens',
   ]) {
     const candidate = positiveSafeInt(source[key])
     if (candidate > 0) return candidate
@@ -180,31 +182,16 @@ export function computeEvidenceBudget(options = {}) {
     ? options.imageCount
     : 0
   const capacity = options?.capacity ?? {}
-  const windowTokens = positiveSafeInt(capacity.contextWindow)
+  const declaredWindowTokens = positiveSafeInt(capacity.contextWindow)
+  const estimated = declaredWindowTokens <= 0
+  const windowTokens = estimated ? CONSERVATIVE_UNKNOWN_WINDOW_TOKENS : declaredWindowTokens
   const windowSource = typeof capacity.windowSource === 'string' && capacity.windowSource !== ''
     ? capacity.windowSource
-    : (windowTokens > 0 ? 'config' : 'unknown')
+    : (declaredWindowTokens > 0 ? 'config' : 'unknown')
 
   const systemAndProtocolTokens = estimateTokensForBytes(systemBytes + protocolOverheadBytes)
   const imageTokens = imageCount * ESTIMATED_TOKENS_PER_IMAGE
   const outputReserve = maxOutputTokens
-
-  if (windowTokens <= 0) {
-    const fixedTokens = systemAndProtocolTokens + imageTokens + outputReserve
-    return Object.freeze({
-      insufficientCapacity: false,
-      availableEvidenceTokens: estimateTokensForBytes(maxConversationBytes),
-      effectiveConversationBytes: maxConversationBytes,
-      maxConversationBytes,
-      tokenDerivedBytes: 0,
-      windowTokens: 0,
-      fixedTokens,
-      safetyMargin: 0,
-      windowSource,
-      estimated: true,
-      bottleneck: 'conversation_bytes',
-    })
-  }
 
   const ratio = typeof options?.safetyMarginRatio === 'number' && Number.isFinite(options.safetyMarginRatio)
     && options.safetyMarginRatio >= 0 && options.safetyMarginRatio < 0.5
@@ -228,7 +215,7 @@ export function computeEvidenceBudget(options = {}) {
       fixedTokens,
       safetyMargin,
       windowSource,
-      estimated: false,
+      estimated,
       bottleneck: 'fixed_overhead',
     })
   }
@@ -245,7 +232,7 @@ export function computeEvidenceBudget(options = {}) {
     fixedTokens,
     safetyMargin,
     windowSource,
-    estimated: false,
+    estimated,
     bottleneck: tokenDerivedBytes < maxConversationBytes ? 'model_window' : 'conversation_bytes',
   })
 }

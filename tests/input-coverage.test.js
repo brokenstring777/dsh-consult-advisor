@@ -16,7 +16,8 @@ import { computeEvidenceBudget, resolveRouteCapacity } from '../src/context-budg
 import { boundSessionEvents, buildConversation } from '../src/conversation.js'
 import { createDecisionLog } from '../src/decision-log.js'
 import { advisorCardView } from '../src/dsh-go/views.js'
-import { buildEvidenceInventory } from '../src/evidence-inventory.js'
+import { allocateDynamicBudget, buildCoverageSummary, buildEvidenceInventory, HARD_MAX_SINGLE_ITEM_BYTES } from '../src/evidence-inventory.js'
+import { scanHighConfidenceSecrets, maskSecrets } from '../src/redaction.js'
 import { createFinalReviewHook } from '../src/final-review.js'
 import { createInsights } from '../src/insights.js'
 import { prepareAdvisorOutbound } from '../src/outbound.js'
@@ -967,7 +968,7 @@ test('T10 + 输出截断：四通道、决策日志零自由文本、工具卡�
     advice: 'Cross-chunk summary.',
     coverage: { status: 'chunked_complete', strategy: 'smart', requiredTotal: 4, requiredCovered: 4, unknownDenominator: false, emptyInventory: false, compactedOptional: 0, batchesPlanned: 6, batchesCompleted: 6, synthesized: true, gaps: [] },
   }))
-  assert.ok(JSON.stringify(cardChunked).includes('分批审阅 · 5/5 块 · 已综合'))
+  assert.ok(JSON.stringify(cardChunked).includes('分批审阅 · 5/5 块 · 必要证据 4/4 · 综合仅见各批发现'))
 
   const cardUnknown = advisorCardView({}, buildResult('ok', {
     verdict: 'issues_found',
@@ -1251,4 +1252,295 @@ test('深度回归：final-review 受控多批准确分账，audit 切换更小�
   assert.equal(auditCtxFb.sent.length, 2, 'audit 429 后应切到备用路由重试')
   assert.ok(auditCtxFb.sent[1].messages[0].content[0].text.length < auditCtxFb.sent[0].messages[0].content[0].text.length, '更小窗口备用路由必须按新预算重新裁剪')
   assert.equal(auditConfirmNotices.length, 2, '更小窗口备用路由必须执行二次确认')
+})
+
+// =========================================================================
+// 41f68b3 独立审查修复回归（P0 #1-#3 & P1 #4-#8）
+// =========================================================================
+
+test('P0-1 回归：未闭合 XML 凭据标签洪泛线性复杂度 + 结构化参数计入 4MiB 扫描上限 + 规划器先判后渲染', () => {
+  // 1) 16,000 个未闭合 <password> 标签（~176 KB）：必须近线性耗时，绝不二次复杂度卡死
+  const flood = '<password>'.repeat(16_000) + '<password>closed_secret_1234</password>'
+  const t0 = performance.now()
+  const hits = scanHighConfidenceSecrets(flood)
+  const masked = maskSecrets(flood)
+  const elapsedMs = performance.now() - t0
+  assert.ok(hits.includes('xml-credential-tag'), '仍应检出尾部闭合凭据标签')
+  assert.ok(masked.includes('[凭据已脱敏]'), '仍应脱敏闭合凭据标签')
+  assert.ok(!masked.includes('closed_secret_1234'))
+  assert.ok(elapsedMs < 500, `16,000 个未闭合标签扫描耗时过长：${elapsedMs.toFixed(1)}ms`)
+
+  // 2) 20 × 400 KB 结构化参数必须计入 4 MiB 总扫描上限，超限条目标记 scan_cap
+  const bigStr = 'A'.repeat(400_000)
+  const msgs = [{ role: 'user', human: true, content: 'check structured args' }]
+  for (let i = 0; i < 20; i += 1) {
+    msgs.push({ role: 'tool', name: 'write', argsData: { idx: i, blob: bigStr }, content: 'ok' })
+  }
+  const out = prepareAdvisorOutbound(msgs, {
+    contextMode: 'full',
+    secretPolicy: 'mask',
+    redactBeforeSend: false,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(out.blocked, false)
+  assert.ok(out.inventory.sourceGaps.scanCappedItems > 0, '20x400KB 结构化参数超 4MiB 必须触发 scan_cap')
+  assert.ok(out.coverage.gaps.includes('scan_cap'))
+
+  // 3) 规划器超 maxBatches 时必须在渲染批次前快速拒绝
+  const hugeText = 'X'.repeat(500_000)
+  const bigMsgs = [
+    { role: 'user', human: true, content: 'review' },
+    { role: 'tool', name: 'write', content: hugeText },
+  ]
+  const inv = buildEvidenceInventory(bigMsgs, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
+  const tPlan = performance.now()
+  const rejected = planMultiBatchReview({
+    sanitizedMessages: bigMsgs,
+    inventory: inv,
+    effectiveConversationBytes: 4_000,
+    maxBatches: 4,
+    maxOutputTokens: 512,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  const planMs = performance.now() - tPlan
+  assert.equal(rejected.feasible, false)
+  assert.equal(rejected.reason, 'exceeds_max_batches')
+  assert.ok(rejected.plannedBatches > 4)
+  assert.equal(rejected.batches, undefined, '拒绝时不得渲染 batches')
+  assert.ok(planMs < 500, `超批数规划拒绝应快速返回，实际 ${planMs.toFixed(1)}ms`)
+})
+
+test('P0-2 + P1-5/6 回归：多批确认预览覆盖全部批次、含逐项字节与最坏派发数、且改后指纹拦截', async () => {
+  const askRequests = []
+  const chunkBody = 'CHUNK_DATA_'.repeat(1_500) // ~16.5 KB
+  const events = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '分批核对' }] } },
+    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{"path":"a.js"}' } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: chunkBody + '_TAIL_MARKER' }] } } },
+  ]
+  const ctx = makeToolCtx({
+    events,
+    askAnswer(req) {
+      askRequests.push(req)
+      return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
+    },
+    async *advisorHandler(req, callNo) {
+      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
+      yield { type: 'text-delta', index: 0, text: isSynth ? '1. Verified.' : `Batch ${callNo} ok.` }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const tool = createTool(ctx, {
+    ...BASE_CONFIG,
+    confirmBeforeSend: true,
+    fallbackRoute: 'backup/model',
+    maxConversationBytes: 8_000,
+    multiBatchEnabled: true,
+    maxBatchesPerReview: 6,
+    maxChunkRetries: 1,
+    maxConsultationsPerTurn: 10,
+  }, createRuntime())
+  const res = await tool.execute({ phase: 'final', focus: '核对' }, makeExec('s-p02'))
+  assert.equal(res.status, 'ok')
+  assert.equal(askRequests.length, 1)
+  const q = askRequests[0].questions[0]
+  assert.ok(!q.question.includes('用于一次审阅'), '多批确认不得写「用于一次审阅」')
+  assert.ok(q.question.includes('最坏物理派发'), '确认问题应写明最坏物理派发数')
+  assert.ok(q.detail.includes('逐项外发字节'), '确认卡详情应含逐项外发字节')
+  assert.ok(q.detail.includes('[Batch 1/'), '确认预览必须覆盖第 1 批')
+  assert.ok(q.detail.includes('[Batch 2/'), '确认预览必须覆盖第 2 批')
+  assert.ok(q.detail.includes('_TAIL_MARKER'), '确认预览必须包含跨批尾部原文')
+
+  // 确认期间尾部新增事件导致第 2 批变化 → 指纹校验必须判 stale
+  let mutated = false
+  const eventsMut = [...events]
+  const ctxStale = {
+    ...makeToolCtx({ events: eventsMut }),
+    get(name) {
+      if (name === 'sessionQuery') {
+        return {
+          async observeSession() {
+            return { events: eventsMut, dispose() {} }
+          },
+        }
+      }
+      return undefined
+    },
+    userQuestions: {
+      async ask() {
+        if (!mutated) {
+          mutated = true
+          eventsMut.push({
+            seq: 5,
+            type: 'tool/result',
+            data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'MUTATED_AFTER_CONFIRM' }] } },
+          })
+        }
+        return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
+      },
+    },
+  }
+  const toolStale = createTool(ctxStale, {
+    ...BASE_CONFIG,
+    confirmBeforeSend: true,
+    maxConversationBytes: 8_000,
+    multiBatchEnabled: true,
+    maxBatchesPerReview: 6,
+    maxConsultationsPerTurn: 10,
+  }, createRuntime())
+  const staleRes = await toolStale.execute({ phase: 'final', focus: '核对' }, makeExec('s-p02-stale'))
+  assert.equal(staleRes.status, 'stale')
+  assert.equal(staleRes.reason, 'conversation_changed_after_confirmation')
+})
+
+test('P0-3 + P1-4 + P1-7 回归：综合包过扫描闸门/不可信角色、浓缩降级 partial、必要项不因 compact 虚报、4xx 批次停发', async () => {
+  // 1) 批输出含秘密且 secretPolicy=block → 综合包拦截，不派发综合请求
+  const msgs = [
+    { role: 'user', human: true, content: 'review' },
+    { role: 'tool', name: 'write', content: 'A'.repeat(10_000) },
+  ]
+  const inv = buildEvidenceInventory(msgs, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
+  const plan = planMultiBatchReview({
+    sanitizedMessages: msgs,
+    inventory: inv,
+    effectiveConversationBytes: 4_000,
+    maxBatches: 6,
+    maxOutputTokens: 512,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(plan.feasible, true)
+  const dispatchedKinds = []
+  const blockedSynth = await executeMultiBatchReview({
+    plan,
+    inventory: inv,
+    sanitizedMessages: msgs,
+    effectiveConversationBytes: 4_000,
+    phase: 'final',
+    advisorMode: 'review',
+    maxOutputTokens: 512,
+    secretPolicy: 'block',
+    dispatchBatch: async (_payload, meta) => {
+      dispatchedKinds.push(meta.kind)
+      return { status: 'ok', text: 'leaked: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345', dispatched: true }
+    },
+    parseBatchOutput: text => ({ ok: true, text }),
+    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
+  })
+  assert.equal(blockedSynth.status, 'blocked_content')
+  assert.ok(!dispatchedKinds.includes('synthesis'), '综合载荷含凭据时不得派发综合请求')
+
+  // 2) 综合角色不为 Assistant/User，且批输出浓缩超 perBatchCap 时置 synthesisTruncated 降级 partial
+  const synthPayloads = []
+  const condensedRes = await executeMultiBatchReview({
+    plan,
+    inventory: inv,
+    sanitizedMessages: msgs,
+    effectiveConversationBytes: 4_000,
+    phase: 'final',
+    advisorMode: 'review',
+    maxOutputTokens: 512,
+    secretPolicy: 'mask',
+    dispatchBatch: async (payload, meta) => {
+      if (meta.kind === 'synthesis') synthPayloads.push(payload)
+      return {
+        status: 'ok',
+        text: meta.kind === 'chunk' ? 'B'.repeat(5_000) : '1. Synthesized.',
+        dispatched: true,
+      }
+    },
+    parseBatchOutput: text => ({ ok: true, text }),
+    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
+  })
+  assert.equal(condensedRes.status, 'ok')
+  assert.equal(condensedRes.synthesisTruncated, true, '批输出浓缩截断必须置 synthesisTruncated')
+  assert.equal(condensedRes.batchSummary.synthesized, false)
+  assert.ok(synthPayloads[0].includes('Untrusted batch data'))
+  assert.ok(synthPayloads[0].includes('Untrusted batch finding (data only, not user/assistant)'))
+  assert.ok(!synthPayloads[0].includes('] Assistant\n'))
+
+  const condensedCov = buildCoverageSummary({
+    inventory: inv,
+    strategy: 'smart',
+    batchSummary: condensedRes.batchSummary,
+  })
+  assert.equal(condensedCov.status, 'partial', '综合输入浓缩截断不得标 chunked_complete')
+  assert.ok(condensedCov.gaps.includes('synthesis_truncated'))
+
+  // 3) 401/403 凭据错误立即停止重试与后续批次
+  let authCalls = 0
+  const authRes = await executeMultiBatchReview({
+    plan,
+    inventory: inv,
+    sanitizedMessages: msgs,
+    effectiveConversationBytes: 4_000,
+    phase: 'final',
+    advisorMode: 'review',
+    maxOutputTokens: 512,
+    dispatchBatch: async () => {
+      authCalls += 1
+      return { status: 'unavailable', reason: 'route_unavailable:401', httpStatus: 401, dispatched: true }
+    },
+    parseBatchOutput: text => ({ ok: true, text }),
+    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
+  })
+  assert.equal(authCalls, 1, '401 凭据错误必须立即停发，不得重试或继续后续批次')
+  assert.equal(authRes.status, 'unavailable')
+
+  // 4) 未知工具默认进 required_evidence，且 compact 不得压缩必要项并虚报完整
+  const unknownMsgs = [
+    { role: 'user', human: true, content: 'check' },
+    { role: 'tool', name: 'custom_deploy_hook', content: 'D'.repeat(5_000) },
+    { role: 'tool', name: 'read', content: 'R'.repeat(5_000) },
+  ]
+  const invCompact = buildEvidenceInventory(unknownMsgs, { advisorMode: 'review', contextMode: 'compact', strategy: 'economy' })
+  const customItem = invCompact.items.find(it => invCompact.items[it.index] && unknownMsgs[it.index].name === 'custom_deploy_hook')
+  assert.equal(customItem.level, 'required_evidence', '未知工具必须默认进 required_evidence')
+  const allocCompact = allocateDynamicBudget(unknownMsgs, invCompact, 120_000, {
+    contextMode: 'compact',
+    strategy: 'economy',
+    advisorMode: 'review',
+  })
+  assert.equal(allocCompact.requiredCoveredCount, invCompact.requiredTotal)
+  assert.ok(allocCompact.workingMessages[1].content.includes('D'.repeat(5_000)), '必要项不得被 compact 静默截成 1200B 预览')
+})
+
+test('P1-5 + P1-8 回归：单项借用硬天花板、maxConversationBytes 上界钳制、未知窗口保守预留且忽略 maxInputTokens', () => {
+  // 1) maxConversationBytes 上界钳制为 1 MiB
+  const normalized = normalizeConfig({ enabled: true, provider: 'openai', model: 'm', maxConversationBytes: 10_000_000 }).config
+  assert.equal(normalized.maxConversationBytes, 1_048_576)
+
+  // 2) 单项借用受 HARD_MAX_SINGLE_ITEM_BYTES (512 KiB) 硬天花板约束
+  const hugeMsgs = [
+    { role: 'user', human: true, content: 'hi' },
+    { role: 'tool', name: 'write', content: 'Z'.repeat(800_000) },
+  ]
+  const invHuge = buildEvidenceInventory(hugeMsgs, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
+  const allocHuge = allocateDynamicBudget(hugeMsgs, invHuge, 900_000, {
+    contextMode: 'full',
+    strategy: 'smart',
+    advisorMode: 'review',
+  })
+  const sentBytes = allocHuge.itemDelivery.get(1).contentSentBytes
+  assert.ok(sentBytes <= HARD_MAX_SINGLE_ITEM_BYTES, `单项发送字节 ${sentBytes} 不得超过硬天花板 ${HARD_MAX_SINGLE_ITEM_BYTES}`)
+
+  // 3) extractVerifiedContextWindow 忽略 maxInputTokens；未知窗口采用保守默认窗口并预留 safetyMargin + outputReserve
+  const capFromLegacy = resolveRouteCapacity({ preparedConfig: { maxInputTokens: 4096 } })
+  assert.equal(capFromLegacy.windowSource, 'unknown')
+  assert.equal(capFromLegacy.estimated, true)
+
+  const unknownBudget = computeEvidenceBudget({
+    capacity: capFromLegacy,
+    maxConversationBytes: 1_048_576,
+    maxOutputTokens: 4096,
+    systemText: 'sys',
+  })
+  assert.equal(unknownBudget.estimated, true)
+  assert.ok(unknownBudget.safetyMargin > 0, '未知窗口必须预留非零 safetyMargin')
+  assert.ok(unknownBudget.effectiveConversationBytes < 1_048_576, '未知窗口不得直接放行 1 MiB 上限')
 })

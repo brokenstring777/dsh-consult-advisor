@@ -75,6 +75,16 @@ const ARGS_FRAMING_BYTES = 16
 /** 单条必需项被裁剪时的最小可用载荷下限（字节）。 */
 const MIN_REQUIRED_BODY_BYTES = 128
 
+/** 单条借用剩余预算的硬天花板（512 KiB，防止调大 maxConversationBytes 后单项膨胀到 ~1 MiB）。 */
+export const HARD_MAX_SINGLE_ITEM_BYTES = 524_288
+
+/** 明确确认为只读且无副作用的工具名集合；未列入的未知工具默认按必要证据处理，绝不误判为只读。 */
+export const KNOWN_READONLY_TOOLS = new Set([
+  'read', 'read_file', 'view_file', 'read_slices', 'cat', 'head', 'tail',
+  'grep', 'rg', 'glob', 'find', 'search', 'batch_search', 'list_dir', 'ls',
+  'search_web', 'fetch', 'webfetch', 'web_search',
+])
+
 /** 顾问历史意见的工具名集合（属于可选历史）。 */
 const PRIOR_ADVICE_TOOL_NAMES = new Set(['consult_advisor', 'advisor_review'])
 
@@ -106,11 +116,16 @@ function isPriorAdviceTool(message) {
   return PRIOR_ADVICE_TOOL_NAMES.has(String(message.name ?? '').toLowerCase())
 }
 
+function isKnownReadOnlyTool(message) {
+  if (message?.role !== 'tool') return false
+  return KNOWN_READONLY_TOOLS.has(String(message.name ?? '').toLowerCase())
+}
+
 function isReadOnlyOptionalCandidate(message, index, recentToolIndices) {
   if (message?.role !== 'tool') return false
   if (message.isError === true || recentToolIndices.has(index)) return false
-  if (isKeepTool(message)) return false
-  return true
+  if (isKeepTool(message) || isPriorAdviceTool(message)) return false
+  return isKnownReadOnlyTool(message)
 }
 
 /**
@@ -165,7 +180,7 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const msg = list[i]
       if (msg?.role !== 'tool' || msg.isError === true) continue
-      if (isKeepTool(msg) || isPriorAdviceTool(msg)) continue
+      if (isKeepTool(msg) || isPriorAdviceTool(msg) || !isKnownReadOnlyTool(msg)) continue
       const sig = sha256Hex(`${String(msg.name ?? '').toLowerCase()}\0${String(msg.args ?? '')}\0${String(msg.content ?? '')}`)
       if (!latestReadBySignature.has(sig)) {
         latestReadBySignature.set(sig, i)
@@ -225,12 +240,17 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
       priority = 85
     } else if (msg?.role === 'tool') {
       const inCurrentTurn = lastHuman >= 0 ? i > lastHuman : true
+      const knownReadOnly = isKnownReadOnlyTool(msg)
       if (inCurrentTurn && (msg.isError === true || recentToolIndices.has(i) || isKeepTool(msg))) {
         level = 'required_evidence'
         priority = msg.isError === true ? 84 : (recentToolIndices.has(i) ? 82 : 80)
-      } else if (inCurrentTurn && strategy === 'complete') {
+      } else if (inCurrentTurn && (strategy === 'complete' || !knownReadOnly)) {
         level = 'required_evidence'
-        priority = 76
+        priority = knownReadOnly ? 76 : 78
+      } else if (!knownReadOnly) {
+        // 未知工具宁可进必要集并在超限时标 partial，也绝不误杀后标 complete。
+        level = 'required_evidence'
+        priority = msg.isError === true ? 75 : 72
       } else if (inCurrentTurn && contextMode === 'compact') {
         level = 'optional_history'
         priority = 20
@@ -569,8 +589,8 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     for (let i = 0; i < working.length; i += 1) {
       if (working[i]?.compacted === true) continue
       const item = itemByIndex.get(i)
+      if (item?.required === true) continue
       if (!isReadOnlyOptionalCandidate(working[i], i, recentToolIndices)) continue
-      if (item?.required === true && contextMode !== 'compact') continue
       const next = compactOptionalMessage(working[i], item)
       if (next !== working[i]) {
         working[i] = next
@@ -586,16 +606,20 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
   }
 
   const totalCostOf = indices => indices.reduce((sum, idx) => sum + messageSerializedCost(working[idx]), 0)
+  const hasOverHardCap = () => working.some(m => messageSerializedCost(m) > HARD_MAX_SINGLE_ITEM_BYTES)
   const allIndices = list.map((_, i) => i)
 
-  // --- 快路径：全量直接装得下 ---
-  if (totalCostOf(allIndices) <= budget) {
+  // --- 快路径：全量直接装得下（且无单项超过硬天花板） ---
+  if (totalCostOf(allIndices) <= budget && !hasOverHardCap()) {
     const itemDelivery = new Map()
     let requiredCoveredCount = 0
     const requiredIncompleteRefs = []
     for (const item of inventory.items) {
       const msg = working[item.index]
-      const intact = item.availability === 'complete' && msg.clipped !== true
+      const intact = item.availability === 'complete'
+        && msg.clipped !== true
+        && msg.compacted !== true
+        && msg.deduplicated !== true
       itemDelivery.set(item.index, {
         id: item.id,
         kept: true,
@@ -634,13 +658,16 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     if (totalCostOf(allIndices) > budget) {
       applyOptionalCompaction()
     }
-    if (totalCostOf(allIndices) <= budget) {
+    if (totalCostOf(allIndices) <= budget && !hasOverHardCap()) {
       const itemDelivery = new Map()
       let requiredCoveredCount = 0
       const requiredIncompleteRefs = []
       for (const item of inventory.items) {
         const msg = working[item.index]
-        const intact = item.availability === 'complete' && msg.clipped !== true
+        const intact = item.availability === 'complete'
+          && msg.clipped !== true
+          && msg.compacted !== true
+          && msg.deduplicated !== true
         itemDelivery.set(item.index, {
           id: item.id,
           kept: true,
@@ -741,11 +768,11 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     }
   }
 
-  // 第二轮回补（借用剩余空间）：若有必要项因软封顶被压低且当前还有余量，先补足必要项！
+  // 第二轮回补（借用剩余空间）：若有必要项因软封顶被压低且当前还有余量，先补足必要项（受单项硬天花板约束）！
   if (remainingBudget > 0) {
     const needyRequired = selectedRequired
       .map(item => {
-        const fullCost = messageSerializedCost(working[item.index])
+        const fullCost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
         const currentAlloc = allocatedByIndex.get(item.index) ?? 0
         return { index: item.index, deficit: Math.max(0, fullCost - currentAlloc) }
       })

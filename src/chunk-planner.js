@@ -498,11 +498,38 @@ export function planMultiBatchReview(input) {
   if (batchCount === 0) {
     return Object.freeze({ feasible: false, reason: 'no_chunks_needed', plannedBatches: 0, plannedCalls: 1 })
   }
+  const hasFallbackRoute = input.hasFallbackRoute === true
+  const worstCaseDispatches = (batchCount * (1 + maxChunkRetries) + 1) * (hasFallbackRoute ? 2 : 1)
 
   const planVersion = `bp1-${sha256Hex(JSON.stringify([
     inventory.version,
     allChunks.map(c => [c.itemId, c.field, c.byteStart, c.byteEnd, c.hash]),
   ])).slice(0, 12)}`
+
+  // 先判批数与轮次上限再渲染批次正文，避免超限场景白白渲染数百个批次。
+  if (batchCount > maxBatches) {
+    return Object.freeze({
+      feasible: false,
+      reason: 'exceeds_max_batches',
+      planVersion,
+      plannedBatches: batchCount,
+      maxBatches,
+      plannedCalls: totalPlannedCalls,
+      worstCaseDispatches,
+    })
+  }
+  if (typeof input.remainingTurnCalls === 'number' && Number.isFinite(input.remainingTurnCalls)
+    && totalPlannedCalls > input.remainingTurnCalls) {
+    return Object.freeze({
+      feasible: false,
+      reason: 'insufficient_turn_quota',
+      planVersion,
+      plannedBatches: batchCount,
+      plannedCalls: totalPlannedCalls,
+      worstCaseDispatches,
+      remainingTurnCalls: input.remainingTurnCalls,
+    })
+  }
 
   const batches = groupedBatches.map((chunkEntries, batchIndex) => {
     const payloadText = renderBatchPayload({
@@ -536,29 +563,6 @@ export function planMultiBatchReview(input) {
   const estimatedSynthesisTokens = estimateTokens({ bytes: estimatedSynthesisBytes, maxTokens: maxOutputTokens })
   const estimatedTotalTokens = batches.reduce((sum, b) => sum + b.estimatedTokens, 0) + estimatedSynthesisTokens
 
-  if (batchCount > maxBatches) {
-    return Object.freeze({
-      feasible: false,
-      reason: 'exceeds_max_batches',
-      planVersion,
-      plannedBatches: batchCount,
-      maxBatches,
-      plannedCalls: totalPlannedCalls,
-      estimatedTotalTokens,
-    })
-  }
-  if (typeof input.remainingTurnCalls === 'number' && Number.isFinite(input.remainingTurnCalls)
-    && totalPlannedCalls > input.remainingTurnCalls) {
-    return Object.freeze({
-      feasible: false,
-      reason: 'insufficient_turn_quota',
-      planVersion,
-      plannedBatches: batchCount,
-      plannedCalls: totalPlannedCalls,
-      remainingTurnCalls: input.remainingTurnCalls,
-      estimatedTotalTokens,
-    })
-  }
   if (typeof input.budgetCheck === 'function') {
     const verdict = input.budgetCheck(estimatedTotalTokens, totalPlannedCalls)
     if (verdict && verdict.allowed !== true) {
@@ -569,6 +573,7 @@ export function planMultiBatchReview(input) {
         planVersion,
         plannedBatches: batchCount,
         plannedCalls: totalPlannedCalls,
+        worstCaseDispatches,
         estimatedTotalTokens,
       })
     }
@@ -585,6 +590,7 @@ export function planMultiBatchReview(input) {
     plannedBatches: batchCount,
     requiresSynthesis: true,
     plannedCalls: totalPlannedCalls,
+    worstCaseDispatches,
     maxRetries: maxChunkRetries,
     estimatedTotalTokens,
     estimatedSynthesisTokens,

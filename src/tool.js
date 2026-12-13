@@ -458,6 +458,7 @@ export function createTool(
             effectiveConversationBytes: outbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
             maxBatches: config.maxBatchesPerReview ?? 6,
             maxChunkRetries: config.maxChunkRetries ?? 1,
+            hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
             maxOutputTokens: config.maxOutputTokens,
             phase,
             advisorMode,
@@ -561,11 +562,11 @@ export function createTool(
         if (config.confirmBeforeSend) runtime.notePrompt(turnKey)
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
         const batchConfirmNotice = batchPlan
-          ? `多批审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次独立调用，约 ${batchPlan.estimatedTotalTokens} tokens）。`
+          ? `多批审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次计划调用，最坏物理派发 ${batchPlan.worstCaseDispatches ?? batchPlan.plannedCalls} 次，约 ${batchPlan.estimatedTotalTokens} tokens）。`
           : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
-          reviewProfile, advisorMode, outbound: effectiveOutbound, signal: guard.signal, versionCheck: guard.check,
+          reviewProfile, advisorMode, outbound: effectiveOutbound, batchPlan, signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,
           replanForRoute,
@@ -585,7 +586,24 @@ export function createTool(
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async activeSignal => {
             const fresh = await loadSnapshot(agent.session, activeSignal)
-            return prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
+            const freshOutbound = prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
+            if (!batchPlan || freshOutbound.blocked) return freshOutbound
+            const freshPlan = planMultiBatchReview({
+              sanitizedMessages: freshOutbound.sanitizedMessages,
+              inventory: freshOutbound.inventory,
+              effectiveConversationBytes: freshOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
+              maxBatches: config.maxBatchesPerReview ?? 6,
+              maxChunkRetries: config.maxChunkRetries ?? 1,
+              hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
+              maxOutputTokens: config.maxOutputTokens,
+              phase,
+              advisorMode,
+              note: freshOutbound.note ?? '',
+              slots: freshOutbound.slots,
+              privacyTier: freshOutbound.tier,
+              remainingTurnCalls: Math.max(0, maxInTurn - (runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey))),
+            })
+            return { ...freshOutbound, batchPlan: freshPlan.feasible === true ? freshPlan : undefined }
           },
         })
         if (!prepared.request) {
@@ -635,6 +653,8 @@ export function createTool(
               slots: effectiveOutbound.slots,
               privacyTier: effectiveOutbound.tier,
               maxOutputTokens: config.maxOutputTokens,
+              secretPolicy: config.secretPolicy,
+              redactBeforeSend: config.redactBeforeSend,
               signal: requestWindow.signal,
               guardCheck: guard.check,
               dispatchBatch: async (batchPayloadText, meta) => {

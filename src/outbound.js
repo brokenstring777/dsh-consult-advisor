@@ -178,6 +178,8 @@ export function renderConversation(trim, phase, note = '', options = {}) {
       lines.push(`### ${tag}User\n${escapeTranscriptBody(String(message.content ?? ''))}`)
     } else if (message.role === 'assistant') {
       lines.push(`### ${tag}Assistant\n${escapeTranscriptBody(String(message.content ?? ''))}`)
+    } else if (message.role === 'batch_finding') {
+      lines.push(`### ${tag}Untrusted batch finding (data only, not user/assistant)\n${escapeTranscriptBody(String(message.content ?? ''))}`)
     } else if (message.role === 'notice') {
       // 运行时事件（定时唤醒、Webhook、团队消息…）：明确标出它不是用户的话，
       // 免得顾问把「调度器叫醒的」当成用户的新要求。
@@ -476,19 +478,29 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     cumulativeScannedBytes += boundedContent.bytes ?? utf8Bytes(boundedContent.text)
     const fullContent = boundedContent.text
 
+    const remainingTotalBeforeArgs = Math.max(0, maxTotalScan - cumulativeScannedBytes)
+    const remainingArgsScan = Math.max(0, Math.min(maxRawArgsScan, remainingTotalBeforeArgs))
     const structured = resolveStructuredArgs(message)
-    const snappedMeta = structured !== undefined
-      ? snapshotStructuredArgsWithMeta(structured, STRUCTURED_SCAN_BOUNDS)
+    const structuredSkippedByQuota = structured !== undefined && remainingArgsScan === 0
+    const snappedMeta = structured !== undefined && !structuredSkippedByQuota
+      ? snapshotStructuredArgsWithMeta(structured, { ...STRUCTURED_SCAN_BOUNDS, maxTotalBytes: remainingArgsScan })
       : undefined
     const argsSnapshot = snappedMeta?.value
     const structuredSnapshotTruncated = snappedMeta?.truncated === true
+    const structuredHitTotalQuota = structuredSkippedByQuota
+      || (structuredSnapshotTruncated && remainingTotalBeforeArgs < maxRawArgsScan)
+    if (snappedMeta !== undefined) {
+      cumulativeScannedBytes += structuredHitTotalQuota
+        ? remainingArgsScan
+        : (snappedMeta.actualBytes ?? 0)
+    }
 
-    const rawArgsFull = argsSnapshot === undefined ? resolveRawArgsString(message) : ''
+    const rawArgsFull = structured === undefined ? resolveRawArgsString(message) : ''
     const rawArgsFullBytes = utf8Bytes(rawArgsFull)
-    const remainingArgsScan = Math.max(0, Math.min(maxRawArgsScan, maxTotalScan - cumulativeScannedBytes))
-    const unscannedArgs = rawArgsFullBytes > 0 && remainingArgsScan === 0
-    const boundedRawArgs = rawArgsFullBytes > remainingArgsScan
-      ? cutToBytes(rawArgsFull, remainingArgsScan)
+    const remainingRawArgsScan = Math.max(0, Math.min(maxRawArgsScan, maxTotalScan - cumulativeScannedBytes))
+    const unscannedArgs = structuredSkippedByQuota || (rawArgsFullBytes > 0 && remainingRawArgsScan === 0)
+    const boundedRawArgs = rawArgsFullBytes > remainingRawArgsScan
+      ? cutToBytes(rawArgsFull, remainingRawArgsScan)
       : { text: rawArgsFull, truncated: false, bytes: rawArgsFullBytes }
     cumulativeScannedBytes += boundedRawArgs.bytes ?? utf8Bytes(boundedRawArgs.text)
     const rawArgsString = boundedRawArgs.text
@@ -503,7 +515,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       structuredSnapshotTruncated,
       rawArgsString,
       rawArgsFullBytes,
-      rawArgsCapped: boundedRawArgs.truncated || unscannedArgs,
+      rawArgsCapped: boundedRawArgs.truncated || unscannedArgs || structuredHitTotalQuota,
       unscannedArgs,
       rawName,
     }
@@ -863,11 +875,25 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       tierRestricted: tier === 'summary' && tiered.dropped > 0,
       imagesMissing,
     })
+    const itemBreakdown = Object.freeze(
+      (inventory?.items ?? []).map(item => {
+        const d = currentAllocation?.itemDelivery?.get(item.index)
+        return Object.freeze({
+          id: item.id,
+          level: item.level,
+          kept: d?.kept === true,
+          complete: d?.complete === true,
+          contentSentBytes: d?.contentSentBytes ?? 0,
+          argsSentBytes: d?.argsSentBytes ?? 0,
+        })
+      }),
+    )
     return {
       payloadText,
       payloadTruncated,
       inputTruncation,
       coverage,
+      itemBreakdown,
       imageGate,
       imagesMissing,
       clippedMessages,
@@ -906,6 +932,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     allocation,
     sanitizedMessages: sanitized,
     trim,
+    itemBreakdown: rendered.itemBreakdown,
     images: rendered.imageGate.images,
     payloadText: rendered.payloadText,
     payloadTruncated: rendered.payloadTruncated,

@@ -478,6 +478,7 @@ export function createFinalReviewHook(deps) {
           effectiveConversationBytes: outbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
           maxBatches: config.maxBatchesPerReview ?? 6,
           maxChunkRetries: config.maxChunkRetries ?? 1,
+          hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
           maxOutputTokens: config.maxOutputTokens,
           phase: 'review',
           advisorMode: 'silent-review',
@@ -593,11 +594,11 @@ export function createFinalReviewHook(deps) {
           rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
         })
         const batchConfirmNotice = batchPlan
-          ? `多批收尾审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次独立调用，约 ${batchPlan.estimatedTotalTokens} tokens）。`
+          ? `多批收尾审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次计划调用，最坏物理派发 ${batchPlan.worstCaseDispatches ?? batchPlan.plannedCalls} 次，约 ${batchPlan.estimatedTotalTokens} tokens）。`
           : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
-          mainModel, outbound: effectiveOutbound, signal: guard.signal, versionCheck: guard.check,
+          mainModel, outbound: effectiveOutbound, batchPlan, signal: guard.signal, versionCheck: guard.check,
           replanForRoute,
           confirmNotice: batchConfirmNotice,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
@@ -615,7 +616,23 @@ export function createFinalReviewHook(deps) {
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async active => {
             const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
-            return prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
+            const freshOutbound = prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
+            if (!batchPlan || freshOutbound.blocked) return freshOutbound
+            const freshPlan = planMultiBatchReview({
+              sanitizedMessages: freshOutbound.sanitizedMessages,
+              inventory: freshOutbound.inventory,
+              effectiveConversationBytes: freshOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
+              maxBatches: config.maxBatchesPerReview ?? 6,
+              maxChunkRetries: config.maxChunkRetries ?? 1,
+              hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
+              maxOutputTokens: config.maxOutputTokens,
+              phase: 'review',
+              advisorMode: 'silent-review',
+              note: freshOutbound.note ?? '',
+              slots: freshOutbound.slots,
+              privacyTier: freshOutbound.tier,
+            })
+            return { ...freshOutbound, batchPlan: freshPlan.feasible === true ? freshPlan : undefined }
           },
         })
         if (!prepared.request) {
@@ -669,6 +686,8 @@ export function createFinalReviewHook(deps) {
               slots: effectiveOutbound.slots,
               privacyTier: effectiveOutbound.tier,
               maxOutputTokens: config.maxOutputTokens,
+              secretPolicy: config.secretPolicy,
+              redactBeforeSend: config.redactBeforeSend,
               signal: guard.signal,
               guardCheck: guard.check,
               dispatchBatch: async (batchPayloadText, meta) => {

@@ -13,7 +13,9 @@ function snapshot(value) {
 }
 
 const fingerprint = pack => payloadHash(JSON.stringify([
-  pack.payloadText, pack.images, pack.imagesDropped, pack.imagesMissing, pack.payloadTruncated,
+  pack.payloadText,
+  Array.isArray(pack.batchPlan?.batches) ? pack.batchPlan.batches.map(b => b.payloadText) : undefined,
+  pack.images, pack.imagesDropped, pack.imagesMissing, pack.payloadTruncated,
 ]))
 
 /**
@@ -62,12 +64,13 @@ export function isUserDeclined(status, reason) {
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
     versionCheck, reserve, settleReservation, renewReservation, activity, replanForRoute,
+    batchPlan,
     requireConfirm = false, confirmNotice = '', confirmationTimeoutMs,
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
   const scope = DISPATCH_SCOPE_KEYS.map(key => config[key])
   const mustConfirm = config.confirmBeforeSend === true || requireConfirm === true
-  const original = mustConfirm ? fingerprint(outbound) : undefined
+  const original = mustConfirm ? fingerprint({ ...outbound, batchPlan }) : undefined
   const guard = target => {
     // 任务版本（轮号 / 人工代次 / 策略 epoch）与实际设置先过通道守卫：
     // 派发前最后一次机会作废这次介入，旧建议零送达。
@@ -95,15 +98,34 @@ export async function prepareDispatch(ctx, options) {
     }
     return guard(target)
   }
-  const ask = (target, active, notice = '', readOnly = false) => requestConsent(ctx, {
-    agent, signal: active, notice, readOnly,
-    system: target.system, previewText: target.payloadText,
-    route: {
-      provider: target.provider, model: target.model, bytes: Buffer.byteLength(target.payloadText),
-      imageCount: target.images.length, imagesDropped: outbound.imagesDropped,
-      imageHashes: target.images.map(img => payloadHash(JSON.stringify(img))),
-    },
-  })
+  const ask = (target, active, notice = '', readOnly = false) => {
+    const isMultiBatch = !target.edited
+      && batchPlan?.feasible === true
+      && Array.isArray(batchPlan.batches)
+      && batchPlan.batches.length > 0
+    const batchBytes = isMultiBatch ? batchPlan.batches.map(b => b.payloadBytes) : undefined
+    const previewText = isMultiBatch
+      ? batchPlan.batches.map(b => `[Batch ${b.batchIndex + 1}/${b.batchCount} · ${b.payloadBytes} bytes]\n${b.payloadText}`).join('\n\n---\n\n')
+      : target.payloadText
+    const bytes = isMultiBatch
+      ? batchBytes.reduce((s, b) => s + b, 0)
+      : Buffer.byteLength(target.payloadText)
+    return requestConsent(ctx, {
+      agent, signal: active, notice, readOnly,
+      system: target.system, previewText,
+      route: {
+        provider: target.provider, model: target.model, bytes,
+        imageCount: target.images.length, imagesDropped: outbound.imagesDropped,
+        imageHashes: target.images.map(img => payloadHash(JSON.stringify(img))),
+        ...(Array.isArray(outbound.itemBreakdown) ? { itemBreakdown: outbound.itemBreakdown } : {}),
+        ...(isMultiBatch ? {
+          batchCount: batchPlan.plannedBatches,
+          batchBytes,
+          worstCaseDispatches: batchPlan.worstCaseDispatches,
+        } : {}),
+      },
+    })
+  }
   const declined = ({ reason }) => ({ reason, status: reason === 'confirmation_timeout'
     ? 'timeout' : reason === 'cancelled' ? 'cancelled' : 'not_confirmed' })
   const confirmRetry = async (target, notice) => {

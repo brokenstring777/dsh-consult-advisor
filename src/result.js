@@ -185,15 +185,18 @@ function formatCoverageHeader(coverage, verdict) {
   }
   if (coverage.status === 'chunked_complete') {
     const chunkCount = Math.max(1, coverage.batchesPlanned - 1)
-    return `[Coverage: chunked · ${chunkCount}/${chunkCount} batch(es) · synthesized]`
+    return `[Coverage: chunked · ${chunkCount}/${chunkCount} batch(es) · required evidence ${coverage.requiredCovered}/${coverage.requiredTotal} · synthesis saw per-batch findings only (relevant/optional background omitted)]`
   }
   const missing = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
     ? ` · missing: ${coverage.missingRefs.join(', ')}`
     : ''
+  const synthNote = (coverage.batchesPlanned ?? 1) > 1
+    ? ' · synthesis saw per-batch findings only (relevant/optional background omitted)'
+    : ''
   const gaps = Array.isArray(coverage.gaps) && coverage.gaps.length > 0
     ? ` (${coverage.gaps.join(', ')})`
     : ''
-  return `[Coverage: partial · required evidence ${coverage.requiredCovered}/${coverage.requiredTotal}${missing}${gaps}]`
+  return `[Coverage: partial · required evidence ${coverage.requiredCovered}/${coverage.requiredTotal}${missing}${synthNote}${gaps}]`
 }
 
 function formatInputTruncationDetail(info) {

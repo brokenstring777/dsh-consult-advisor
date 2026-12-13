@@ -338,7 +338,7 @@ export function normalizeConfig(raw) {
   config.maxOutputTokens = positiveInt(read('maxOutputTokens', DEFAULTS.maxOutputTokens), DEFAULTS.maxOutputTokens)
   config.maxResponseBytes = Math.min(131072, Math.max(4096, positiveInt(read('maxResponseBytes', DEFAULTS.maxResponseBytes), DEFAULTS.maxResponseBytes)))
   config.modelContextWindow = nonNegativeInt(read('modelContextWindow', DEFAULTS.modelContextWindow), DEFAULTS.modelContextWindow)
-  config.maxConversationBytes = positiveInt(read('maxConversationBytes', DEFAULTS.maxConversationBytes), DEFAULTS.maxConversationBytes)
+  config.maxConversationBytes = Math.min(1_048_576, positiveInt(read('maxConversationBytes', DEFAULTS.maxConversationBytes), DEFAULTS.maxConversationBytes))
   config.maxFocusCodePoints = Math.min(8192, Math.max(256, positiveInt(read('maxFocusCodePoints', DEFAULTS.maxFocusCodePoints), DEFAULTS.maxFocusCodePoints)))
   config.maxEvents = positiveInt(read('maxEvents', DEFAULTS.maxEvents), DEFAULTS.maxEvents)
   config.confirmationTimeoutMs = positiveInt(read('confirmationTimeoutMs', DEFAULTS.confirmationTimeoutMs), DEFAULTS.confirmationTimeoutMs)

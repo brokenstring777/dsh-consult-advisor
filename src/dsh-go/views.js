@@ -54,12 +54,13 @@ function coverageCardText(coverage, verdict) {
   }
   if (coverage.status === 'chunked_complete') {
     const chunks = Math.max(1, (coverage.batchesPlanned ?? 2) - 1)
-    return `分批审阅 · ${chunks}/${chunks} 块 · 已综合`
+    return `分批审阅 · ${chunks}/${chunks} 块 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 综合仅见各批发现`
   }
+  const synthNote = (coverage.batchesPlanned ?? 1) > 1 ? ' · 综合仅见各批发现' : ''
   if (Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0) {
-    return `部分审阅 · 缺 ${coverage.missingRefs.slice(0, 3).join('、')}`
+    return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 缺 ${coverage.missingRefs.slice(0, 3).join('、')}${synthNote}`
   }
-  return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
+  return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${synthNote}`
 }
 
 /**

@@ -1984,6 +1984,9 @@ function resolveStructuredBounds(options = {}) {
     maxNodes: pos(options?.maxNodes, MAX_STRUCTURED_NODES),
     maxLeaves: pos(options?.maxLeaves, MAX_STRUCTURED_LEAVES),
     maxTotalChars: pos(options?.maxTotalChars, MAX_STRUCTURED_TOTAL_CHARS),
+    maxTotalBytes: Number.isSafeInteger(options?.maxTotalBytes) && options.maxTotalBytes > 0
+      ? options.maxTotalBytes
+      : Infinity,
     perLeafCharChargeCap: pos(options?.perLeafCharChargeCap, PER_LEAF_CHAR_CHARGE_CAP),
   }
 }
@@ -1992,7 +1995,7 @@ function resolveStructuredBounds(options = {}) {
  * 将结构化工具参数一次性快照为纯数据对象，并返回是否触发结构深度/节点/字符上限裁剪。
  * @param {unknown} value 原始结构化参数。
  * @param {object} [options] 可选遍历上限。
- * @returns {{value: unknown, truncated: boolean}} 纯数据快照与截断标志。
+ * @returns {{value: unknown, truncated: boolean, actualBytes: number}} 纯数据快照、截断标志与实扫 UTF-8 字节数。
  */
 export function snapshotStructuredArgsWithMeta(value, options = {}) {
   const bounds = resolveStructuredBounds(options)
@@ -2000,6 +2003,7 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
   let visitedNodes = 0
   let visitedLeaves = 0
   let scannedChars = 0
+  let actualBytes = 0
   let budgetExceeded = false
   let depthExceeded = false
 
@@ -2013,11 +2017,15 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
     }
     if (typeof node === 'string') {
       visitedLeaves += 1
-      if (visitedLeaves > bounds.maxLeaves || scannedChars >= bounds.maxTotalChars) {
+      const nodeBytes = Buffer.byteLength(node, 'utf8')
+      if (visitedLeaves > bounds.maxLeaves
+        || scannedChars >= bounds.maxTotalChars
+        || (bounds.maxTotalBytes !== Infinity && actualBytes + nodeBytes > bounds.maxTotalBytes)) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
       scannedChars += Math.min(node.length, bounds.perLeafCharChargeCap)
+      actualBytes += nodeBytes
       return node
     }
     if (typeof node !== 'object') {
@@ -2097,7 +2105,7 @@ export function snapshotStructuredArgsWithMeta(value, options = {}) {
     }
   }
 
-  return { value: walk(value, 0), truncated: budgetExceeded || depthExceeded }
+  return { value: walk(value, 0), truncated: budgetExceeded || depthExceeded, actualBytes }
 }
 
 export function snapshotStructuredArgs(value, options) {
@@ -2461,26 +2469,50 @@ const UNCLOSED_CRED_ASSIGN_START_RE = new RegExp(
 const UNCLOSED_CRED_TAG_RE =
   /<(passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|credentials?|auth[_-]?tokens?|authorization|cookies?)\b[^>]{0,128}>/gi
 
-/** 线性查找已闭合的 XML/HTML 凭据标签（如 `<password>...</password>`），避免大正文下正则回溯。 */
+const CLOSED_CRED_TAG_RE =
+  /<\/(passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|credentials?|auth[_-]?tokens?|authorization|cookies?)\s*>/gi
+
+/** 线性查找已闭合的 XML/HTML 凭据标签（如 `<password>...</password>`），避免未闭合标签洪泛导致二次复杂度。 */
 function findClosedXmlCredentialSpans(text) {
   if (typeof text !== 'string' || !text.includes('<')) return []
+  const closeByTag = new Map()
+  CLOSED_CRED_TAG_RE.lastIndex = 0
+  let cm
+  while ((cm = CLOSED_CRED_TAG_RE.exec(text)) !== null) {
+    const key = cm[1].toLowerCase()
+    let list = closeByTag.get(key)
+    if (!list) {
+      list = []
+      closeByTag.set(key, list)
+    }
+    list.push({ start: cm.index, end: cm.index + cm[0].length })
+  }
+  if (closeByTag.size === 0) return []
+
   const spans = []
+  const cursorByTag = new Map()
   UNCLOSED_CRED_TAG_RE.lastIndex = 0
   let match
   while ((match = UNCLOSED_CRED_TAG_RE.exec(text)) !== null) {
-    const tagName = match[1]
+    const key = match[1].toLowerCase()
+    const closes = closeByTag.get(key)
+    if (!closes) continue
     const valueStart = match.index + match[0].length
-    const closeRe = new RegExp(`</${tagName}\\s*>`, 'i')
-    const rest = text.slice(valueStart)
-    const closeMatch = closeRe.exec(rest)
-    if (!closeMatch) continue
-    const valueEnd = valueStart + closeMatch.index
+    let ptr = cursorByTag.get(key) ?? 0
+    while (ptr < closes.length && closes[ptr].start < valueStart) ptr += 1
+    if (ptr >= closes.length) {
+      cursorByTag.set(key, ptr)
+      continue
+    }
+    const closeMatch = closes[ptr]
+    const valueEnd = closeMatch.start
     const rawVal = text.slice(valueStart, valueEnd)
     const trimmed = rawVal.trim()
     if (trimmed.length >= 4 && trimmed !== '[凭据已脱敏]' && !isBenignPlaceholderValue(trimmed)) {
       spans.push({ valueStart, valueEnd })
     }
-    UNCLOSED_CRED_TAG_RE.lastIndex = valueEnd + closeMatch[0].length
+    cursorByTag.set(key, ptr + 1)
+    UNCLOSED_CRED_TAG_RE.lastIndex = closeMatch.end
   }
   return spans
 }
