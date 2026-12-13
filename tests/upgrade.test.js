@@ -228,6 +228,9 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
   assert.equal(rogueRouteRes.statusCode, 403)
   assert.equal(rogueRouteRes.body.reason, 'route_not_allowed')
 
+  // 限流已前移至读 body 之前，上述两次合法来源 POST（413 与 403）已计入当前滑窗；推进窗口后再测正常路径与限流恢复
+  clockMs += 61_000
+
   // 合法 POST（命中已配置主路由与已配置降级路由）
   const okRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ provider: 'gpt', model: 'gpt-6.2-sol' }))
   assert.equal(okRes.statusCode, 200)
@@ -238,10 +241,11 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
   assert.equal(fallbackRes.statusCode, 200)
   assert.equal(fallbackRes.body.replyPreview, 'OK:model-b')
 
-  // 触发滑窗限流（rateMax=2），窗口过去后恢复
+  // 触发滑窗限流（rateMax=2），返回 Retry-After，窗口过去后恢复
   const limitedRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, '{}')
   assert.equal(limitedRes.statusCode, 429)
   assert.equal(limitedRes.body.reason, 'rate_limited')
+  assert.ok(Number(limitedRes.headers['Retry-After']) >= 1)
   clockMs += 61_000
   const recoveredRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, '{}')
   assert.equal(recoveredRes.statusCode, 200)

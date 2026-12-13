@@ -37,18 +37,21 @@ test('createRateLimiter：非法参数退回只读端点默认值，写端点默
   assert.ok(WRITE_RATE_MAX_REQUESTS < READ_RATE_MAX_REQUESTS, '写元数据端点的默认额度应严于只读端点')
 })
 
-test('sendRateLimited：429 与三个端点统一的响应体', () => {
+test('sendRateLimited：429 与三个端点统一的响应体，且附带 Retry-After 头', () => {
   let statusCode = 0
+  let headers = {}
   let raw = ''
   const res = {
-    writeHead(code) { statusCode = code },
+    writeHead(code, h) { statusCode = code; headers = h ?? {} },
     end(body) { raw = body },
   }
   sendRateLimited(res)
   assert.equal(statusCode, 429)
+  assert.equal(headers['Retry-After'], '1')
   assert.deepEqual(JSON.parse(raw), { ok: false, status: 'rate_limited', reason: 'rate_limited' })
-  sendRateLimited(res, 'probe_in_progress')
+  sendRateLimited(res, 'probe_in_progress', 5)
   assert.equal(statusCode, 429)
+  assert.equal(headers['Retry-After'], '5')
   assert.deepEqual(JSON.parse(raw), { ok: false, status: 'rate_limited', reason: 'probe_in_progress' })
 })
 
@@ -226,5 +229,85 @@ test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活
   resListeners.get('close')?.()
   await pending
   assert.equal(capturedSignal.aborted, true, 'res.close 应中止上游测活请求')
+  dispose()
+})
+
+test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After，且拦截非回环 Host / 跨站 Origin', async () => {
+  let registeredRoute
+  let clock = 1_700_000_000_000
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          stream: async function* () {
+            yield { type: 'text-delta', index: 0, text: 'OK' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('webServer')) {
+        cb({ webServer: { register(route) { registeredRoute = route; return () => {} } } })
+      }
+    },
+  }
+  const dispose = registerProbeRoute(ctx, () => ({
+    provider: 'custom-gpt',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: '',
+    fallbackRoute: '',
+    routeContract: 'allow-unverified',
+    routeTransport: '',
+    routeSandbox: false,
+  }), { now: () => clock, rateMax: 1, rateWindowMs: 60_000 })
+
+  const call = async (headers, trackBodyRead = false) => {
+    let statusCode = 0
+    let resHeaders = {}
+    let raw = ''
+    let bodyRead = false
+    const res = {
+      writableEnded: false,
+      on() {},
+      off() {},
+      writeHead(code, h) { statusCode = code; resHeaders = h ?? {} },
+      end(body) { raw = body ?? ''; this.writableEnded = true },
+    }
+    const req = {
+      method: 'POST',
+      headers,
+      on(event, fn) {
+        if (trackBodyRead) bodyRead = true
+        if (event === 'data') fn(Buffer.from('{}'))
+        if (event === 'end') fn()
+      },
+    }
+    await registeredRoute.handler(req, res)
+    return { statusCode, headers: resHeaders, body: JSON.parse(raw), bodyRead }
+  }
+
+  // 1) 非回环 Host 与跨站 Origin 必须返回 403 且不读 body。
+  const badHost = await call({ host: 'evil.example:3000', origin: 'http://127.0.0.1:3000' }, true)
+  assert.equal(badHost.statusCode, 403)
+  assert.equal(badHost.bodyRead, false)
+
+  const badOrigin = await call({ host: '127.0.0.1:3000', origin: 'https://evil.example' }, true)
+  assert.equal(badOrigin.statusCode, 403)
+  assert.equal(badOrigin.bodyRead, false)
+
+  // 2) 首次合法请求成功，第二发超限直接返回 429 + Retry-After，且不读取请求体。
+  const ok = await call({ host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, true)
+  assert.equal(ok.statusCode, 200)
+  assert.equal(ok.bodyRead, true)
+
+  const limited = await call({ host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, true)
+  assert.equal(limited.statusCode, 429)
+  assert.equal(limited.body.reason, 'rate_limited')
+  assert.equal(limited.bodyRead, false, '超限必须在读 body 之前拦截')
+  assert.ok(Number(limited.headers['Retry-After']) >= 1, '429 必须附带有效的 Retry-After 头')
+
   dispose()
 })

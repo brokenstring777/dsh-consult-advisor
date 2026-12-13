@@ -131,12 +131,13 @@ export function readJsonBody(req) {
  * @param {number} statusCode HTTP 状态码。
  * @param {object} payload 响应体。
  */
-export function sendJson(res, statusCode, payload) {
+export function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload)
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
   })
   res.end(body)
 }
@@ -147,7 +148,7 @@ export function sendJson(res, statusCode, payload) {
  * 三个本机端点（测活 / 统计 / 审阅动作）共用这一个实现，避免各写一份后漂移。
  * 时间源可注入（`now`），便于离线测试；参数非法时退回只读端点的默认值。
  * @param {{windowMs?: number, max?: number, now?: () => number}} options 限流参数。
- * @returns {{take: () => boolean, reset: () => void}} 限流器：`take()` 放行返回 true。
+ * @returns {{take: () => boolean, retryAfterSeconds: () => number, reset: () => void}} 限流器：`take()` 放行返回 true。
  */
 export function createRateLimiter(options = {}) {
   const windowMs = Number.isSafeInteger(options.windowMs) && options.windowMs > 0
@@ -168,6 +169,11 @@ export function createRateLimiter(options = {}) {
       timestamps.push(ts)
       return true
     },
+    retryAfterSeconds() {
+      if (timestamps.length === 0) return 1
+      const remainingMs = Math.max(0, windowMs - (now() - timestamps[0]))
+      return Math.max(1, Math.ceil(remainingMs / 1000))
+    },
     reset() {
       timestamps.length = 0
     },
@@ -175,10 +181,14 @@ export function createRateLimiter(options = {}) {
 }
 
 /**
- * 回一个 429 限流响应（三个端点统一口径，避免各写一份文案）。
+ * 回一个 429 限流响应（三个端点统一口径，附带标准 `Retry-After` 头）。
  * @param {object} res 响应对象。
  * @param {string} [reason] 细分原因（默认 `rate_limited`）。
+ * @param {number} [retryAfterSeconds=1] 建议重试等待秒数。
  */
-export function sendRateLimited(res, reason = 'rate_limited') {
-  sendJson(res, 429, { ok: false, status: 'rate_limited', reason })
+export function sendRateLimited(res, reason = 'rate_limited', retryAfterSeconds = 1) {
+  const seconds = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+    ? Math.max(1, Math.ceil(retryAfterSeconds))
+    : 1
+  sendJson(res, 429, { ok: false, status: 'rate_limited', reason }, { 'Retry-After': String(seconds) })
 }

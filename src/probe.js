@@ -170,6 +170,15 @@ export function registerProbeRoute(ctx, readConfig, options = {}) {
             sendJson(res, 405, { ok: false, status: 'method_not_allowed', reason: 'post_required' })
             return
           }
+          // 限流与在途并发闸门前移至读 body 之前，避免超限请求继续消耗 I/O 与 JSON 解析资源。
+          if (inFlight) {
+            sendRateLimited(res, 'probe_in_progress', 1)
+            return
+          }
+          if (!limiter.take()) {
+            sendRateLimited(res, 'rate_limited', limiter.retryAfterSeconds())
+            return
+          }
           let body
           try {
             body = await readJsonBody(req)
@@ -196,14 +205,6 @@ export function registerProbeRoute(ctx, readConfig, options = {}) {
               sendJson(res, 403, { ok: false, status: 'forbidden', reason: 'route_not_allowed' })
               return
             }
-          }
-          if (inFlight) {
-            sendRateLimited(res, 'probe_in_progress')
-            return
-          }
-          if (!limiter.take()) {
-            sendRateLimited(res)
-            return
           }
           inFlight = true
           const reasoningEffort = typeof body.reasoningEffort === 'string'
