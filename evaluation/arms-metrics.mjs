@@ -13,7 +13,14 @@
 
 import { unwrapToolCall } from '../src/conversation.js'
 
-export const ARM_ORDER = Object.freeze(['flash', 'flash-advisor', 'flash-proactive', 'strong'])
+export const ARM_ORDER = Object.freeze([
+  'flash',
+  'flash-plus',
+  'flash-advisor',
+  'flash-advisor-random',
+  'flash-proactive',
+  'strong',
+])
 
 const CONTRACT_DROP_REASONS = new Set([
   'route_redispatched',
@@ -672,6 +679,192 @@ function resolveEndedReason(record) {
 }
 
 /**
+ * 含缓存写入（cacheWrite）的四桶计价纯函数。
+ * 当 `cacheWriteTokens > 0` 但价目表缺少 `cacheWrite` 单价时返回 `undefined`（失败关闭，绝不静默低估成本）。
+ * @param {object|null|undefined} usage 四桶用量。
+ * @param {object|null|undefined} band 单价档（CNY / 百万 token）。
+ * @returns {number|undefined} 估算成本（CNY）。
+ */
+export function priceCostWithCacheWrite(usage, band) {
+  if (usage === null || usage === undefined || band === null || band === undefined) return undefined
+  const miss = usage.uncachedInputTokens ?? 0
+  const hit = usage.cacheReadTokens ?? 0
+  const write = usage.cacheWriteTokens ?? 0
+  const out = usage.outputTokens ?? 0
+  if (![miss, hit, write, out].every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return undefined
+  if (![band.input, band.cacheHit, band.output].every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)) return undefined
+  if (write > 0) {
+    if (typeof band.cacheWrite !== 'number' || !Number.isFinite(band.cacheWrite) || band.cacheWrite < 0) return undefined
+  }
+  const writeRate = write > 0 ? band.cacheWrite : 0
+  return (miss * band.input + hit * band.cacheHit + write * writeRate + out * band.output) / 1e6
+}
+
+/**
+ * 精确双侧 McNemar 二项检验 p 值（用于独立题级配对检验，避免将同题重复运行误作独立样本）。
+ * @param {number} b 基线错→目标对（W→R）的独立题数。
+ * @param {number} c 基线对→目标错（R→W）的独立题数。
+ * @returns {number} 双侧精确 p 值（[0, 1]）。
+ */
+export function exactMcNemarTwoSidedP(b, c) {
+  if (!Number.isInteger(b) || !Number.isInteger(c) || b < 0 || c < 0) return NaN
+  const n = b + c
+  if (n === 0) return 1
+  const k = Math.min(b, c)
+  // 用递推系数 C(n, i) * 0.5^n 避免阶乘溢出，先取 log 空间防止 n 较大时下溢。
+  let logFactN = 0
+  const logFact = new Float64Array(n + 1)
+  for (let i = 1; i <= n; i += 1) {
+    logFactN += Math.log(i)
+    logFact[i] = logFactN
+  }
+  const logHalfN = n * Math.log(0.5)
+  let tail = 0
+  for (let i = 0; i <= k; i += 1) {
+    tail += Math.exp(logFact[n] - logFact[i] - logFact[n - i] + logHalfN)
+  }
+  return Math.min(1, Math.max(0, 2 * tail))
+}
+
+/**
+ * 计算两臂之间的方向性翻转拆解、净纠错率（NER）与独立题级首轮精确 McNemar 检验。
+ * - 运行级配对按 `(task, rep)` 对齐，统计 `W→R`（fixed）与 `R→W`（regressed，过纠致害）；
+ * - 题级检验仅取每题首次运行（`rep === 1`），绝不把同题多次重复混作独立样本。
+ * @param {object[]} records 全量记录。
+ * @param {string} targetArm 实验臂（如 `flash-advisor`）。
+ * @param {string} baseArm 对照臂（如 `flash` / `flash-plus` / `flash-advisor-random`）。
+ * @returns {object|undefined} 方向性对比结果；无对齐样本时返回 undefined。
+ */
+export function computeDirectionalComparison(records, targetArm, baseArm) {
+  const byKey = (arm) => {
+    const map = new Map()
+    for (const row of records) {
+      if (row.arm !== arm) continue
+      const key = `${row.task}::${row.rep ?? 1}`
+      if (!map.has(key)) map.set(key, row)
+    }
+    return map
+  }
+  const targetMap = byKey(targetArm)
+  const baseMap = byKey(baseArm)
+
+  let bothPass = 0
+  let bothFail = 0
+  let fixed = 0
+  let regressed = 0
+  for (const [key, tRow] of targetMap.entries()) {
+    const bRow = baseMap.get(key)
+    if (bRow === undefined) continue
+    const tPass = tRow.grade?.passed === true
+    const bPass = bRow.grade?.passed === true
+    if (bPass && tPass) bothPass += 1
+    else if (!bPass && !tPass) bothFail += 1
+    else if (!bPass && tPass) fixed += 1
+    else regressed += 1
+  }
+  const nPaired = bothPass + bothFail + fixed + regressed
+  if (nPaired === 0) return undefined
+
+  // 独立题级首轮配对（rep === 1）做精确双侧 McNemar 检验。
+  const firstByTask = (arm) => {
+    const map = new Map()
+    for (const row of records) {
+      if (row.arm !== arm || (row.rep ?? 1) !== 1) continue
+      if (!map.has(row.task)) map.set(row.task, row)
+    }
+    return map
+  }
+  const tFirst = firstByTask(targetArm)
+  const bFirst = firstByTask(baseArm)
+  let taskFixed = 0
+  let taskRegressed = 0
+  let nTasks = 0
+  for (const [task, tRow] of tFirst.entries()) {
+    const bRow = bFirst.get(task)
+    if (bRow === undefined) continue
+    nTasks += 1
+    const tPass = tRow.grade?.passed === true
+    const bPass = bRow.grade?.passed === true
+    if (!bPass && tPass) taskFixed += 1
+    else if (bPass && !tPass) taskRegressed += 1
+  }
+
+  return {
+    nPaired,
+    bothPass,
+    bothFail,
+    fixed,
+    regressed,
+    netErrorReduction: (fixed - regressed) / nPaired,
+    overcorrectionRate: (bothPass + regressed) > 0 ? regressed / (bothPass + regressed) : undefined,
+    overcorrectionOverall: regressed / nPaired,
+    recoveryRate: (bothFail + fixed) > 0 ? fixed / (bothFail + fixed) : undefined,
+    taskFirstRunMcNemar: nTasks > 0 ? {
+      nTasks,
+      fixed: taskFixed,
+      regressed: taskRegressed,
+      pValue: exactMcNemarTwoSidedP(taskFixed, taskRegressed),
+    } : undefined,
+  }
+}
+
+/**
+ * 计算单臂的「每成功题含顾问总成本」：失败与返工成本全部计入分子，缺价时失败关闭返回 undefined。
+ * @param {object[]} records 全量记录。
+ * @param {string} arm 臂 id。
+ * @returns {object|undefined} 每成功题成本统计。
+ */
+export function computeCostPerSuccess(records, arm) {
+  const list = records.filter(r => r.arm === arm)
+  if (list.length === 0) return undefined
+  const passedRuns = list.filter(r => r.grade?.passed === true).length
+  const costs = list.map(totalCostOfRecord)
+  const missingCostRuns = costs.filter(c => c === undefined).length
+  const totalCostCny = missingCostRuns === 0 ? costs.reduce((s, c) => s + c, 0) : undefined
+  const costPerSuccessCny = missingCostRuns > 0
+    ? undefined
+    : (passedRuns === 0 ? null : totalCostCny / passedRuns)
+  return {
+    totalRuns: list.length,
+    passedRuns,
+    missingCostRuns,
+    totalCostCny,
+    costPerSuccessCny,
+  }
+}
+
+/**
+ * 计算单臂时延分位数（p50 / p95 / mean）与超时率。
+ * @param {object[]} records 全量记录。
+ * @param {string} arm 臂 id。
+ * @returns {object|undefined} 时延统计。
+ */
+export function computeLatencyQuantiles(records, arm) {
+  const list = records.filter(r => r.arm === arm)
+  if (list.length === 0) return undefined
+  const durations = list
+    .map(r => r.durationMs)
+    .filter(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+    .sort((a, b) => a - b)
+  const quantile = (q) => {
+    if (durations.length === 0) return undefined
+    const idx = Math.min(durations.length - 1, Math.max(0, Math.ceil(q * durations.length) - 1))
+    return durations[idx]
+  }
+  const timeouts = list.filter(r => {
+    const reason = resolveEndedReason(r)
+    return reason === 'budget_timeout' || reason === 'timeout'
+  }).length
+  return {
+    n: list.length,
+    meanMs: durations.length > 0 ? Math.round(durations.reduce((s, d) => s + d, 0) / durations.length) : undefined,
+    p50Ms: quantile(0.5),
+    p95Ms: quantile(0.95),
+    timeoutRate: timeouts / list.length,
+  }
+}
+
+/**
  * 按同任务分布对齐比较两臂的**单次运行含顾问总成本均值**。
  * 校验：两臂非空、样本量 n 相等、各任务运行数对齐、且全部运行的主模型与顾问成本均已知。
  * 任一条件不满足时返回 `undefined` 并给出原因，杜绝误导性节省率。
@@ -816,20 +1009,27 @@ export function summarize(records) {
   }
 
   const flashCost = costOf('flash')
+  const flashPlusCost = costOf('flash-plus')
   const advisorCost = costOf('flash-advisor')
+  const advisorRandomCost = costOf('flash-advisor-random')
   const proactiveCost = costOf('flash-proactive')
   const strongCost = costOf('strong')
   const flashTokens = tokensOf('flash')
+  const flashPlusTokens = tokensOf('flash-plus')
   const advisorTokens = tokensOf('flash-advisor')
+  const advisorRandomTokens = tokensOf('flash-advisor-random')
   const proactiveTokens = tokensOf('flash-proactive')
   const strongTokens = tokensOf('strong')
 
   const flashCov = priceCoverageOf('flash')
+  const flashPlusCov = priceCoverageOf('flash-plus')
   const advisorCov = priceCoverageOf('flash-advisor')
+  const advisorRandomCov = priceCoverageOf('flash-advisor-random')
   const proactiveCov = priceCoverageOf('flash-proactive')
   const strongCov = priceCoverageOf('strong')
 
   const advisorVsStrong = compareArmTotalCostMean(records, 'flash-advisor', 'strong')
+  const advisorVsFlashPlus = compareArmTotalCostMean(records, 'flash-advisor', 'flash-plus')
   const proactiveVsStrong = compareArmTotalCostMean(records, 'flash-proactive', 'strong')
 
   return {
@@ -843,68 +1043,112 @@ export function summarize(records) {
       },
       passRate: {
         flash: passRate('flash'),
+        flashPlus: passRate('flash-plus'),
         flashAdvisor: passRate('flash-advisor'),
+        flashAdvisorRandom: passRate('flash-advisor-random'),
         flashProactive: passRate('flash-proactive'),
         strong: passRate('strong'),
       },
       costCny: {
         flash: flashCost,
+        flashPlus: flashPlusCost,
         flashAdvisor: advisorCost,
+        flashAdvisorRandom: advisorRandomCost,
         flashProactive: proactiveCost,
         strong: strongCost,
       },
       priceCoverage: {
         flash: flashCov,
+        flashPlus: flashPlusCov,
         flashAdvisor: advisorCov,
+        flashAdvisorRandom: advisorRandomCov,
         flashProactive: proactiveCov,
         strong: strongCov,
       },
       tokens: {
         flash: flashTokens,
+        flashPlus: flashPlusTokens,
         flashAdvisor: advisorTokens,
+        flashAdvisorRandom: advisorRandomTokens,
         flashProactive: proactiveTokens,
         strong: strongTokens,
       },
       mainTokens: {
         flash: flashTokens,
+        flashPlus: flashPlusTokens,
         flashAdvisor: advisorTokens,
+        flashAdvisorRandom: advisorRandomTokens,
         flashProactive: proactiveTokens,
         strong: strongTokens,
       },
       advisorTokens: {
         flash: advisorTokensOf('flash'),
+        flashPlus: advisorTokensOf('flash-plus'),
         flashAdvisor: advisorTokensOf('flash-advisor'),
+        flashAdvisorRandom: advisorTokensOf('flash-advisor-random'),
         flashProactive: advisorTokensOf('flash-proactive'),
         strong: advisorTokensOf('strong'),
       },
       savingRateVsStrong: advisorVsStrong.savingRate,
+      savingRateVsFlashPlus: advisorVsFlashPlus.savingRate,
       savingRateProactiveVsStrong: proactiveVsStrong.savingRate,
       costRatioAdvisorVsStrong: advisorVsStrong.costRatio,
+      costRatioAdvisorVsFlashPlus: advisorVsFlashPlus.costRatio,
       costComparisonStatus: {
         advisorVsStrong: advisorVsStrong.reason ?? 'ok',
+        advisorVsFlashPlus: advisorVsFlashPlus.reason ?? 'ok',
         proactiveVsStrong: proactiveVsStrong.reason ?? 'ok',
+      },
+      directional: {
+        advisorVsFlash: computeDirectionalComparison(records, 'flash-advisor', 'flash'),
+        advisorVsFlashPlus: computeDirectionalComparison(records, 'flash-advisor', 'flash-plus'),
+        advisorVsRandom: computeDirectionalComparison(records, 'flash-advisor', 'flash-advisor-random'),
+      },
+      costPerSuccess: {
+        flash: computeCostPerSuccess(records, 'flash'),
+        flashPlus: computeCostPerSuccess(records, 'flash-plus'),
+        flashAdvisor: computeCostPerSuccess(records, 'flash-advisor'),
+        flashAdvisorRandom: computeCostPerSuccess(records, 'flash-advisor-random'),
+        flashProactive: computeCostPerSuccess(records, 'flash-proactive'),
+        strong: computeCostPerSuccess(records, 'strong'),
+      },
+      latency: {
+        flash: computeLatencyQuantiles(records, 'flash'),
+        flashPlus: computeLatencyQuantiles(records, 'flash-plus'),
+        flashAdvisor: computeLatencyQuantiles(records, 'flash-advisor'),
+        flashAdvisorRandom: computeLatencyQuantiles(records, 'flash-advisor-random'),
+        flashProactive: computeLatencyQuantiles(records, 'flash-proactive'),
+        strong: computeLatencyQuantiles(records, 'strong'),
       },
       advisorCalls: {
         flash: advisorCallsOf('flash'),
+        flashPlus: advisorCallsOf('flash-plus'),
         flashAdvisor: advisorCallsOf('flash-advisor'),
+        flashAdvisorRandom: advisorCallsOf('flash-advisor-random'),
         flashProactive: advisorCallsOf('flash-proactive'),
         strong: advisorCallsOf('strong'),
       },
       advisorBreakdown: {
         flash: sumBreakdown(records.filter(r => r.arm === 'flash')),
+        flashPlus: sumBreakdown(records.filter(r => r.arm === 'flash-plus')),
         flashAdvisor: sumBreakdown(records.filter(r => r.arm === 'flash-advisor')),
+        flashAdvisorRandom: sumBreakdown(records.filter(r => r.arm === 'flash-advisor-random')),
         flashProactive: sumBreakdown(records.filter(r => r.arm === 'flash-proactive')),
         strong: sumBreakdown(records.filter(r => r.arm === 'strong')),
       },
       truncatedRuns: {
         flash: truncatedOf('flash'),
+        flashPlus: truncatedOf('flash-plus'),
         flashAdvisor: truncatedOf('flash-advisor'),
+        flashAdvisorRandom: truncatedOf('flash-advisor-random'),
         flashProactive: truncatedOf('flash-proactive'),
         strong: truncatedOf('strong'),
       },
       endedReasons: {
         flash: endedReasonsOf('flash'),
+        flashPlus: endedReasonsOf('flash-plus'),
         flashAdvisor: endedReasonsOf('flash-advisor'),
+        flashAdvisorRandom: endedReasonsOf('flash-advisor-random'),
         flashProactive: endedReasonsOf('flash-proactive'),
         strong: endedReasonsOf('strong'),
       },
