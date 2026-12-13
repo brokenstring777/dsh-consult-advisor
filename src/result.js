@@ -83,6 +83,10 @@ function sanitizeInputTruncation(raw) {
     transcriptBytesBefore: nonNegInt(raw.transcriptBytesBefore),
     transcriptBytesAfter: nonNegInt(raw.transcriptBytesAfter),
   }
+  const tierDropped = nonNegInt(raw.tierDroppedMessages)
+  if (tierDropped > 0) out.tierDroppedMessages = tierDropped
+  const imagesDropped = nonNegInt(raw.imagesDropped)
+  if (imagesDropped > 0) out.imagesDropped = imagesDropped
   if (Array.isArray(raw.clippedItems)) {
     const items = raw.clippedItems
       .filter(item => typeof item === 'string' && item.trim() !== '')
@@ -120,6 +124,12 @@ function formatInputTruncationDetail(info) {
   }
   if (Array.isArray(info.clippedItems) && info.clippedItems.length > 0) {
     parts.push(`affected: [${info.clippedItems.join(', ')}]`)
+  }
+  if (info.tierDroppedMessages > 0) {
+    parts.push(`${info.tierDroppedMessages} non-text item(s) omitted by summary tier`)
+  }
+  if (info.imagesDropped > 0) {
+    parts.push(`${info.imagesDropped} image(s) omitted by image gate`)
   }
   if (before > 0) {
     const budgetPart = maxBytes > 0 ? ` / budget ${maxBytes}B` : ''
@@ -218,6 +228,8 @@ export const OUTPUT_SCHEMA = {
         maxConversationBytes: { type: 'number' },
         transcriptBytesBefore: { type: 'number' },
         transcriptBytesAfter: { type: 'number' },
+        tierDroppedMessages: { type: 'number' },
+        imagesDropped: { type: 'number' },
         clippedItems: { type: 'array', items: { type: 'string' } },
       },
     },

@@ -512,12 +512,17 @@ export function createFinalReviewHook(deps) {
           if (isUserDeclined(prepared.status, prepared.reason)) {
             runtime.noteUserDeclined?.(agent.session, { channel: 'finalReview', reason: prepared.reason })
             runtime.noteTurnSkipReason?.(agent.session, 'declined')
-          } else if (prepared.status === 'not_confirmed' && prepared.reason === 'no_answerer') {
-            // 无确认入口时复用既有失败通知行（已有同任务去重），避免用户把未外发误读成「无异议」。
+          } else if (prepared.reason === 'no_answerer' || prepared.reason === 'no_answer' || prepared.reason === 'confirmation_timeout') {
+            // 未获确认（无确认入口 / 卡片未回答 / 确认超时）时复用既有失败通知行（已有同任务去重），避免用户误读成「无异议」。
+            const noticeText = prepared.reason === 'no_answerer'
+              ? '当前环境没有发送前确认入口，已按确认设置取消本次收尾复核，本轮没有给出意见。'
+              : prepared.reason === 'no_answer'
+                ? '发送前确认卡未收到回答，已取消本次收尾复核，本轮没有给出意见。'
+                : '发送前确认等待超时，已取消本次收尾复核，本轮没有给出意见。'
             noticeReviewFailure(runtime, agent, {
               route,
-              kind: 'no_answerer',
-              text: '当前环境没有发送前确认入口，已按确认设置取消本次收尾复核，本轮没有给出意见。',
+              kind: prepared.reason,
+              text: noticeText,
             })
           }
           void writeDiag('final-review:blocked', { sessionId, turn, status: prepared.status, reason: prepared.reason })

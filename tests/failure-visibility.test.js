@@ -708,4 +708,23 @@ test('安全审查回归 #15 & #16：proactive 确认窗受通道预算上限约
   })({ agent: agent16, turn: 2, signal: new AbortController().signal })
   assert.equal(appended.length, 1, '新任务收尾复核首次遇到 no_answerer 必须挂可见失败行')
   assert.ok(appended[0].data.content[0].text.includes('没有发送前确认入口'))
+
+  // 确认卡未回答（no_answer）与确认超时（confirmation_timeout）同样挂出可见失败行
+  const noAnswerCtx = {
+    get: () => undefined,
+    userQuestions: { async ask() { return { answers: [] } } },
+    llm: { async prepareCall() { throw new Error('should not call llm') } },
+  }
+  runtime16.recordSessionEvent(session16, { type: 'turn/start', data: { turn: 3 } }, 100)
+  runtime16.recordSessionEvent(session16, userMessage('任务三'), 100)
+  runtime16.recordSessionEvent(session16, toolCall('edit'), 100)
+  runtime16.recordSessionEvent(session16, assistantMessage('Done 3'), 100)
+  await createFinalReviewHook({
+    ctx: noAnswerCtx,
+    readConfig: () => cfg16,
+    routeOf: () => ({ enabled: true, provider: 'remote', model: 'm' }),
+    runtime: runtime16,
+  })({ agent: agent16, turn: 3, signal: new AbortController().signal })
+  assert.equal(appended.length, 2, 'no_answer 首次也应挂出可见失败通知行')
+  assert.ok(appended[1].data.content[0].text.includes('未收到回答'))
 })

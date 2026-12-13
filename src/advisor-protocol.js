@@ -88,9 +88,133 @@ const MD_INLINE_IMAGE_RE = new RegExp(
   `!\\[(${MD_IMAGE_ALT_ATOM})\\]\\(\\s*(?:<[^>\\r\\n]{1,2048}>|[^()\\r\\n]{0,2048}(?:\\([^()\\r\\n]{0,256}\\)[^()\\r\\n]{0,2048}){0,4})\\s*\\)`,
   'g',
 )
-const MD_REF_IMAGE_RE = new RegExp(`!\\[(${MD_IMAGE_ALT_ATOM})\\]\\[[^\\]\\r\\n]{0,120}\\]`, 'g')
-// 引用式链接/图片定义行（如 `[r1]: https://evil.example/track.png`）：整行删除，防止与快捷引用拼出外带请求。
-const MD_REF_DEF_LINE_RE = /^[ \t]{0,3}\[[^\]\r\n]{1,200}\]:[ \t]*\S[^\r\n]*$/gm
+const MD_REF_IMAGE_RE = new RegExp(`!\\[(${MD_IMAGE_ALT_ATOM})\\]\\[[^\\]\\r\\n]{0,1024}\\]`, 'g')
+// 标题续行（可选）：紧跟在引用式定义 URL 下一行的独立 `"title"` / `'title'` / `(title)`。
+const MD_REF_TITLE_LINE_RE = /^[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\))[ \t]*$/
+
+function normalizeRefLabel(raw) {
+  return String(raw ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/**
+ * 线性删除所有 CommonMark 引用式链接/图片定义（不限标签长度、支持跨行标签与跨行 URL/标题），
+ * 并返回被删标签集合，供后续把 `![r]` 快捷引用式图片同步替换为占位文本。
+ * @param {string} text 规范化换行的文本。
+ * @returns {{text: string, labels: Set<string>}} 删除定义后的文本与标签集合。
+ */
+function stripMarkdownRefDefinitions(text) {
+  const lines = text.split('\n')
+  const kept = []
+  const labels = new Set()
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const openMatch = /^[ \t]{0,3}\[/.exec(line)
+    if (!openMatch) {
+      kept.push(line)
+      continue
+    }
+
+    // 尝试解析单行或多行 `[label]:`（CommonMark 标签可跨行且可达 999+ 字符；这里线性扫最多 8 行防失控）。
+    let defEndLine = -1
+    let rawLabel = ''
+    let afterColon = ''
+    let acc = line.slice(openMatch[0].length)
+    for (let j = i; j < Math.min(lines.length, i + 8); j += 1) {
+      if (j > i) {
+        if (lines[j].trim() === '') break
+        acc += `\n${lines[j]}`
+      }
+      // 线性寻找未转义的 `]:`
+      let closePos = -1
+      for (let k = 0; k < acc.length - 1; k += 1) {
+        if (acc[k] === '\\') {
+          k += 1
+          continue
+        }
+        if (acc[k] === '[' ) {
+          closePos = -2
+          break
+        }
+        if (acc[k] === ']' && acc[k + 1] === ':') {
+          closePos = k
+          break
+        }
+      }
+      if (closePos === -2) break
+      if (closePos > 0) {
+        rawLabel = acc.slice(0, closePos)
+        afterColon = acc.slice(closePos + 2)
+        defEndLine = j
+        break
+      }
+    }
+
+    if (defEndLine === -1 || rawLabel.trim() === '') {
+      kept.push(line)
+      continue
+    }
+
+    // 判定目标 URL 是否在同一行或下一行（允许最多一行换行后跟非空目标）。
+    let consumeUntil = -1
+    if (/\S/.test(afterColon)) {
+      consumeUntil = defEndLine
+    } else if (defEndLine + 1 < lines.length && /^[ \t]*\S/.test(lines[defEndLine + 1])) {
+      consumeUntil = defEndLine + 1
+    }
+
+    if (consumeUntil === -1) {
+      kept.push(line)
+      continue
+    }
+
+    // 若目标行紧跟单独一行可选标题（"title" / 'title' / (title)），一并移除。
+    if (consumeUntil + 1 < lines.length && MD_REF_TITLE_LINE_RE.test(lines[consumeUntil + 1])) {
+      consumeUntil += 1
+    }
+
+    labels.add(normalizeRefLabel(rawLabel))
+    i = consumeUntil
+  }
+
+  return { text: kept.join('\n'), labels }
+}
+
+/** 将指向已删除定义的快捷引用图片 `![r]`（含超长或跨行标签）替换为 `[外部图片已移除: ...]`。 */
+function replaceShortcutRefImages(text, strippedLabels) {
+  if (!strippedLabels || strippedLabels.size === 0 || !text.includes('![')) return text
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    if (text[i] === '!' && text[i + 1] === '[') {
+      let close = -1
+      for (let j = i + 2; j < Math.min(text.length, i + 2048); j += 1) {
+        if (text[j] === '\\') {
+          j += 1
+          continue
+        }
+        if (text[j] === '[') break
+        if (text[j] === ']') {
+          close = j
+          break
+        }
+      }
+      if (close > i + 2) {
+        const label = text.slice(i + 2, close)
+        if (strippedLabels.has(normalizeRefLabel(label))) {
+          // 若紧跟 `[]`（折叠引用 `![r][]`），一并消耗。
+          const end = text[close + 1] === '[' && text[close + 2] === ']' ? close + 3 : close + 1
+          out += formatRemovedImage(label)
+          i = end
+          continue
+        }
+      }
+    }
+    out += text[i]
+    i += 1
+  }
+  return out
+}
 const HTML_ACTIVE_CLOSE_RE = /<\/(?:script|style|iframe|object|svg)\s*>/i
 const HTML_ACTIVE_BLOCK_RE = /<(script|style|iframe|object|svg)(?:[\s/][^>]{0,500}|)>[\s\S]*?<\/\1\s*>/gi
 const HTML_IMG_TAG_RE = /<img\b(?:\s+|\/(?=[^\s>]))(?:[^>"']|"[^"]*"|'[^']*'){0,500}>/gi
@@ -219,7 +343,8 @@ export function sanitizeAdvisorResponse(text) {
   let out = text.replace(/\r\n/g, '\n').replace(/\r/g, '').replace(CONTROL_AND_BIDI_RE, '')
   out = out.replace(MD_INLINE_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
   out = out.replace(MD_REF_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
-  out = out.replace(MD_REF_DEF_LINE_RE, '')
+  const refStripped = stripMarkdownRefDefinitions(out)
+  out = replaceShortcutRefImages(refStripped.text, refStripped.labels)
   if (HTML_ACTIVE_CLOSE_RE.test(out)) {
     out = out.replace(HTML_ACTIVE_BLOCK_RE, '[外部主动内容已移除]')
   }

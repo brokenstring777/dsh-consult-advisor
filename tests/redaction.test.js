@@ -1646,3 +1646,34 @@ test('安全审查回归 #8/#9/#10：参数键名脱敏与冲突处理、扩展�
     assert.equal(scrubText(text), text, `良性数字不应误伤: ${text}`)
   }
 })
+
+test('复核回归 #2 & 良性状态词：Cookie 无 = 后跟属性、裸 Authorization 与全角冒号头全覆盖，token 状态词不误伤', () => {
+  const secretHeaders = [
+    ['cookie-opaque-with-path', 'Cookie: opaqueSessionToken987654321; Path=/; HttpOnly', 'Cookie: [凭据已脱敏]; Path=/; HttpOnly'],
+    ['cookie-fullwidth-colon', 'Cookie：opaqueSessionToken987654321; Path=/', 'Cookie：[凭据已脱敏]; Path=/'],
+    ['set-cookie-second-pair', 'Set-Cookie: a=1; session=realSecretValue987654; Path=/; Secure', 'Set-Cookie: a=1; [凭据已脱敏]; Path=/; Secure'],
+    ['auth-bare-opaque', 'Authorization: opaqueDirectHeaderSecret9876', 'Authorization: [凭据已脱敏]'],
+    ['auth-fullwidth-bare', 'Authorization：opaqueDirectHeaderSecret9876', 'Authorization：[凭据已脱敏]'],
+    ['auth-fullwidth-token', 'Authorization：Token 9944b09199c62bcf9418ad846dd0e4bb', 'Authorization：Token [凭据已脱敏]'],
+    ['auth-fullwidth-basic', 'Authorization：Basic dXNlcjpwYXNzMTIzNDU2', 'Authorization：Basic [凭据已脱敏]'],
+  ]
+  for (const [label, input, expected] of secretHeaders) {
+    assert.ok(scanHighConfidenceSecrets(input).length > 0, `${label} scan 不得漏检`)
+    const masked = maskSecrets(input)
+    assert.equal(masked, expected, `${label} mask 结果不符`)
+    assert.deepEqual(scanHighConfidenceSecrets(masked), [], `${label} 打码后不得再命中`)
+  }
+
+  // 良性状态词：token: negative/positive/required 不打码也不阻断
+  for (const benign of [
+    'token: negative',
+    'token: positive',
+    'token: required',
+    '{"token":"negative","status":"positive","auth":"required"}',
+    'Cookie: none; Path=/',
+    'Authorization: none',
+  ]) {
+    assert.deepEqual(scanHighConfidenceSecrets(benign), [], `良性状态词不应被判高置信: ${benign}`)
+    assert.equal(maskSecrets(benign), benign, `良性状态词不应被误打码: ${benign}`)
+  }
+})

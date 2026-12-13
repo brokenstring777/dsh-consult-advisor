@@ -23,10 +23,12 @@ import { advisorBrevityHint, phaseRubricNote } from './policy.js'
 import { cutToBytes } from './redaction.js'
 import {
   maskSecrets,
+  maskTruncatedTailSecrets,
   sanitizeStructuredValue,
   sanitizeText,
   scanHighConfidenceSecrets,
   scanStructuredSecrets,
+  scanTruncatedTailSecrets,
   snapshotStructuredArgs,
 } from './redaction.js'
 
@@ -392,12 +394,21 @@ export function prepareAdvisorOutbound(messages, options) {
     const structured = resolveStructuredArgs(message)
     const argsSnapshot = structured !== undefined ? snapshotStructuredArgs(structured) : undefined
     const rawArgsFull = argsSnapshot === undefined ? resolveRawArgsString(message) : ''
-    const rawArgsString = rawArgsFull.length > MAX_RAW_ARGS_SCAN_BYTES / 3
+    const boundedRawArgs = rawArgsFull.length > MAX_RAW_ARGS_SCAN_BYTES / 3
       && Buffer.byteLength(rawArgsFull, 'utf8') > MAX_RAW_ARGS_SCAN_BYTES
-      ? cutToBytes(rawArgsFull, MAX_RAW_ARGS_SCAN_BYTES).text
-      : rawArgsFull
+      ? cutToBytes(rawArgsFull, MAX_RAW_ARGS_SCAN_BYTES)
+      : { text: rawArgsFull, truncated: false }
+    const rawArgsString = boundedRawArgs.text
     const rawName = typeof message?.name === 'string' ? message.name : ''
-    return { message, fullContent, rawContentCapped: boundedContent.truncated, argsSnapshot, rawArgsString, rawName }
+    return {
+      message,
+      fullContent,
+      rawContentCapped: boundedContent.truncated,
+      argsSnapshot,
+      rawArgsString,
+      rawArgsCapped: boundedRawArgs.truncated,
+      rawName,
+    }
   })
 
   // 顺序固定为：先对完整原文与纯数据参数快照做 block 扫描与脱敏，再执行单条 24KB/2KB 截断、compact 与窗口裁剪。
@@ -412,13 +423,16 @@ export function prepareAdvisorOutbound(messages, options) {
       if (entry.rawName.length > 0 && scanHighConfidenceSecrets(entry.rawName).length > 0) {
         return { blocked: true }
       }
-      if (entry.fullContent.length > 0 && scanHighConfidenceSecrets(entry.fullContent).length > 0) {
+      if (entry.fullContent.length > 0
+        && (scanHighConfidenceSecrets(entry.fullContent).length > 0
+          || (entry.rawContentCapped && scanTruncatedTailSecrets(entry.fullContent)))) {
         return { blocked: true }
       }
       if (entry.argsSnapshot !== undefined) {
         if (scanStructuredSecrets(entry.argsSnapshot).length > 0) return { blocked: true }
       } else if (entry.rawArgsString.length > 0
-        && scanHighConfidenceSecrets(entry.rawArgsString).length > 0) {
+        && (scanHighConfidenceSecrets(entry.rawArgsString).length > 0
+          || (entry.rawArgsCapped && scanTruncatedTailSecrets(entry.rawArgsString)))) {
         return { blocked: true }
       }
     }
@@ -440,7 +454,7 @@ export function prepareAdvisorOutbound(messages, options) {
   // 且顺序固定为「先凭据打码、再身份脱敏、最后按字节上限裁剪」。
   const sanitizeOpts = { mask: true, scrub: options.redactBeforeSend === true }
   const sanitized = []
-  for (const { message, fullContent, rawContentCapped, argsSnapshot, rawArgsString, rawName } of prepared) {
+  for (const { message, fullContent, rawContentCapped, argsSnapshot, rawArgsString, rawArgsCapped, rawName } of prepared) {
     const {
       args: _args,
       argsData: _argsData,
@@ -458,7 +472,8 @@ export function prepareAdvisorOutbound(messages, options) {
       })
       formattedArgs = formatToolArgsWithMeta(cleaned, effectiveArgsMaxBytes)
     } else if (rawArgsString.length > 0) {
-      const cleanedRawArgs = sanitizeText(rawArgsString, sanitizeOpts)
+      const tailSafeRawArgs = rawArgsCapped ? maskTruncatedTailSecrets(rawArgsString) : rawArgsString
+      const cleanedRawArgs = sanitizeText(tailSafeRawArgs, sanitizeOpts)
       formattedArgs = formatToolArgsWithMeta(cleanedRawArgs, effectiveArgsMaxBytes)
     }
     let nextArgs = formattedArgs?.text
@@ -469,7 +484,8 @@ export function prepareAdvisorOutbound(messages, options) {
       }
       nextArgs = maskSecrets(nextArgs)
     }
-    const cleanedContent = sanitizeText(fullContent, sanitizeOpts)
+    const tailSafeContent = rawContentCapped ? maskTruncatedTailSecrets(fullContent) : fullContent
+    const cleanedContent = sanitizeText(tailSafeContent, sanitizeOpts)
     const clippedContent = clip(cleanedContent, MAX_MESSAGE_BYTES)
     const contentClipped = clippedContent.truncated || rawContentCapped
     const argsClipped = formattedArgs?.truncated === true
@@ -543,6 +559,13 @@ export function prepareAdvisorOutbound(messages, options) {
   const clippedItems = [...clippedLabelCounts.entries()]
     .slice(0, 5)
     .map(([label, count]) => (count > 1 ? `${label} ×${count}` : label))
+  // 图片闸门：总开关 → 数量上限 → 单图体积上限。被丢掉的图片只是不发，
+  // 正文里的 `[image]` 占位仍在（顾问知道那里有过图，但看不到图）。
+  const imageGate = applyImageLimits(trim.images ?? [], {
+    enabled: options.outboundImagesEnabled !== false,
+    maxImages: options.maxOutboundImages,
+    maxBytes: options.maxOutboundImageBytes,
+  })
   const inputTruncation = payloadTruncated
     ? Object.freeze({
       causes: Object.freeze(truncationCauses),
@@ -553,16 +576,11 @@ export function prepareAdvisorOutbound(messages, options) {
       maxConversationBytes: options.maxConversationBytes,
       transcriptBytesBefore,
       transcriptBytesAfter,
+      ...(tiered.dropped > 0 ? { tierDroppedMessages: tiered.dropped } : {}),
+      ...(imageGate.dropped > 0 ? { imagesDropped: imageGate.dropped } : {}),
       ...(clippedItems.length > 0 ? { clippedItems: Object.freeze(clippedItems) } : {}),
     })
     : undefined
-  // 图片闸门：总开关 → 数量上限 → 单图体积上限。被丢掉的图片只是不发，
-  // 正文里的 `[image]` 占位仍在（顾问知道那里有过图，但看不到图）。
-  const imageGate = applyImageLimits(trim.images ?? [], {
-    enabled: options.outboundImagesEnabled !== false,
-    maxImages: options.maxOutboundImages,
-    maxBytes: options.maxOutboundImageBytes,
-  })
   let note = typeof options.note === 'string' && options.note.length > 0
     ? sanitizeText(options.note, sanitizeOpts)
     : ''

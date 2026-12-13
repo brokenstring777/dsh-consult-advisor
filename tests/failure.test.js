@@ -610,3 +610,65 @@ test('安全审查回归 #13：字符串状态码 401、无数字状态码鉴权
   assert.equal(expRes.imagesOmitted, true)
   assert.equal(explicitCalls, 2)
 })
+
+test('复核回归 #1：prepareCall / prepared.stream / stream 迭代三条抛错出口均拦截无状态码 4xx 与小写错误码换路', async () => {
+  const clientErrors = [
+    ['msg-unauthorized', () => Object.assign(new Error('unauthorized'), {})],
+    ['code-forbidden-lower', () => Object.assign(new Error('denied'), { code: 'forbidden' })],
+    ['code-invalid-api-key-lower', () => Object.assign(new Error('bad key'), { code: 'invalid_api_key' })],
+    ['nested-error-forbidden', () => Object.assign(new Error('req failed'), { error: { code: 'forbidden', message: 'access denied' } })],
+  ]
+
+  for (const exit of ['prepareCall', 'dispatch', 'stream']) {
+    for (const [label, makeErr] of clientErrors) {
+      const seen = []
+      const ctx = {
+        get: () => undefined,
+        llm: {
+          async prepareCall(config) {
+            seen.push(`${config.provider}/${config.model}`)
+            if (exit === 'prepareCall') throw makeErr()
+            return {
+              config: { ...config },
+              stream() {
+                if (exit === 'dispatch') throw makeErr()
+                return (async function* () {
+                  throw makeErr()
+                })()
+              },
+            }
+          },
+        },
+      }
+      const res = await requestAdvisor(ctx, {
+        ...BASE_REQUEST,
+        fallbackRoute: 'backup/model-b',
+      })
+      assert.equal(seen.length, 1, `${exit}/${label} 不得触发备用路由整包重发`)
+      assert.equal(res.fallbackUsed, undefined, `${exit}/${label} 不得使用备用路由`)
+      assert.equal(res.failureKind, FAILURE_KIND.UNKNOWN, `${exit}/${label} 应归类为不可换路`)
+    }
+  }
+
+  // 对照：真正的 503 服务错误抛错仍允许换备用路由一次
+  let calls = 0
+  const retryCtx = {
+    get: () => undefined,
+    llm: {
+      async prepareCall(config) {
+        calls += 1
+        if (calls === 1) throw Object.assign(new Error('service unavailable'), { status: 503 })
+        return {
+          config: { ...config },
+          async *stream() {
+            yield { type: 'text-delta', index: 0, text: 'ok-from-fallback' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  }
+  const okRes = await requestAdvisor(retryCtx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
+  assert.equal(okRes.status, 'ok')
+  assert.equal(calls, 2)
+})

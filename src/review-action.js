@@ -31,7 +31,7 @@ export const REVIEW_ACTION_ROUTE_PATH = '/plugins/consult-advisor/review-action'
 /** 决策 id 的形状：`d-<base36 时间>-<base36 序号>`。 */
 const DECISION_ID_PATTERN = /^d-[0-9a-z]+-[0-9a-z]+$/
 const SESSION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
-const ROUTE_PATTERN = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._:@-]{1,128}$/
+const ROUTE_PATTERN = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._:@/-]{1,128}$/
 
 /**
  * 校验一个决策 id。
@@ -68,6 +68,7 @@ export function validateRouteShape(value) {
   if (typeof value !== 'string') return { ok: false, value: '' }
   const trimmed = value.trim()
   if (trimmed === '') return { ok: true, value: '' }
+  if (/\/\/|\.\.|\/$/.test(trimmed)) return { ok: false, value: '' }
   return ROUTE_PATTERN.test(trimmed) ? { ok: true, value: trimmed } : { ok: false, value: '' }
 }
 

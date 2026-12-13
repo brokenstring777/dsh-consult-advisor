@@ -209,7 +209,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `fallbackRoute` | 是 | `provider/model`，主路由限流 / 5xx / 不可用时重试一次；留空表示不降级 |
 | `budgetMaxCallsPerSession` / `budgetMaxCallsPerDay` | 是 | 会话内 / 每日的顾问调用次数上限，`0` = 不限（单进程范围；已真实派发的失败也计入） |
 | `pilotPreset` | 否（patch） | 试点 preset；空串表示不筛选 |
-| `maxConversationBytes` / `maxEvents` / `maxFocusCodePoints` | 否（patch） | 转录字节预算 / 本地事件窗口上限 / `focus` 提问码点上限（默认 2048，超限显式拒发并回报精确码点数与超出量） |
+| `maxConversationBytes` / `maxEvents` / `maxFocusCodePoints` | 否（patch） | 转录字节预算 / 本地事件窗口上限 / `focus` 提问码点上限（默认 `2048`，范围 `256–8192`，超限显式拒发并回报精确码点数与超出量；**隐私提示**：`focus` 在 `privacyTier=summary` 下同样会外发，调大上限会放大自由文本外发面，最小化场景建议保持默认） |
 | `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security`。**实际来源**：安装补丁不写死 `contextMode`；工具通道与收尾复核按 `args.context` → 显式配置的 `contextMode` → `breakthrough` 策略下 `compact` → 否则 `full`；定时巡检在未显式配置时固定 `compact` |
 | `confirmBeforeSend` | 是 | 常规通道逐次确认预览（关闭时设置页展示静默外发与备用路由整包重发提示）。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
 | `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |

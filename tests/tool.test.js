@@ -705,19 +705,28 @@ test('输入契约路线一：focus_too_long 回报精确码点数/超出量/引
   const exactOk = await tool.execute({ phase: 'solve', focus: '🚀'.repeat(2048) }, exec())
   assert.equal(exactOk.status, 'ok')
 
-  // maxFocusCodePoints 可配置、非法值回落 2048、超大值封顶 32768
+  // maxFocusCodePoints 可配置、非法值回落 2048、边界严格钳制在 [256, 8192]
   assert.equal(normalizeConfig({ maxFocusCodePoints: 4096 }).config.maxFocusCodePoints, 4096)
   assert.equal(normalizeConfig({ maxFocusCodePoints: 0 }).config.maxFocusCodePoints, 2048)
-  assert.equal(normalizeConfig({ maxFocusCodePoints: 999999 }).config.maxFocusCodePoints, 32768)
+  assert.equal(normalizeConfig({ maxFocusCodePoints: 16 }).config.maxFocusCodePoints, 256)
+  assert.equal(normalizeConfig({ maxFocusCodePoints: 999999 }).config.maxFocusCodePoints, 8192)
 
-  const customCfg = normalizeConfig({ ...CONFIG, confirmBeforeSend: false, maxFocusCodePoints: 16 }).config
-  const customTool = createTool(makeCtx({ advisorOutput: ADVICE }), customCfg, createRuntime())
-  assert.match(customTool.description, /16 Unicode code points/)
-  assert.match(customTool.parameters.properties.focus.description, /16 Unicode code points/)
-  const customBlocked = await customTool.execute({ phase: 'solve', focus: 'a'.repeat(20) }, exec())
-  assert.equal(customBlocked.status, 'not_applicable')
-  assert.equal(customBlocked.reason, 'focus_too_long')
-  assert.deepEqual(customBlocked.focusLimit, { actualCodePoints: 20, maxCodePoints: 16, excessCodePoints: 4 })
+  // 描述不写死可变实例上限（标注默认 2048 与 256-8192 可配区间），执行侧现读配置不脱节
+  let liveLimit = 256
+  const dynamicTool = createTool(
+    makeCtx({ advisorOutput: ADVICE }),
+    () => normalizeConfig({ ...CONFIG, confirmBeforeSend: false, maxFocusCodePoints: liveLimit }).config,
+    createRuntime(),
+  )
+  assert.match(dynamicTool.description, /2048 Unicode code points.*256-8192/)
+  assert.match(dynamicTool.parameters.properties.focus.description, /2048 Unicode code points.*256-8192/)
+  const blocked256 = await dynamicTool.execute({ phase: 'solve', focus: 'a'.repeat(300) }, exec())
+  assert.equal(blocked256.status, 'not_applicable')
+  assert.equal(blocked256.reason, 'focus_too_long')
+  assert.deepEqual(blocked256.focusLimit, { actualCodePoints: 300, maxCodePoints: 256, excessCodePoints: 44 })
+  liveLimit = 512
+  const ok512 = await dynamicTool.execute({ phase: 'solve', focus: 'a'.repeat(300) }, exec())
+  assert.equal(ok512.status, 'ok')
 })
 
 test('输入契约路线一：input_truncated 透出量化裁剪明细（单条 24KB / 参数 2KB / 预算省略 / 改稿截断）且不泄原文', async () => {

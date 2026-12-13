@@ -642,3 +642,70 @@ test('安全审查回归 #21：sessionQuery 施加 maxEvents 上限 + 单条原�
   })
   assert.equal(outSecret.blocked, true, '超大会话单条巨型正文跨 24KB 边界的凭据仍必须拦截')
 })
+
+test('复核回归 #3：128KB 正文与 64KB 裸参数扫描上限截断未闭合引号/标签/DSN 时须 fail-closed', () => {
+  const giantVal = 'MEGA_SECRET_VAL_'.repeat(14_000) // ~224KB，远超 128KB 正文扫描上限
+  const cases = [
+    ['unclosed-double-quote', `config: password="${giantVal}"`],
+    ['unclosed-unicode-json-key', `{"pass\\u0077ord":"${giantVal}"}`],
+    ['unclosed-xml-tag', `<password>${giantVal}</password>`],
+    ['unclosed-dsn', `redis://:${giantVal}@internal.db.local:6379/0`],
+  ]
+  for (const [label, giantText] of cases) {
+    const msgs = [
+      { role: 'user', content: '排查配置', human: true },
+      { role: 'tool', name: 'read', content: giantText.slice(0, 24_000), rawContent: giantText },
+    ]
+    const blockedOut = prepareAdvisorOutbound(msgs, {
+      contextMode: 'full',
+      secretPolicy: 'block',
+      redactBeforeSend: true,
+      maxConversationBytes: 120_000,
+      maxOutputTokens: 2048,
+      phase: 'final',
+      advisorMode: 'review',
+    })
+    assert.equal(blockedOut.blocked, true, `${label}: block 模式必须 fail-closed 拦截`)
+
+    const maskedOut = prepareAdvisorOutbound(msgs, {
+      contextMode: 'full',
+      secretPolicy: 'mask',
+      redactBeforeSend: true,
+      maxConversationBytes: 120_000,
+      maxOutputTokens: 2048,
+      phase: 'final',
+      advisorMode: 'review',
+    })
+    assert.equal(maskedOut.blocked, false)
+    assert.ok(!maskedOut.payloadText.includes('MEGA_SECRET_VAL_'), `${label}: mask 模式不得泄漏任何原始凭据前缀`)
+    assert.ok(maskedOut.payloadText.includes('[凭据已脱敏]'), `${label}: mask 模式应落打码占位`)
+  }
+
+  // 裸参数（非 JSON，绕过 argsSnapshot）超 64KB 截断未闭合引号同样必须 fail-closed
+  const giantArgVal = 'RAW_ARG_SECRET_'.repeat(6_000) // ~90KB > 64KB
+  const rawArgMsgs = [
+    { role: 'user', content: '查参数', human: true },
+    { role: 'tool', name: 'bash', args: `password="${giantArgVal.slice(0, 1500)}`, rawArgsText: `password="${giantArgVal}"`, content: 'ok' },
+  ]
+  const argBlocked = prepareAdvisorOutbound(rawArgMsgs, {
+    contextMode: 'full',
+    secretPolicy: 'block',
+    redactBeforeSend: true,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(argBlocked.blocked, true, '裸参数超 64KB 截断未闭合引号在 block 下必须拦截')
+  const argMasked = prepareAdvisorOutbound(rawArgMsgs, {
+    contextMode: 'full',
+    secretPolicy: 'mask',
+    redactBeforeSend: true,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(argMasked.blocked, false)
+  assert.ok(!argMasked.payloadText.includes('RAW_ARG_SECRET_'), '裸参数超 64KB 截断在 mask 下不得泄漏前缀')
+})

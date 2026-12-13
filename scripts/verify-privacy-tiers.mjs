@@ -215,11 +215,13 @@ check(
 
 // --- 6：配置口径 ---
 
-const badTier = normalizeConfig({ privacyTier: 'nonsense' }).config
+const badTier = normalizeConfig({ privacyTier: 'nonsense' })
 const goodTier = normalizeConfig({ privacyTier: 'summary' }).config
 check(
-  '配置：隐私档位写坏了就当 full（不悄悄少发内容）',
-  badTier.privacyTier === 'full' && goodTier.privacyTier === 'summary',
+  '配置：隐私档位写坏了按安全优先失败关闭回落 summary 并报错',
+  badTier.config.privacyTier === 'summary'
+    && badTier.problems.some(p => p.includes('privacyTier'))
+    && goodTier.privacyTier === 'summary',
 )
 check(
   '配置：图片上限的非法值回落默认（不假装没设上限）',

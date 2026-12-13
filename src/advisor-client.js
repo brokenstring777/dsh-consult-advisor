@@ -70,12 +70,47 @@ function failureHttpStatus(failure) {
 const EXPLICIT_IMAGE_UNSUPPORTED_CODES =
   /^(?:UNSUPPORTED_IMAGE|IMAGE_NOT_SUPPORTED|VISION_NOT_SUPPORTED|MULTIMODAL_NOT_SUPPORTED|UNSUPPORTED_MEDIA_TYPE|INVALID_IMAGE|INVALID_MODALITY|BAD_REQUEST|INVALID_REQUEST_ERROR|INVALID_ARGUMENT)$/i
 
+function readStableCode(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
+}
+
 function errorCode(error) {
-  if (error !== null && typeof error === 'object' && 'code' in error) {
-    const code = error.code
-    if (typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)) return code
+  if (error !== null && typeof error === 'object') {
+    return readStableCode(error.code)
+      ?? readStableCode(error.error?.code)
+      ?? readStableCode(error.cause?.code)
   }
   return undefined
+}
+
+/**
+ * 从抛错对象提取用于失败分类的内部线索（不含向工具结果回显原文）。
+ * 保证 prepareCall / prepared.stream / for-await 三条抛错出口均保留
+ * 小写 code（如 `forbidden` / `invalid_api_key`）与 `message`（如 `unauthorized`），
+ * 防止无状态码 4xx 穿透触发备用路由整包重发。
+ */
+function buildThrownFailure(error) {
+  const code = errorCode(error)
+  const httpStatus = failureHttpStatus(error)
+    ?? (error !== null && typeof error === 'object'
+      ? failureHttpStatus(error.error) ?? failureHttpStatus(error.cause)
+      : undefined)
+  const rawMessage = error !== null && typeof error === 'object'
+    ? (typeof error.message === 'string' && error.message.trim() !== ''
+      ? error.message
+      : (typeof error.error?.message === 'string' && error.error.message.trim() !== ''
+        ? error.error.message
+        : (typeof error.cause?.message === 'string' ? error.cause.message : '')))
+    : (typeof error === 'string' ? error : '')
+  const message = rawMessage.trim().slice(0, 512)
+  const failure = (code !== undefined || message !== '' || httpStatus !== undefined)
+    ? {
+      ...(code === undefined ? {} : { code }),
+      ...(message === '' ? {} : { message }),
+      ...(httpStatus === undefined ? {} : { status: httpStatus }),
+    }
+    : undefined
+  return { code, httpStatus, failure }
 }
 
 /**
@@ -320,13 +355,15 @@ async function dispatchBody(ctx, request, reservationHandle) {
     }, signal)
   } catch (error) {
     if (signal.aborted) return { status: abortStatus(signal) }
-    // 只带出稳定的错误码：消息可能含上游原文，不进工具结果（工具结果会进会话日志）。
-    const code = errorCode(error)
+    // 只向外部带出稳定错误码；failure.message 仅留给内部 classifyFailure/isUnsupportedImageError 判定，
+    // tool.js 不会把 failure 原文透出到工具结果。
+    const thrown = buildThrownFailure(error)
     return {
       status: 'unavailable',
-      reason: code === undefined ? 'route_unavailable' : `route_unavailable:${code}`,
-      ...code === undefined ? {} : { code },
-      ...failureHttpStatus(error) === undefined ? {} : { httpStatus: failureHttpStatus(error) },
+      reason: thrown.code === undefined ? 'route_unavailable' : `route_unavailable:${thrown.code}`,
+      ...thrown.code === undefined ? {} : { code: thrown.code },
+      ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.failure === undefined ? {} : { failure: thrown.failure },
     }
   }
 
@@ -362,7 +399,14 @@ async function dispatchBody(ctx, request, reservationHandle) {
     })
   } catch (error) {
     if (signal.aborted) return { status: abortStatus(signal) }
-    return { status: 'unavailable', reason: 'dispatch_failed', code: errorCode(error), ...failureHttpStatus(error) === undefined ? {} : { httpStatus: failureHttpStatus(error) } }
+    const thrown = buildThrownFailure(error)
+    return {
+      status: 'unavailable',
+      reason: 'dispatch_failed',
+      ...thrown.code === undefined ? {} : { code: thrown.code },
+      ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+    }
   }
 
   const byIndex = new Map()
@@ -417,7 +461,14 @@ async function dispatchBody(ctx, request, reservationHandle) {
     if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
     const violation = contractViolation(false)
     if (violation !== undefined) return violation
-    return { status: 'unavailable', reason: 'stream_failed', code: errorCode(error), ...failureHttpStatus(error) === undefined ? {} : { httpStatus: failureHttpStatus(error) } }
+    const thrown = buildThrownFailure(error)
+    return {
+      status: 'unavailable',
+      reason: 'stream_failed',
+      ...thrown.code === undefined ? {} : { code: thrown.code },
+      ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+    }
   }
 
   if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }

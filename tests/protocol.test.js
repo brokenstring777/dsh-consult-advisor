@@ -166,3 +166,29 @@ test('安全审查回归 #5 & #18：边界标签换行/制表/属性含 > 变体
   const cleanedCtrl = sanitizeAdvisorResponse(ctrlBidi)
   assert.equal(cleanedCtrl, 'Line1\tcol2[31m\nReversedLRIok')
 })
+
+test('复核回归 #4：快捷引用图片 ![r] + 多行定义、跨行标签与 >200 字符定义行均被移除', () => {
+  const longLabel = 'a'.repeat(260)
+  const payload = [
+    'Check ![r] and ![collapsed][] and ![multi\nlabel] and ![' + longLabel + '].',
+    '',
+    '[r]:',
+    '  https://evil.example/multiline.png',
+    '  "optional title"',
+    '[collapsed]:',
+    '  https://evil.example/collapsed.png',
+    '[multi',
+    'label]:',
+    '  <https://evil.example/multilabel.png>',
+    `[${longLabel}]: https://evil.example/longlabel.png`,
+    'Normal [docs](https://example.com/ok) stays.',
+  ].join('\n')
+
+  const cleaned = sanitizeAdvisorResponse(payload)
+  assert.ok(!cleaned.includes('evil.example'), `所有引用定义目标 URL 必须移除: ${cleaned}`)
+  assert.ok(!cleaned.includes('![r]'), `快捷引用图片 ![r] 应替换为占位: ${cleaned}`)
+  assert.ok(!cleaned.includes('![collapsed][]'), `折叠引用图片应替换为占位: ${cleaned}`)
+  assert.ok(!cleaned.includes(`![${longLabel}]`), `超长标签快捷引用图片应替换为占位: ${cleaned}`)
+  assert.ok(cleaned.includes('[外部图片已移除: r]'))
+  assert.ok(cleaned.includes('Normal [docs](https://example.com/ok) stays.'))
+})

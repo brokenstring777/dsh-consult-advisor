@@ -330,17 +330,24 @@ export function createProactivePreStep(deps) {
           })
         }
         void writeDiag('proactive:blocked', { sessionId, step, route, status: prepared.status, reason: prepared.reason })
-        // 自动通道无确认入口时不再静默消失：复用既有失败通知行（同任务去重），让用户知道本轮未外发。
-        if (prepared.status === 'not_confirmed' && prepared.reason === 'no_answerer') {
-          const dedupe = runtime.noteFailureNotice?.(agent.session, { kind: 'no_answerer', channel: 'proactive' })
+        // 自动通道未获确认（无确认入口 / 卡片未回答 / 确认超时）时不再静默消失：复用既有失败通知行（同任务去重），让用户知道本轮未外发。
+        const unconfirmedNotice = prepared.reason === 'no_answerer'
+          ? { kind: 'no_answerer', text: '当前环境没有发送前确认入口，已按确认设置跳过本次巡检，本轮没有给出意见。' }
+          : prepared.reason === 'no_answer'
+            ? { kind: 'no_answer', text: '发送前确认卡未收到回答，已取消本次巡检，本轮没有给出意见。' }
+            : prepared.reason === 'confirmation_timeout'
+              ? { kind: 'confirmation_timeout', text: '发送前确认等待超时，已取消本次巡检，本轮没有给出意见。' }
+              : undefined
+        if (unconfirmedNotice !== undefined) {
+          const dedupe = runtime.noteFailureNotice?.(agent.session, { kind: unconfirmedNotice.kind, channel: 'proactive' })
           if (dedupe === undefined || dedupe.first !== false) {
             const existing = Array.isArray(decision.messages) ? decision.messages : []
             return {
               ...decision,
               messages: [...existing, buildProactiveFailureMessage({
                 route,
-                kind: 'no_answerer',
-                text: '当前环境没有发送前确认入口，已按确认设置跳过本次巡检，本轮没有给出意见。',
+                kind: unconfirmedNotice.kind,
+                text: unconfirmedNotice.text,
               })],
             }
           }

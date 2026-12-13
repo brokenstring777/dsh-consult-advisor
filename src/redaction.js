@@ -608,6 +608,9 @@ const BENIGN_PLACEHOLDER_VALUES = new Set([
   'dummy',
   'unset',
   'unknown',
+  'negative',
+  'positive',
+  'required',
   '[凭据已脱敏]',
   '[私钥已脱敏]',
 ])
@@ -1689,9 +1692,9 @@ const SECRET_RULES = [
   {
     id: 'basic-auth',
     confidence: 'high',
-    scan: /\bAuthorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?Basic\s+(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/i,
+    scan: /\bAuthorization(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?Basic\s+(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/i,
     mask: text => text.replace(
-      /\b(Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?Basic\s+)(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/gi,
+      /\b(Authorization(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?Basic\s+)(?!\[凭据已脱敏\])[A-Za-z0-9+/]{8,}={0,2}/gi,
       '$1[凭据已脱敏]',
     ),
   },
@@ -1699,7 +1702,7 @@ const SECRET_RULES = [
     id: 'auth-token-header',
     confidence: 'high',
     scan: text => {
-      const re = /\bAuthorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:Token|Api-?Key)\s+(?!\[凭据已脱敏\])([^\s"'\\,\r\n}]+)/gi
+      const re = /\bAuthorization(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?(?:Token|Api-?Key)\s+(?!\[凭据已脱敏\])([^\s"'\\,\r\n}]+)/gi
       let match
       while ((match = re.exec(text)) !== null) {
         const val = match[1]
@@ -1708,55 +1711,88 @@ const SECRET_RULES = [
       return false
     },
     mask: text => text.replace(
-      /\b(Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:Token|Api-?Key)\s+)(?!\[凭据已脱敏\])([^\s"'\\,\r\n}]+)/gi,
+      /\b(Authorization(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?(?:Token|Api-?Key)\s+)(?!\[凭据已脱敏\])([^\s"'\\,\r\n}]+)/gi,
       (full, prefix, val) => (val.length >= 8 && !isBenignPlaceholderValue(val) ? `${prefix}[凭据已脱敏]` : full),
+    ),
+  },
+  {
+    id: 'authorization-bare-header',
+    confidence: 'high',
+    scan: text => {
+      const re = /\b(Authorization(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi
+      let match
+      while ((match = re.exec(text)) !== null) {
+        const rawVal = match[2].trim()
+        if (rawVal.length < 8) continue
+        if (/^(?:Bearer|Basic|Token|Api-?Key)\s+\[凭据已脱敏\]/i.test(rawVal)) continue
+        const parts = rawVal.split(/\s+/)
+        const candidate = parts.length >= 2 && /^(?:Bearer|Basic|Token|Api-?Key|Digest|Negotiate|Signature|AWS4-HMAC-SHA256|OAuth|Hawk|HOBA|Mutual)$/i.test(parts[0])
+          ? parts[1].replace(/[,;)}]+$/, '')
+          : parts[0].replace(/[,;)}]+$/, '')
+        if (candidate.length >= 8
+          && candidate !== '[凭据已脱敏]'
+          && !isBenignPlaceholderValue(candidate)
+          && !BENIGN_LONG_KEY_VALUES.has(candidate.toLowerCase())
+          && !/[([{]/.test(candidate)) {
+          const bareCtx = { text, matchStart: match.index, prefix: match[1], endIndex: match.index + match[1].length + candidate.length }
+          if (!isBareCodeExpression('authorization', candidate, bareCtx)) return true
+        }
+      }
+      return false
+    },
+    mask: text => text.replace(
+      /\b(Authorization(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi,
+      (full, prefix, rawVal, offset, whole) => {
+        const trimmed = rawVal.trim()
+        if (trimmed.length < 8) return full
+        if (/^(?:Bearer|Basic|Token|Api-?Key)\s+\[凭据已脱敏\]/i.test(trimmed)) return full
+        const schemeMatch = /^((?:Bearer|Basic|Token|Api-?Key|Digest|Negotiate|Signature|AWS4-HMAC-SHA256|OAuth|Hawk|HOBA|Mutual)\s+)([^\s,;)}]+)/i.exec(rawVal)
+        if (schemeMatch) {
+          const schemePrefix = schemeMatch[1]
+          const token = schemeMatch[2]
+          if (token.length >= 8
+            && token !== '[凭据已脱敏]'
+            && !isBenignPlaceholderValue(token)
+            && !BENIGN_LONG_KEY_VALUES.has(token.toLowerCase())
+            && !/[([{]/.test(token)) {
+            return `${prefix}${schemePrefix}[凭据已脱敏]${rawVal.slice(schemePrefix.length + token.length)}`
+          }
+          return full
+        }
+        const tokenMatch = /^([^\s,;)}]+)/.exec(rawVal)
+        const token = tokenMatch ? tokenMatch[1] : ''
+        if (token.length >= 8
+          && token !== '[凭据已脱敏]'
+          && !isBenignPlaceholderValue(token)
+          && !BENIGN_LONG_KEY_VALUES.has(token.toLowerCase())
+          && !/[([{]/.test(token)) {
+          const bareCtx = { text: whole, matchStart: offset, prefix, endIndex: offset + prefix.length + token.length }
+          if (!isBareCodeExpression('authorization', token, bareCtx)) {
+            return `${prefix}[凭据已脱敏]${rawVal.slice(token.length)}`
+          }
+        }
+        return full
+      },
     ),
   },
   {
     id: 'cookie-header',
     confidence: 'high',
     scan: text => {
-      const re = /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi
+      const re = /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi
       let match
       while ((match = re.exec(text)) !== null) {
-        const rawVal = match[2].trim()
-        if (rawVal.length < 8) continue
-        if (rawVal.includes('=')) {
-          const eq = rawVal.indexOf('=')
-          if (eq >= 1 && eq <= 64 && rawVal.length - eq - 1 >= 8 && !isBenignPlaceholderValue(rawVal.slice(eq + 1))) {
-            return true
-          }
-          continue
-        }
-        const token = rawVal.split(/[\s,;)}]/)[0]
-        if (token.length >= 8 && !isBenignPlaceholderValue(token) && !/[([{]/.test(token)) {
-          const bareCtx = { text, matchStart: match.index, prefix: match[1], endIndex: match.index + match[1].length + token.length }
-          if (!isBareCodeExpression('cookie', token, bareCtx)) return true
+        if (scanCookieHeaderValue(match[2], { text, matchStart: match.index, prefix: match[1] })) {
+          return true
         }
       }
       return false
     },
     mask: text => text.replace(
-      /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi,
+      /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=\uff1a\uff1d]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi,
       (full, prefix, rawVal, offset, whole) => {
-        const trimmed = rawVal.trim()
-        if (trimmed.length < 8) return full
-        if (trimmed.includes('=')) {
-          const eq = trimmed.indexOf('=')
-          if (eq >= 1 && eq <= 64 && trimmed.length - eq - 1 >= 8 && !isBenignPlaceholderValue(trimmed.slice(eq + 1))) {
-            return `${prefix}[凭据已脱敏]`
-          }
-          return full
-        }
-        const tokenMatch = /^([^\s,;)}]+)/.exec(rawVal)
-        const token = tokenMatch ? tokenMatch[1] : ''
-        if (token.length >= 8 && !isBenignPlaceholderValue(token) && !/[([{]/.test(token)) {
-          const bareCtx = { text: whole, matchStart: offset, prefix, endIndex: offset + prefix.length + token.length }
-          if (!isBareCodeExpression('cookie', token, bareCtx)) {
-            return `${prefix}[凭据已脱敏]${rawVal.slice(token.length)}`
-          }
-        }
-        return full
+        const masked = maskCookieHeaderValue(rawVal, { text: whole, matchStart: offset, prefix })
+        return masked === null ? full : `${prefix}${masked}`
       },
     ),
   },
@@ -2298,6 +2334,196 @@ export function sanitizeStructuredValue(value, options = {}) {
   }
 
   return walk(value, '', 0, 'none')
+}
+
+/** 标准 Cookie 属性名（本身非凭据，逐段解析时跳过）。 */
+const COOKIE_ATTRIBUTE_NAMES = new Set([
+  'path',
+  'domain',
+  'expires',
+  'max-age',
+  'samesite',
+  'priority',
+  'version',
+  'comment',
+  'secure',
+  'httponly',
+  'partitioned',
+])
+
+function inspectCookieSegment(segment, index, ctx) {
+  const trimmed = segment.trim()
+  if (trimmed.length < 8) return null
+  if (trimmed === '[凭据已脱敏]') return null
+  const eqIdx = trimmed.search(/[=\uff1d]/)
+  if (eqIdx >= 0) {
+    const k = trimmed.slice(0, eqIdx).trim()
+    const v = trimmed.slice(eqIdx + 1).trim()
+    if (COOKIE_ATTRIBUTE_NAMES.has(k.toLowerCase())) return null
+    if (k.length >= 1 && k.length <= 64 && v.length >= 8 && v !== '[凭据已脱敏]' && !isBenignPlaceholderValue(v)) {
+      return { kind: 'pair' }
+    }
+    return null
+  }
+  if (COOKIE_ATTRIBUTE_NAMES.has(trimmed.toLowerCase())) return null
+  if (index !== 0) return null
+  const tokenMatch = /^([^\s,;)}]+)/.exec(trimmed)
+  const token = tokenMatch ? tokenMatch[1] : ''
+  if (token.length >= 8
+    && token !== '[凭据已脱敏]'
+    && !isBenignPlaceholderValue(token)
+    && !BENIGN_LONG_KEY_VALUES.has(token.toLowerCase())
+    && !/[([{]/.test(token)) {
+    const bareCtx = {
+      text: ctx.text,
+      matchStart: ctx.matchStart,
+      prefix: ctx.prefix,
+      endIndex: ctx.matchStart + ctx.prefix.length + token.length,
+    }
+    if (!isBareCodeExpression('cookie', token, bareCtx)) {
+      return { kind: 'opaque', token }
+    }
+  }
+  return null
+}
+
+function scanCookieHeaderValue(rawVal, ctx) {
+  const segments = rawVal.split(';')
+  for (let i = 0; i < segments.length; i += 1) {
+    if (inspectCookieSegment(segments[i], i, ctx) !== null) return true
+  }
+  return false
+}
+
+function maskCookieHeaderValue(rawVal, ctx) {
+  const segments = rawVal.split(';')
+  let changed = false
+  const out = segments.map((seg, i) => {
+    const hit = inspectCookieSegment(seg, i, ctx)
+    if (hit === null) return seg
+    changed = true
+    const leadWs = /^(\s*)/.exec(seg)?.[1] ?? ''
+    const trailWs = /(\s*)$/.exec(seg)?.[1] ?? ''
+    if (hit.kind === 'opaque') {
+      const trimmed = seg.trim()
+      const suffix = trimmed.slice(hit.token.length)
+      return `${leadWs}[凭据已脱敏]${suffix}${trailWs}`
+    }
+    return `${leadWs}[凭据已脱敏]${trailWs}`
+  })
+  return changed ? out.join(';') : null
+}
+
+/**
+ * 线性查找被单条扫描上限截断后遗留在末尾的未闭合凭据（引号 / 反引号 / XML 标签 / DSN）。
+ * 仅在调用方确认文本被扫描字节上限截断时调用，做到 fail-closed 且对常规未截断文本零开销。
+ */
+const UNCLOSED_CRED_ASSIGN_START_RE = new RegExp(
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.\\\\-]{0,64}(?:${CREDENTIAL_KEY_CORE}|authorization|cookies?|set[_-]?cookie|[A-Za-z0-9_.-]*\\\\u[0-9a-fA-F]{4}[A-Za-z0-9_.-]*))(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)(\\\\?["'\`])`,
+  'gi',
+)
+const UNCLOSED_CRED_TAG_RE =
+  /<(passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|credentials?|auth[_-]?tokens?|authorization|cookies?)\b[^>]{0,128}>/gi
+
+function findClosingQuoteLinear(text, start, quoteToken) {
+  const len = text.length
+  if (quoteToken === '\\"' || quoteToken === '\\\'') {
+    const q = quoteToken[1]
+    for (let i = start; i < len; i += 1) {
+      if (text[i] === '\\' && i + 1 < len) {
+        if (text[i + 1] === q) return i
+        i += 1
+      }
+    }
+    return -1
+  }
+  const q = quoteToken
+  for (let i = start; i < len; i += 1) {
+    const ch = text[i]
+    if (ch === '\\') {
+      i += 1
+      continue
+    }
+    if (ch === q) return i
+  }
+  return -1
+}
+
+function findTruncatedTailSecretSpan(text) {
+  if (typeof text !== 'string' || text.length === 0) return null
+
+  // 1) 未闭合引号/转义引号/反引号凭据赋值（例如 password="<200KB 值>" 被 128KB 截断）
+  UNCLOSED_CRED_ASSIGN_START_RE.lastIndex = 0
+  let match
+  while ((match = UNCLOSED_CRED_ASSIGN_START_RE.exec(text)) !== null) {
+    const rawKey = match[2]
+    const decodedKey = rawKey.includes('\\u') ? decodeUnicodeEscapedKey(rawKey) : rawKey
+    if (classifyCredentialKey(decodedKey) === null) continue
+    const quoteToken = match[3]
+    const valueStart = match.index + match[0].length
+    const closeIdx = findClosingQuoteLinear(text, valueStart, quoteToken)
+    if (closeIdx !== -1) {
+      UNCLOSED_CRED_ASSIGN_START_RE.lastIndex = closeIdx + quoteToken.length
+      continue
+    }
+    const tail = text.slice(valueStart)
+    if (tail.length >= 1 && !tail.startsWith('[凭据已脱敏]')) {
+      return { valueStart }
+    }
+  }
+
+  // 2) 未闭合 XML/HTML 凭据标签（例如 <password>200KB... 被截断）
+  UNCLOSED_CRED_TAG_RE.lastIndex = 0
+  while ((match = UNCLOSED_CRED_TAG_RE.exec(text)) !== null) {
+    const tagName = match[1]
+    const valueStart = match.index + match[0].length
+    const closeRe = new RegExp(`</${tagName}\\s*>`, 'i')
+    const rest = text.slice(valueStart)
+    if (!closeRe.test(rest) && rest.trim().length >= 4 && !rest.trimStart().startsWith('[凭据已脱敏]')) {
+      return { valueStart }
+    }
+  }
+
+  // 3) 未闭合 DSN userinfo（例如 redis://:200KB_pass@host 的 @host 被截断）
+  const lastSchemeIdx = text.lastIndexOf('://')
+  if (lastSchemeIdx > 0) {
+    let sStart = lastSchemeIdx - 1
+    while (sStart >= 0 && /[A-Za-z0-9+.-]/.test(text[sStart])) sStart -= 1
+    const scheme = text.slice(sStart + 1, lastSchemeIdx).toLowerCase()
+    if (/^[a-z][a-z0-9+.-]{0,31}$/.test(scheme) && !NON_AUTHORITY_SCHEMES.has(scheme)) {
+      const afterScheme = text.slice(lastSchemeIdx + 3)
+      const colonIdx = afterScheme.indexOf(':')
+      if (colonIdx >= 0 && !/[\s"'`<>@\r\n]/.test(afterScheme)) {
+        const valueStart = lastSchemeIdx + 3 + colonIdx + 1
+        const passTail = text.slice(valueStart)
+        if (passTail.length >= 4 && !passTail.startsWith('[凭据已脱敏]')) {
+          return { valueStart }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * 检查被扫描上限截断的文本尾部是否存在未闭合的高置信凭据（fail-closed）。
+ * @param {string} text 被扫描上限截断后的文本切片。
+ * @returns {boolean} 是否命中未闭合尾部凭据。
+ */
+export function scanTruncatedTailSecrets(text) {
+  return findTruncatedTailSecretSpan(text) !== null
+}
+
+/**
+ * 对被扫描上限截断的文本尾部未闭合凭据执行 fail-closed 打码，防止任何前缀残余泄漏。
+ * @param {string} text 被扫描上限截断后的文本切片。
+ * @returns {string} 打码后的文本。
+ */
+export function maskTruncatedTailSecrets(text) {
+  const span = findTruncatedTailSecretSpan(text)
+  if (span === null) return text
+  return `${text.slice(0, span.valueStart)}[凭据已脱敏]`
 }
 
 /**

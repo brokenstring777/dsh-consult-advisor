@@ -33,19 +33,21 @@ import { isPhaseTimeout, makePhaseSignal } from './runtime.js'
 import { beginTurnGuard } from './turn-guard.js'
 
 // focus 追加在转录之后，独立限长，避免挤占 maxConversationBytes 或改变转录前缀。
+// maxFocusCodePoints 为 patch 级配置（非 UI volatile 开关），范围严格收敛在 [256, 8192]
+// 以防 summary 档通过超长 focus 旁路最小化原则；描述写明默认 2048 与可配区间，避免注册态与执行态脱节。
 const MAX_FOCUS_CODE_POINTS = 2048
-const MAX_CONFIGURABLE_FOCUS_CODE_POINTS = 32768
+const MIN_CONFIGURABLE_FOCUS_CODE_POINTS = 256
+const MAX_CONFIGURABLE_FOCUS_CODE_POINTS = 8192
 
 function resolveMaxFocusCodePoints(config) {
   const configured = config?.maxFocusCodePoints
   return Number.isInteger(configured) && configured > 0
-    ? Math.min(MAX_CONFIGURABLE_FOCUS_CODE_POINTS, configured)
+    ? Math.min(MAX_CONFIGURABLE_FOCUS_CODE_POINTS, Math.max(MIN_CONFIGURABLE_FOCUS_CODE_POINTS, configured))
     : MAX_FOCUS_CODE_POINTS
 }
 
-function focusLimitHint(limit) {
-  return `Limit: ${limit} Unicode code points after trimming. Longer requests are not sent; shorten focus and retry. The advisor already reads the permitted conversation transcript, so state only the core question, constraints, and pointers instead of pasting long excerpts.`
-}
+const FOCUS_LIMIT_HINT =
+  `Default limit: ${MAX_FOCUS_CODE_POINTS} Unicode code points after trimming (configurable via maxFocusCodePoints, ${MIN_CONFIGURABLE_FOCUS_CODE_POINTS}-${MAX_CONFIGURABLE_FOCUS_CODE_POINTS}; active limit is enforced per call and reported if exceeded). Longer requests are not sent; shorten focus and retry. The advisor already reads the permitted conversation transcript, so state only the core question, constraints, and pointers instead of pasting long excerpts.`
 
 function countCodePoints(text) {
   let count = 0
@@ -60,43 +62,39 @@ function countCodePoints(text) {
   return count
 }
 
-function buildDescription(limit) {
-  return [
-    'Ask the user-configured advisor model (a second model) for written guidance on this conversation.',
-    'Follow the active advisor strategy instructions for when to call it; if none are shown, reserve it for genuine impasses, high-stakes trade-offs, conflicting evidence, or risky multi-file plans.',
-    'Pass an appropriate `phase` and a concise `focus` question stating what you want the advisor to weigh in on.',
-    focusLimitHint(limit),
-    'The advisor sees the permitted conversation context according to your privacy settings; it has no tools and cannot act.',
-    'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
-  ].join(' ')
-}
+const DESCRIPTION = [
+  'Ask the user-configured advisor model (a second model) for written guidance on this conversation.',
+  'Follow the active advisor strategy instructions for when to call it; if none are shown, reserve it for genuine impasses, high-stakes trade-offs, conflicting evidence, or risky multi-file plans.',
+  'Pass an appropriate `phase` and a concise `focus` question stating what you want the advisor to weigh in on.',
+  FOCUS_LIMIT_HINT,
+  'The advisor sees the permitted conversation context according to your privacy settings; it has no tools and cannot act.',
+  'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
+].join(' ')
 
-function buildParameters(limit) {
-  return {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      phase: {
-        type: 'string',
-        enum: [...PHASES],
-        description: 'Recommended: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
-      },
-      focus: {
-        type: 'string',
-        description: `Concise question stating what you want the advisor to look at (expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final). ${focusLimitHint(limit)}`,
-      },
-      profile: {
-        type: 'string',
-        enum: [...REVIEW_PROFILES],
-        description: 'Optional: general (default) or security to emphasize auth, injection, secret exposure, and trust boundaries.',
-      },
-      context: {
-        type: 'string',
-        enum: ['full', 'compact'],
-        description: 'Optional: full sends the permitted conversation; compact condenses older read-only tool dumps (default depends on strategy/config: compact in breakthrough, full in minimax). Note: full keeps more earlier tool output and does not lift the 24KB per-message or conversation byte budget.',
-      },
+const PARAMETERS = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    phase: {
+      type: 'string',
+      enum: [...PHASES],
+      description: 'Recommended: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
     },
-  }
+    focus: {
+      type: 'string',
+      description: `Concise question stating what you want the advisor to look at (expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final). ${FOCUS_LIMIT_HINT}`,
+    },
+    profile: {
+      type: 'string',
+      enum: [...REVIEW_PROFILES],
+      description: 'Optional: general (default) or security to emphasize auth, injection, secret exposure, and trust boundaries.',
+    },
+    context: {
+      type: 'string',
+      enum: ['full', 'compact'],
+      description: 'Optional: full sends the permitted conversation; compact condenses older read-only tool dumps (default depends on strategy/config: compact in breakthrough, full in minimax). Note: full keeps more earlier tool output and does not lift the 24KB per-message or conversation byte budget.',
+    },
+  },
 }
 
 /** 用量字段白名单：适配器可能上报额外字段，原样透传会让工具结果校验失败。 */
@@ -147,12 +145,11 @@ export function createTool(
 ) {
   const read = typeof readConfig === 'function' ? readConfig : () => readConfig
   const initial = read()
-  const initialFocusLimit = resolveMaxFocusCodePoints(initial)
   const loadSnapshot = (session, signal) => readSessionSnapshot(ctx, runtime, session, signal, observeTurn)
   return {
     name: 'consult_advisor',
-    description: buildDescription(initialFocusLimit),
-    parameters: buildParameters(initialFocusLimit),
+    description: DESCRIPTION,
+    parameters: PARAMETERS,
     // 超时按初始配置给一个上界；每次调用再用当时的配置收窄。
     timeoutMs: initial.confirmationTimeoutMs + initial.requestTimeoutMs + 15000,
     output: {

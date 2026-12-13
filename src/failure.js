@@ -138,7 +138,7 @@ const TIMEOUT_MARKERS = /timed?[ _-]?out|timeout|deadline exceeded/i
 
 /** 失败原因/错误码/消息里带客户端 4xx 鉴权或请求错误线索的标记（绝不触发备用路由整包重发）。 */
 const CLIENT_ERROR_MARKERS =
-  /(?:^|[^0-9])4(?:0[0-8]|1\d|2[1-8])(?:[^0-9]|$)|\b(?:unauthorized|forbidden|authentication(?:_error)?|invalid_api_key|invalid_request(?:_error)?|bad_request|permission_denied|access_denied|payment_required|unprocessable(?:_entity)?|account_suspended|invalid_auth)\b/i
+  /(?:^|[^0-9])4(?:0[0-8]|1\d|2[1-8])(?:[^0-9]|$)|\b(?:unauthorized|unauthenticated|not[-_ ]authorized|forbidden|authentication(?:[-_ ]error|[-_ ]failed)?|auth[-_ ]failed|invalid[-_ ]api[-_ ]key|invalid[-_ ]request(?:[-_ ]error)?|bad[-_ ]request|permission[-_ ]denied|access[-_ ]denied|payment[-_ ]required|unprocessable(?:[-_ ]entity)?|account[-_ ]suspended|invalid[-_ ]auth)\b/i
 
 /** 稳定失败原因码 → 失败类别（**显式映射**，不靠文本猜测；`provider_error` 无可判定状态码时不盲目判 5xx 换路）。 */
 const REASON_KIND = Object.freeze({

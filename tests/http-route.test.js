@@ -12,7 +12,7 @@ import {
   sendRateLimited,
 } from '../src/http-route.js'
 import { PROBE_ROUTE_PATH, STATS_ROUTE_PATH, registerProbeRoute, registerStatsRoute } from '../src/probe.js'
-import { REVIEW_ACTION_ROUTE_PATH, registerReviewActionRoute } from '../src/review-action.js'
+import { REVIEW_ACTION_ROUTE_PATH, registerReviewActionRoute, validateRouteShape } from '../src/review-action.js'
 
 test('createRateLimiter：窗口内放行 max 次，超出拒绝，最早的请求滑出窗口后恢复', () => {
   let clock = 1_700_000_000_000
@@ -480,4 +480,12 @@ test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与
   assert.equal(dailyBlocked.body.reason, 'probe_daily_limit')
 
   dispose()
+})
+
+test('复核回归（顺手小修）：validateRouteShape 支持含 / 的模型名并拒绝畸形路径', () => {
+  assert.deepEqual(validateRouteShape('openrouter/vendor/model-x'), { ok: true, value: 'openrouter/vendor/model-x' })
+  assert.deepEqual(validateRouteShape('openai/gpt-5:latest'), { ok: true, value: 'openai/gpt-5:latest' })
+  assert.equal(validateRouteShape('openrouter/vendor//model').ok, false)
+  assert.equal(validateRouteShape('openrouter/../model').ok, false)
+  assert.equal(validateRouteShape('openrouter/vendor/').ok, false)
 })
