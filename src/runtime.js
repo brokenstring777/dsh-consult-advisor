@@ -503,11 +503,21 @@ export function createRuntime(options = {}) {
           entry => entry.type === 'user/message' && entry.data?.source?.kind === 'user',
         )
         const dropCount = current.events.length - maxEvents
+        current.droppedEvents = (current.droppedEvents ?? 0) + dropCount
+        let droppedSlice
         if (firstUserIndex >= 0 && firstUserIndex < dropCount + 1) {
           const firstUser = current.events[firstUserIndex]
+          droppedSlice = current.events.slice(0, current.events.length - (maxEvents - 1))
+            .filter((_entry, idx) => idx !== firstUserIndex)
           current.events = [firstUser, ...current.events.slice(current.events.length - (maxEvents - 1))]
         } else {
+          droppedSlice = current.events.slice(0, dropCount)
           current.events = current.events.slice(dropCount)
+        }
+        for (const dropped of droppedSlice) {
+          if (dropped?.type === 'user/message' && dropped?.data?.source?.kind === 'user') {
+            current.droppedHumanMessages = (current.droppedHumanMessages ?? 0) + 1
+          }
         }
       }
     },
@@ -516,6 +526,9 @@ export function createRuntime(options = {}) {
       return {
         events: current?.events.slice() ?? [],
         overflow: current?.overflow === true,
+        droppedEvents: current?.droppedEvents ?? 0,
+        droppedHumanMessages: current?.droppedHumanMessages ?? 0,
+        missingCallBackfills: 0,
         turn: current?.turn,
       }
     },
@@ -1101,6 +1114,9 @@ export function createRuntime(options = {}) {
         verdict: entry.verdict,
         outcome,
         partialReasons: entry.partialReasons,
+        inputTruncation: entry.inputTruncation,
+        outputTruncation: entry.outputTruncation,
+        coverage: entry.coverage,
         durationMs: entry.durationMs,
         tokens: usage?.totalTokens,
         usageUnknown: dispatched && usage === undefined,

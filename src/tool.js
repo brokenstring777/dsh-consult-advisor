@@ -13,18 +13,23 @@
  */
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { executeMultiBatchReview } from './batch-review.js'
 import { estimateTokens } from './budget.js'
+import { planMultiBatchReview } from './chunk-planner.js'
+import { resolveEffectiveContextStrategy, resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { toolCard } from './dsh-go/card.js'
+import { readProviderModels } from './dsh-go/model-catalog.js'
 import { advisorCardView } from './dsh-go/views.js'
-import { parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
+import { buildCoverageSummary } from './evidence-inventory.js'
+import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
 import { isNoConcerns } from './review.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
 import { CONFIRM_LABEL } from './consent.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
 import { failureText } from './failure.js'
-import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
+import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildRefinementPrompt, readConfidence, shouldRefine } from './refinement.js'
@@ -92,7 +97,7 @@ const PARAMETERS = {
     context: {
       type: 'string',
       enum: ['full', 'compact'],
-      description: 'Optional: full sends the permitted conversation; compact condenses older read-only tool dumps (default depends on strategy/config: compact in breakthrough, full in minimax). Note: full keeps more earlier tool output and does not lift the 24KB per-message or conversation byte budget.',
+      description: 'Optional: full sends the permitted conversation with dynamic per-item budgets; compact condenses older read-only tool dumps first (default depends on strategy/config: compact in breakthrough, full in minimax).',
     },
   },
 }
@@ -365,12 +370,38 @@ export function createTool(
         void writeDiag('tool:compat', { sessionId, strategy: config.strategy, phase, missingPhase, missingFocus, compat })
       }
 
-      // 本次逻辑请求的预占句柄：派发（首发 / 去图重试 / 换路重试）各一条，
+      // 本次逻辑请求的预占句柄：派发（首发 / 去图重试 / 换路重试 / 多批）各一条，
       // 记完实际用量之后在 finally 里统一结算（B4）。
       let reservations = []
       try {
-        const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
+        const lookupModelCapacity = async targetRoute => {
+          let modelInfo
+          try {
+            const models = await readProviderModels(ctx, targetRoute.provider)
+            modelInfo = models.find(m => m.id === targetRoute.model)
+          } catch {
+            modelInfo = undefined
+          }
+          return resolveRouteCapacity({ modelInfo, config })
+        }
+
+        const primaryCapacity = await lookupModelCapacity(sessionRoute)
+        const sourceMetaOf = snap => ({
+          overflow: snap?.overflow === true,
+          droppedEvents: snap?.droppedEvents ?? 0,
+          droppedHumanMessages: snap?.droppedHumanMessages ?? 0,
+          missingCallBackfills: snap?.missingCallBackfills ?? 0,
+        })
+        const effectiveStrategy = resolveEffectiveContextStrategy('tool', config)
+
+        const prepareOutbound = (messages, snap = snapshot, routeCapacity = primaryCapacity) => prepareAdvisorOutbound(messages, {
+          channel: 'tool',
           contextMode,
+          contextStrategy: config.contextStrategy,
+          contextStrategyExplicit: config.contextStrategyExplicit,
+          modelContextWindow: config.modelContextWindow,
+          routeCapacity,
+          reviewProfile,
           secretPolicy: config.secretPolicy,
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
@@ -378,6 +409,7 @@ export function createTool(
           phase,
           advisorMode,
           focusText,
+          sourceMeta: sourceMetaOf(snap),
           // 隐私档位与图片闸门（#15）。
           privacyTier: config.privacyTier,
           outboundImagesEnabled: config.outboundImagesEnabled,
@@ -385,7 +417,7 @@ export function createTool(
           maxOutboundImageBytes: config.maxOutboundImageBytes,
         })
 
-        const outbound = prepareOutbound(conversation.messages)
+        const outbound = prepareOutbound(conversation.messages, snapshot, primaryCapacity)
         if (outbound.blocked) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'blocked_content',
@@ -397,16 +429,92 @@ export function createTool(
           })
           return buildResult('blocked_content', { reason: 'conversation_contains_sensitive_content', route })
         }
-        const { trim, images, payloadText } = outbound
+        if (outbound.insufficientCapacity === true) {
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'unavailable',
+            route,
+            proactive: false,
+            channel: 'tool',
+            dispatched: false,
+            coverage: outbound.coverage,
+            ...baseMeta,
+          })
+          return buildResult('unavailable', {
+            reason: 'insufficient_model_capacity',
+            failureText: '固定系统提示与协议开销已超出目标模型上下文窗口，无法装入对话证据，本轮未发送给顾问。请换用更大窗口的模型或调低 maxOutputTokens。',
+            route,
+          })
+        }
+
+        // 受控多批规划（仅在用户显式开启 multiBatchEnabled 且单次放不下必要证据时规划；升级初期默认关闭）。
+        let batchPlan
+        let batchBudgetInsufficient = false
+        if (outbound.needsChunking === true && config.multiBatchEnabled === true && effectiveStrategy !== 'economy') {
+          const usedSuccess = runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey)
+          const remainingTurnCalls = Math.max(0, maxInTurn - usedSuccess)
+          const candidatePlan = planMultiBatchReview({
+            sanitizedMessages: outbound.sanitizedMessages,
+            inventory: outbound.inventory,
+            effectiveConversationBytes: outbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
+            maxBatches: config.maxBatchesPerReview ?? 6,
+            maxChunkRetries: config.maxChunkRetries ?? 1,
+            maxOutputTokens: config.maxOutputTokens,
+            phase,
+            advisorMode,
+            note: outbound.note ?? '',
+            slots: outbound.slots,
+            privacyTier: outbound.tier,
+            remainingTurnCalls,
+            budgetCheck: (estTokens, plannedCalls) => {
+              const snapBudget = runtime.budgetSnapshot?.(sessionId)
+              if (snapBudget) {
+                if (snapBudget.limitSessionCalls > 0
+                  && snapBudget.sessionCalls + snapBudget.pendingSessionCalls + plannedCalls > snapBudget.limitSessionCalls) {
+                  return { allowed: false, reason: 'session_call_budget_exceeded', scope: 'session' }
+                }
+                if (snapBudget.limitDayCalls > 0
+                  && snapBudget.dayCalls + snapBudget.pendingDayCalls + plannedCalls > snapBudget.limitDayCalls) {
+                  return { allowed: false, reason: 'daily_call_budget_exceeded', scope: 'day' }
+                }
+              }
+              return runtime.budgetCheck?.(sessionId, { pendingTokens: estTokens }) ?? { allowed: true }
+            },
+          })
+          if (candidatePlan.feasible === true) {
+            batchPlan = candidatePlan
+          } else if (candidatePlan.reason === 'insufficient_turn_quota'
+            || candidatePlan.reason === 'insufficient_budget'
+            || candidatePlan.reason === 'exceeds_max_batches'
+            || candidatePlan.reason?.includes('budget_exceeded')) {
+            batchBudgetInsufficient = true
+          }
+        }
+        const effectiveOutbound = batchBudgetInsufficient && outbound.inventory
+          ? {
+            ...outbound,
+            coverage: buildCoverageSummary({
+              inventory: outbound.inventory,
+              allocation: outbound.allocation,
+              strategy: effectiveStrategy,
+              truncationCauses: outbound.inputTruncation?.causes ?? [],
+              tierRestricted: outbound.tier === 'summary' && outbound.tierDroppedMessages > 0,
+              imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
+              batchBudgetInsufficient: true,
+            }),
+          }
+          : outbound
+        const { trim, images, payloadText } = effectiveOutbound
 
         // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗，
         // 已用 + 预估达到限额就停发。真正的占用在派发前由预占原子完成，
         // 所以这里只负责「别为了必然越线的调用去打扰用户确认」。
         const budget = runtime.budgetCheck?.(sessionId, {
-          pendingTokens: estimateTokens({
-            bytes: Buffer.byteLength(payloadText, 'utf8'),
-            maxTokens: config.maxOutputTokens,
-          }),
+          pendingTokens: batchPlan
+            ? batchPlan.estimatedTotalTokens
+            : estimateTokens({
+              bytes: Buffer.byteLength(payloadText, 'utf8'),
+              maxTokens: config.maxOutputTokens,
+            }),
         }) ?? { allowed: true }
         if (budget.allowed !== true) {
           runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
@@ -432,20 +540,36 @@ export function createTool(
           bytes: Buffer.byteLength(payloadText, 'utf8'),
           toolResults: conversation.toolResultCount,
           refinements,
-          privacyTier: outbound.tier ?? 'full',
-          imagesDropped: outbound.imagesDropped ?? 0,
-          clippedMessages: outbound.clippedMessages ?? 0,
-          compactedMessages: outbound.compactedMessages ?? 0,
-          omittedMessages: outbound.omittedMessages ?? 0,
+          privacyTier: effectiveOutbound.tier ?? 'full',
+          imagesDropped: effectiveOutbound.imagesDropped ?? 0,
+          clippedMessages: effectiveOutbound.clippedMessages ?? 0,
+          compactedMessages: effectiveOutbound.compactedMessages ?? 0,
+          omittedMessages: effectiveOutbound.omittedMessages ?? 0,
+          coverageStatus: effectiveOutbound.coverage?.status,
+        })
+
+        const replanForRoute = createRouteReplanner({
+          lookupCapacity: lookupModelCapacity,
+          config,
+          primaryOutbound: effectiveOutbound,
+          reviewProfile,
+          advisorMode,
+          imageCount: images.length,
+          rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
         })
 
         if (config.confirmBeforeSend) runtime.notePrompt(turnKey)
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
+        const batchConfirmNotice = batchPlan
+          ? `多批审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次独立调用，约 ${batchPlan.estimatedTotalTokens} tokens）。`
+          : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
-          reviewProfile, advisorMode, outbound, signal: guard.signal, versionCheck: guard.check,
+          reviewProfile, advisorMode, outbound: effectiveOutbound, signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,
+          replanForRoute,
+          confirmNotice: batchConfirmNotice,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与请求超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
@@ -459,7 +583,10 @@ export function createTool(
             : { ok: true }),
           renewReservation: handle => { runtime.renewDispatch?.(handle) },
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
-          rebuild: async signal => prepareOutbound(buildConversation((await loadSnapshot(agent.session, signal)).events).messages),
+          rebuild: async activeSignal => {
+            const fresh = await loadSnapshot(agent.session, activeSignal)
+            return prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
+          },
         })
         if (!prepared.request) {
           activity?.finish(prepared)
@@ -493,10 +620,78 @@ export function createTool(
         const requestWindow = makePhaseSignal([guard.signal], config.requestTimeoutMs, 'request')
         let response
         let superseded = false
+        let batchOutcome
         try {
-          response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal })
-          reservations = response.reservations ?? []
-          superseded = guard.signal.aborted
+          // 仅在多批计划可行且用户未改稿时走分批执行（改稿一律视为单一批准版本，绝不借分块恢复用户删去的内容）。
+          if (batchPlan && prepared.request.edited !== true) {
+            batchOutcome = await executeMultiBatchReview({
+              plan: batchPlan,
+              inventory: effectiveOutbound.inventory,
+              sanitizedMessages: effectiveOutbound.sanitizedMessages,
+              effectiveConversationBytes: effectiveOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
+              phase,
+              advisorMode,
+              note: effectiveOutbound.note ?? '',
+              slots: effectiveOutbound.slots,
+              privacyTier: effectiveOutbound.tier,
+              maxOutputTokens: config.maxOutputTokens,
+              signal: requestWindow.signal,
+              guardCheck: guard.check,
+              dispatchBatch: async (batchPayloadText, meta) => {
+                // 分块与综合请求各自独立，禁用单次整包 replanForRoute 防止换路把整段会话写回单块。
+                const batchRes = await requestAdvisor(ctx, {
+                  ...prepared.request,
+                  replanForRoute: undefined,
+                  payloadText: batchPayloadText,
+                  images: meta.kind === 'chunk' && meta.batchIndex === 0 ? prepared.request.images : Object.freeze([]),
+                  signal: requestWindow.signal,
+                })
+                const batchHandles = batchRes.reservations ?? []
+                if (meta.kind === 'chunk' && batchRes.dispatched === true) {
+                  runtime.recordAdvisorCall?.(sessionId, {
+                    status: batchRes.status,
+                    route,
+                    proactive: false,
+                    channel: 'tool',
+                    dispatched: true,
+                    payloadBytes: batchRes.payloadBytes,
+                    ...batchRes.usage === undefined ? {} : { usage: sanitizeUsage(batchRes.usage) },
+                    ...baseMeta,
+                  })
+                }
+                // 逐批先记账后立即结算该批预占，避免单并发上限自锁且让后续批次实时看到已耗额度。
+                if (meta.kind === 'chunk') {
+                  runtime.settleDispatches?.(batchHandles)
+                } else {
+                  reservations.push(...batchHandles)
+                }
+                return batchRes
+              },
+              parseBatchOutput: text => parseAdvisorOutput(text, { maxBodyBytes: config.maxResponseBytes }),
+              parseSynthesisOutput: text => parseAdvisorOutput(text, { maxBodyBytes: config.maxResponseBytes }),
+            })
+            superseded = guard.signal.aborted
+            if (batchOutcome.status === 'ok') {
+              response = {
+                ...batchOutcome.response,
+                dispatched: batchOutcome.totalDispatches > 0,
+              }
+            } else {
+              response = {
+                status: batchOutcome.status,
+                reason: batchOutcome.reason,
+                failureKind: batchOutcome.failureKind,
+                failureText: batchOutcome.failureText,
+                dispatched: batchOutcome.totalDispatches > 0,
+                payloadBytes: batchOutcome.totalPayloadBytes,
+                usage: batchOutcome.usage,
+              }
+            }
+          } else {
+            response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal })
+            reservations = response.reservations ?? []
+            superseded = guard.signal.aborted
+          }
           if (!superseded && requestWindow.signal.aborted) {
             // 保留流中止前已收集的 usage / fallbackUsed / observation / payloadBytes，不整对象覆写。
             response = {
@@ -532,10 +727,24 @@ export function createTool(
           })
         }
 
+        const effectiveReq = response.effectiveRequest
+          ? { ...prepared.request, ...response.effectiveRequest }
+          : prepared.request
+        // 多批模式下各 chunk 已独立记过单次账，最终记录只计入综合那一次的物理派发与用量，绝不双计 token。
+        const recordDispatched = batchOutcome !== undefined
+          ? batchOutcome.synthesisDispatch?.dispatched === true
+          : response.dispatched === true
+        const recordPayloadBytes = batchOutcome !== undefined
+          ? batchOutcome.synthesisDispatch?.payloadBytes
+          : response.payloadBytes
+        const recordRawUsage = batchOutcome !== undefined
+          ? batchOutcome.synthesisDispatch?.usage
+          : response.usage
+        const sanitizedRecordUsage = recordRawUsage === undefined ? undefined : sanitizeUsage(recordRawUsage)
         const callMeta = {
           ...baseMeta,
-          dispatched: response.dispatched === true,
-          payloadBytes: response.payloadBytes,
+          dispatched: recordDispatched,
+          ...(recordPayloadBytes === undefined ? {} : { payloadBytes: recordPayloadBytes }),
           edited: prepared.request.edited === true,
         }
         // 返回后复核任务版本与实际设置：顾问可能是在用户已经发完新消息之后才返回的，
@@ -554,7 +763,7 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: blocked.status === 'timeout' ? 'timeout' : 'cancelled',
-            ...response.usage === undefined ? {} : { usage: sanitizeUsage(response.usage) },
+            ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
           return buildResult(blocked.status, { reason: blocked.reason, route: effectiveRoute, durationMs })
@@ -569,7 +778,7 @@ export function createTool(
             proactive: false,
             failureKind: response.failureKind,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
-            ...response.usage === undefined ? {} : { usage: sanitizeUsage(response.usage) },
+            ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
           void writeDiag('route_failure', {
@@ -598,7 +807,7 @@ export function createTool(
           void writeDiag('route_observation', { route: effectiveRoute, observation: response.observation })
         }
 
-        const parsed = parseAdvisorOutput(response.text)
+        const parsed = batchOutcome?.parsed ?? parseAdvisorOutput(response.text, { maxBodyBytes: config.maxResponseBytes })
         if (!parsed.ok) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
@@ -606,13 +815,33 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: 'unparsable_output',
-            ...response.usage === undefined ? {} : { usage: sanitizeUsage(response.usage) },
+            ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
           return buildResult('invalid_output', { reason: parsed.reason, route: effectiveRoute, durationMs })
         }
 
-        const partialReasons = partialReasonsOf(prepared.request, response, parsed)
+        const finalCoverage = batchOutcome?.batchSummary !== undefined
+          ? buildCoverageSummary({
+            inventory: effectiveOutbound.inventory,
+            strategy: effectiveStrategy,
+            tierRestricted: effectiveOutbound.tier === 'summary' && effectiveOutbound.tierDroppedMessages > 0,
+            imagesMissing: effectiveReq.imagesMissing === true || response.imagesOmitted === true,
+            batchSummary: batchOutcome.batchSummary,
+          })
+          : effectiveReq.coverage
+        const effectivePayloadTruncated = batchOutcome?.batchSummary !== undefined
+          ? (batchOutcome.coverageCheck?.complete !== true)
+          : effectiveReq.payloadTruncated
+        const requestForPartial = {
+          ...effectiveReq,
+          payloadTruncated: effectivePayloadTruncated,
+        }
+        const partialReasons = partialReasonsOf(requestForPartial, response, parsed)
+        const outputTruncation = buildOutputTruncation(response, parsed, {
+          maxOutputTokens: config.maxOutputTokens,
+          maxResponseBytes: config.maxResponseBytes,
+        })
         const partial = partialReasons.length > 0
         const verdict = partial ? 'insufficient_evidence' : parsed.verdict
         const advice = partial && isNoConcerns(parsed.text) ? 'Incomplete review; no conclusion.' : parsed.text
@@ -623,7 +852,7 @@ export function createTool(
             coverage: snapshotCoverage,
             phase,
             protocol,
-            scope: outbound.tier ?? 'full',
+            scope: effectiveOutbound.tier ?? 'full',
             limited: prepared.request.edited === true,
           })
         }
@@ -653,9 +882,12 @@ export function createTool(
           status: 'ok',
           verdict,
           partialReasons,
+          inputTruncation: effectivePayloadTruncated ? effectiveReq.inputTruncation : undefined,
+          outputTruncation,
+          coverage: finalCoverage,
           route: effectiveRoute,
           durationMs,
-          usage: sanitizedUsage,
+          ...(sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage }),
           proactive: false,
           channel: 'tool',
           advice,
@@ -669,6 +901,7 @@ export function createTool(
           contextMode,
           verdict,
           partialReasons,
+          coverageStatus: finalCoverage?.status,
           durationMs,
           ...(sanitizedUsage === undefined ? {} : { usage: sanitizedUsage }),
         })
@@ -678,8 +911,12 @@ export function createTool(
           partialReasons,
           advice,
           truncated: parsed.truncated || response.truncated === true,
-          payloadTruncated: prepared.request.payloadTruncated,
-          ...(prepared.request.inputTruncation !== undefined ? { inputTruncation: prepared.request.inputTruncation } : {}),
+          ...(outputTruncation !== undefined ? { outputTruncation } : {}),
+          payloadTruncated: effectivePayloadTruncated,
+          ...(effectivePayloadTruncated && effectiveReq.inputTruncation !== undefined
+            ? { inputTruncation: effectiveReq.inputTruncation }
+            : {}),
+          ...(finalCoverage !== undefined ? { coverage: finalCoverage } : {}),
           ...confidence === undefined ? {} : { confidence },
           ...refinement === undefined ? {} : { refinement },
           route: effectiveRoute,

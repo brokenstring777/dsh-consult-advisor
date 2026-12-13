@@ -220,8 +220,51 @@ async function requestWithRetry(ctx, request) {
   if (fallback !== undefined && shouldFallback(result, fallback)) {
     // 首发已失败，换路重试前先释放首次预占，不让失败槽跨越确认等待或挡死备用路由。
     request.settleReservation?.(raw.reservation)
-    const target = Object.freeze({ ...request, ...fallback })
-    const blocked = await request.confirmRetry?.(target, '切换备用路由，第二次发送。')
+    let targetFields = { ...request, ...fallback }
+    let retryNotice = '切换备用路由，第二次发送。'
+    let replannedMeta
+    if (typeof request.replanForRoute === 'function') {
+      const replanned = await request.replanForRoute(fallback)
+      if (replanned?.blocked === true) {
+        return decorateFailure({ status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
+      }
+      if (replanned?.insufficientCapacity === true) {
+        return {
+          ...result,
+          fallbackTried: {
+            provider: fallback.provider,
+            model: fallback.model,
+            reason: result.failureKind,
+            failureKind: 'route_unavailable',
+          },
+        }
+      }
+      if (replanned && typeof replanned.payloadText === 'string') {
+        targetFields = {
+          ...targetFields,
+          payloadText: replanned.payloadText,
+          ...(Array.isArray(replanned.images) ? { images: replanned.images } : {}),
+          ...(Array.isArray(replanned.deliveredEvidenceIds) ? { deliveredEvidenceIds: replanned.deliveredEvidenceIds } : {}),
+          ...(typeof replanned.payloadTruncated === 'boolean' ? { payloadTruncated: replanned.payloadTruncated } : {}),
+          ...(replanned.inputTruncation !== undefined ? { inputTruncation: replanned.inputTruncation } : { inputTruncation: undefined }),
+          ...(replanned.coverage !== undefined ? { coverage: replanned.coverage } : {}),
+          ...(typeof replanned.imagesMissing === 'boolean' ? { imagesMissing: replanned.imagesMissing } : {}),
+        }
+        replannedMeta = {
+          payloadText: targetFields.payloadText,
+          ...(Array.isArray(targetFields.deliveredEvidenceIds) ? { deliveredEvidenceIds: targetFields.deliveredEvidenceIds } : {}),
+          payloadTruncated: targetFields.payloadTruncated,
+          inputTruncation: targetFields.inputTruncation,
+          coverage: targetFields.coverage,
+          imagesMissing: targetFields.imagesMissing,
+        }
+        if (replanned.resized === true) {
+          retryNotice = '切换备用路由（目标模型窗口更小，已重新裁剪），第二次发送。'
+        }
+      }
+    }
+    const target = Object.freeze(targetFields)
+    const blocked = await request.confirmRetry?.(target, retryNotice)
     if (blocked) return blocked
     const retry = await dispatchOnce(ctx, target)
     request.collectReservation?.(retry.reservation)
@@ -229,6 +272,7 @@ async function requestWithRetry(ctx, request) {
       return {
         ...retry,
         fallbackUsed: { provider: fallback.provider, model: fallback.model },
+        ...(replannedMeta !== undefined ? { effectiveRequest: replannedMeta } : {}),
       }
     }
     // 备用路由也失败：**报主路由的类别**（它解释了为什么会发生这次切换，
@@ -409,6 +453,9 @@ async function dispatchBody(ctx, request, reservationHandle) {
     }
   }
 
+  const maxCollectedChars = Number.isSafeInteger(request.maxCollectedChars) && request.maxCollectedChars >= MAX_COLLECTED_CHARS
+    ? request.maxCollectedChars
+    : MAX_COLLECTED_CHARS
   const byIndex = new Map()
   let usage
   let finish
@@ -425,10 +472,11 @@ async function dispatchBody(ctx, request, reservationHandle) {
         && chunk.block?.type === 'text' && !byIndex.has(chunk.index))) {
         const delta = chunk.type === 'text-delta' ? chunk.text : chunk.block.text
         if (!delta) continue
-        const room = MAX_COLLECTED_CHARS - collected
+        const room = maxCollectedChars - collected
         if (room > 0) byIndex.set(chunk.index, (byIndex.get(chunk.index) ?? '') + delta.slice(0, room))
         if (delta.length > room) {
           overflow = true
+          collected = maxCollectedChars
           break
         }
         collected += delta.length
@@ -474,14 +522,24 @@ async function dispatchBody(ctx, request, reservationHandle) {
   if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
   const observation = observer?.snapshot()
   const text = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
-  const limit = overflow ? 'response_too_large' : finish?.kind === 'max-tokens' ? 'max_tokens' : undefined
+  const isMaxTokensFinish = finish?.kind === 'max-tokens'
+    || finish?.kind === 'max_tokens'
+    || finish?.kind === 'length'
+    || finish?.kind === 'incomplete'
+  const limit = overflow ? 'response_too_large' : isMaxTokensFinish ? 'max_tokens' : undefined
   const usable = limit !== undefined && text.trim().length > 0
   const violation = contractViolation(finish?.kind === 'stop' || usable)
   if (violation !== undefined) return violation
 
   if (sawToolCall || finish?.kind === 'tool-calls') return { status: 'invalid_output', reason: 'advisor_emitted_tool_call' }
   if (limit && !usable) {
-    return { status: 'truncated', reason: limit, ...usage === undefined ? {} : { usage } }
+    return {
+      status: 'truncated',
+      reason: limit,
+      collectedChars: collected,
+      maxCollectedChars,
+      ...usage === undefined ? {} : { usage },
+    }
   }
   if (!overflow && finish === undefined) return { status: 'unavailable', reason: 'no_terminal_state' }
   if (finish?.kind === 'aborted') {
@@ -503,7 +561,12 @@ async function dispatchBody(ctx, request, reservationHandle) {
   return {
     status: 'ok',
     text,
-    ...(limit ? { truncated: true, truncationReason: overflow ? 'collection_limit' : 'max_tokens' } : {}),
+    ...(limit ? {
+      truncated: true,
+      truncationReason: overflow ? 'collection_limit' : 'max_tokens',
+      collectedChars: collected,
+      maxCollectedChars,
+    } : {}),
     ...usage === undefined ? {} : { usage },
     ...observation === undefined ? {} : { observation },
   }

@@ -729,13 +729,30 @@ test('输入契约路线一：focus_too_long 回报精确码点数/超出量/引
   assert.equal(ok512.status, 'ok')
 })
 
-test('输入契约路线一：input_truncated 透出量化裁剪明细（单条 24KB / 参数 2KB / 预算省略 / 改稿截断）且不泄原文', async () => {
-  // 1) 单条工具输出 > 24KB 且未触发 120KB 总预算：应标 message_clip + tool:read + 字节前后对照 + compact/full 提醒
+test('输入契约路线一：动态预算下装得下不误截，超动态软上限/总预算/改稿时透出量化裁剪明细且不泄原文', async () => {
+  // 0) P0 验证：3 KB 参数 + 42 KB 正文在 120 KB 总预算内应完整外发，不触发 input_truncated
+  const fitsEvents = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '排查读盘结果' }], source: { kind: 'user' } } },
+    { seq: 3, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c0', name: 'read', arguments: JSON.stringify({ path: 'a.txt', note: 'x'.repeat(3000) + 'END_ARG' }) } },
+    { seq: 4, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', source: { kind: 'tool', callId: 'c0' }, content: [{ type: 'text', text: 'b'.repeat(42000) + 'END_BODY' }] } } },
+    { seq: 5, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已读取' }] } } },
+  ]
+  const ctxFits = makeCtx({ events: fitsEvents, advisorOutput: ADVICE })
+  const toolFits = createTool(ctxFits, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+  const resFits = await toolFits.execute({ phase: 'solve', focus: '请看 read 输出' }, exec())
+  assert.equal(resFits.status, 'ok')
+  assert.equal(resFits.payloadTruncated, undefined)
+  assert.equal(resFits.coverage?.status, 'complete')
+  assert.ok(ctxFits.calls.payload.includes('END_ARG'))
+  assert.ok(ctxFits.calls.payload.includes('END_BODY'))
+
+  // 1) 超动态软上限与总预算（70KB 参数 + 140KB 正文在 120KB 预算内）：应标 message_clip + args_clip + tool:read 且不泄原文
   const bigEvents = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
     { seq: 2, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '排查读盘结果' }], source: { kind: 'user' } } },
-    { seq: 3, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt', note: 'x'.repeat(3000) }) } },
-    { seq: 4, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'SECRET_SENTINEL_BODY '.repeat(2000) }] } } },
+    { seq: 3, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt', note: 'x'.repeat(70000) }) } },
+    { seq: 4, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'SECRET_SENTINEL_BODY '.repeat(7000) }] } } },
     { seq: 5, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已读取' }] } } },
   ]
   const ctxClip = makeCtx({ events: bigEvents, advisorOutput: ADVICE })
@@ -756,10 +773,10 @@ test('输入契约路线一：input_truncated 透出量化裁剪明细（单条 
     assert.ok(Object.hasOwn(OUTPUT_SCHEMA.properties.inputTruncation.properties, key), `inputTruncation 含未声明键 ${key}`)
   }
   const renderedClip = toolClip.output.render({}, resClip)[0].text
-  assert.match(renderedClip, /1 message\(s\) clipped at 24KB limit/)
-  assert.match(renderedClip, /1 tool arg\(s\) clipped at 2KB limit/)
+  assert.match(renderedClip, /1 message\(s\) clipped to fit dynamic budget/)
+  assert.match(renderedClip, /1 tool arg\(s\) clipped to fit dynamic budget/)
   assert.match(renderedClip, /affected: \[tool:read\]/)
-  assert.match(renderedClip, /switching context from compact to full.*does not lift/)
+  assert.match(renderedClip, /borrow unused budget/)
   assert.ok(!renderedClip.includes('SECRET_SENTINEL_BODY'), '量化明细不得回显消息原文')
 
   // 2) 改稿超预算截断：应标 edited_clip 并给出前后字节与裁剪比例

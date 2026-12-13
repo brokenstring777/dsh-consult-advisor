@@ -38,13 +38,21 @@ export async function readProviderModels(ctx, providerId, providerName = provide
     return Object.freeze(
       listed
         .filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id.length > 0)
-        .map(model => Object.freeze({
-          provider: providerId,
-          providerName: name,
-          id: model.id,
-          name: typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id,
-          ...(typeof model.description === 'string' ? { description: model.description } : {}),
-        })),
+        .map(model => {
+          const cap = {}
+          for (const key of ['contextWindow', 'maxContextTokens', 'contextLength', 'maxInputTokens', 'maxOutputTokens']) {
+            const val = model[key]
+            if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) cap[key] = val
+          }
+          return Object.freeze({
+            provider: providerId,
+            providerName: name,
+            id: model.id,
+            name: typeof model.name === 'string' && model.name.length > 0 ? model.name : model.id,
+            ...(typeof model.description === 'string' ? { description: model.description } : {}),
+            ...cap,
+          })
+        }),
     )
   } catch {
     // 一个 provider 的目录读不到就留空组，不让整份目录失败。
@@ -127,13 +135,26 @@ export function flattenCatalogKeys(groups) {
  * @returns {{providerName: string, name: string}|undefined} 显示名。
  */
 export function findCatalogLabel(groups, provider, model) {
+  const entry = findCatalogModel(groups, provider, model)
+  if (!entry) return undefined
+  return { providerName: entry.providerName, name: entry.name }
+}
+
+/**
+ * 找目录里某个路由的完整模型条目（含可选容量元数据）。
+ * @param {Array<object>} groups 目录分组。
+ * @param {string} provider provider id。
+ * @param {string} model model id。
+ * @returns {object|undefined} 模型条目。
+ */
+export function findCatalogModel(groups, provider, model) {
   if (!Array.isArray(groups)) return undefined
   for (const group of groups) {
     if (group === null || typeof group !== 'object' || !Array.isArray(group.models)) continue
     if (group.id !== provider) continue
     for (const entry of group.models) {
       if (entry !== null && typeof entry === 'object' && entry.id === model) {
-        return { providerName: group.name, name: entry.name }
+        return { ...entry, providerName: group.name }
       }
     }
   }

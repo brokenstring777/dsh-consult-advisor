@@ -230,13 +230,17 @@ function parseSeverityLines(lines) {
  *   truncated?: boolean,
  * }} 解析结果。
  */
-export function parseReviewFindings(text) {
+export function parseReviewFindings(text, options = {}) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
   const body = sanitizeAdvisorResponse(stripFence(text)).trim()
   if (body.length === 0) return { ok: false, reason: 'empty_output' }
-  const cut = cutToBytes(body, MAX_REVIEW_BYTES)
+  const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
+    ? options.maxBodyBytes
+    : MAX_REVIEW_BYTES
+  const outputBytesBefore = Buffer.byteLength(body, 'utf8')
+  const cut = cutToBytes(body, maxBodyBytes)
   const clipped = cut.truncated
     ? { text: `${cut.text}\n\n[The advice reached the advisor model's output limit and was cut off here.]`, truncated: true }
     : { text: cut.text, truncated: false }
@@ -249,6 +253,9 @@ export function parseReviewFindings(text) {
       counts: zeroSeverityCounts(),
       text: '',
       truncated: false,
+      outputBytesBefore,
+      outputBytesAfter: cut.bytes,
+      maxBodyBytes,
     }
   }
   // 截断可能正好切掉后面的 blocker：截断一律按未结构化处理（保守整段打回）。
@@ -262,6 +269,9 @@ export function parseReviewFindings(text) {
       counts: { blocker: 0, concern: 0, nit: 0, unknown: 1 },
       text: clipped.text,
       truncated: clipped.truncated,
+      outputBytesBefore,
+      outputBytesAfter: cut.bytes,
+      maxBodyBytes,
     }
   }
   return {
@@ -272,6 +282,9 @@ export function parseReviewFindings(text) {
     counts: countSeverities(findings),
     text: cut.text,
     truncated: clipped.truncated,
+    outputBytesBefore,
+    outputBytesAfter: cut.bytes,
+    maxBodyBytes,
   }
 }
 
@@ -286,8 +299,8 @@ export function parseReviewFindings(text) {
  * @param {string} text 顾问正文。
  * @returns {{ok: boolean, reason?: string, outcome?: 'no_concerns'|'advice', text?: string, truncated?: boolean}} 解析结果。
  */
-export function parseReviewOutcome(text) {
-  const parsed = parseReviewFindings(text)
+export function parseReviewOutcome(text, options = {}) {
+  const parsed = parseReviewFindings(text, options)
   if (!parsed.ok) return { ok: false, reason: parsed.reason }
   if (parsed.silent === true) return { ok: true, outcome: 'no_concerns', text: '', truncated: false }
   return { ok: true, outcome: 'advice', text: parsed.text, truncated: parsed.truncated }

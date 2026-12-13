@@ -51,6 +51,19 @@ test('工具卡：ok 时把建议正文与耗时渲染成视图', () => {
   assert.deepEqual(labels, ['耗时', '顾问 tokens'])
 })
 
+test('工具卡：区分输入与输出截断，旧记录仅提示原因未知', () => {
+  const text = flags => advisorCardView({}, { status: 'ok', advice: '检查', ...flags })
+    .children.map(child => child.text).join('\n')
+  const combined = text({ payloadTruncated: true, truncated: true, inputTruncation: {
+    causes: ['args_clip', 'budget_trim', 'unknown_cause'], argsClippedMessages: 2, omittedMessages: 3,
+  } })
+  assert.match(combined, /输入已截断.*工具参数.*2.*预算.*3/)
+  assert.match(combined, /顾问输出在上限处被截断/)
+  assert.doesNotMatch(combined, /unknown_cause/)
+  assert.match(text({ partialReasons: ['input_truncated'] }), /输入已截断.*原因未知/)
+  assert.doesNotMatch(text({ partial: true, partialReasons: ['max_tokens'] }), /输入已截断/)
+})
+
 test('工具卡：非 ok 状态给一句原因与底层错误码，AUX_DISABLED 给操作提示', () => {
   const view = advisorCardView({}, { status: 'turn_limit', reason: 'turn_limit', route: 'qoder/mmodel_latest' })
   const texts = view.children.map(c => c.text).join('\n')

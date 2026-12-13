@@ -1803,6 +1803,12 @@ const SECRET_RULES = [
     mask: maskAssignedCredentials,
   },
   {
+    id: 'xml-credential-tag',
+    confidence: 'high',
+    scan: hasXmlCredentialTag,
+    mask: maskXmlCredentialTags,
+  },
+  {
     id: 'long-hex',
     confidence: 'low',
     scan: /\b[0-9a-fA-F]{32,}\b/,
@@ -1971,38 +1977,52 @@ const MAX_STRUCTURED_LEAVES = 2_000
 const MAX_STRUCTURED_TOTAL_CHARS = 262_144
 const PER_LEAF_CHAR_CHARGE_CAP = 8_192
 
+function resolveStructuredBounds(options = {}) {
+  const pos = (v, fallback) => (Number.isSafeInteger(v) && v > 0 ? v : fallback)
+  return {
+    maxDepth: pos(options?.maxDepth, MAX_STRUCTURED_DEPTH),
+    maxNodes: pos(options?.maxNodes, MAX_STRUCTURED_NODES),
+    maxLeaves: pos(options?.maxLeaves, MAX_STRUCTURED_LEAVES),
+    maxTotalChars: pos(options?.maxTotalChars, MAX_STRUCTURED_TOTAL_CHARS),
+    perLeafCharChargeCap: pos(options?.perLeafCharChargeCap, PER_LEAF_CHAR_CHARGE_CAP),
+  }
+}
+
 /**
- * 将结构化工具参数一次性快照为纯数据对象（供扫描与脱敏共用同一份不可变快照）：
- * - 丢弃所有 function / symbol 属性（尤其禁止自有或继承 `toJSON` 钩子进入后续序列化）；
- * - 消除带副作用 getter 在扫描与脱敏两次读取间的 TOCTOU 分歧；
- * - 保留 BigInt 与自有 `__proto__` 数据属性，并复用同一深度/节点/叶子/循环引用上限。
+ * 将结构化工具参数一次性快照为纯数据对象，并返回是否触发结构深度/节点/字符上限裁剪。
  * @param {unknown} value 原始结构化参数。
- * @returns {unknown} 纯数据快照。
+ * @param {object} [options] 可选遍历上限。
+ * @returns {{value: unknown, truncated: boolean}} 纯数据快照与截断标志。
  */
-export function snapshotStructuredArgs(value) {
+export function snapshotStructuredArgsWithMeta(value, options = {}) {
+  const bounds = resolveStructuredBounds(options)
   const ancestors = new WeakSet()
   let visitedNodes = 0
   let visitedLeaves = 0
   let scannedChars = 0
   let budgetExceeded = false
+  let depthExceeded = false
 
   const walk = (node, depth) => {
     if (node === null || node === undefined) return node
     if (typeof node === 'function' || typeof node === 'symbol') return undefined
     if (budgetExceeded) return '[结构过大已省略]'
-    if (depth > MAX_STRUCTURED_DEPTH) return '[结构过深已省略]'
+    if (depth > bounds.maxDepth) {
+      depthExceeded = true
+      return '[结构过深已省略]'
+    }
     if (typeof node === 'string') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
+      if (visitedLeaves > bounds.maxLeaves || scannedChars >= bounds.maxTotalChars) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
-      scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
+      scannedChars += Math.min(node.length, bounds.perLeafCharChargeCap)
       return node
     }
     if (typeof node !== 'object') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2010,7 +2030,7 @@ export function snapshotStructuredArgs(value) {
     }
     if (node instanceof Date) {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2018,7 +2038,7 @@ export function snapshotStructuredArgs(value) {
     }
     if (ancestors.has(node)) return '[circular]'
     visitedNodes += 1
-    if (visitedNodes > MAX_STRUCTURED_NODES) {
+    if (visitedNodes > bounds.maxNodes) {
       budgetExceeded = true
       return '[结构过大已省略]'
     }
@@ -2033,7 +2053,7 @@ export function snapshotStructuredArgs(value) {
           }
           if (typeof item === 'function' || typeof item === 'symbol') {
             visitedLeaves += 1
-            if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+            if (visitedLeaves > bounds.maxLeaves) {
               budgetExceeded = true
               out.push('[结构过大已省略]')
               break
@@ -2077,7 +2097,11 @@ export function snapshotStructuredArgs(value) {
     }
   }
 
-  return walk(value, 0)
+  return { value: walk(value, 0), truncated: budgetExceeded || depthExceeded }
+}
+
+export function snapshotStructuredArgs(value, options) {
+  return snapshotStructuredArgsWithMeta(value, options).value
 }
 
 /**
@@ -2088,9 +2112,11 @@ export function snapshotStructuredArgs(value) {
  * - 对应分支在 `sanitizeStructuredValue` 中会被严格降级为 `[结构过深已省略]` / `[结构过大已省略]`，
  *   保证任何未扫描叶子绝不会出现在外发载荷里。
  * @param {unknown} value 结构化参数值。
+ * @param {object} [options] 可选遍历上限。
  * @returns {string[]} 命中的高置信类别 id（去重）。
  */
-export function scanStructuredSecrets(value) {
+export function scanStructuredSecrets(value, options = {}) {
+  const bounds = resolveStructuredBounds(options)
   const hits = new Set()
   const ancestors = new WeakSet()
   let visitedNodes = 0
@@ -2100,15 +2126,15 @@ export function scanStructuredSecrets(value) {
 
   const walk = (node, key, depth, parentSensitive) => {
     if (budgetExceeded || node === null || node === undefined) return
-    if (depth > MAX_STRUCTURED_DEPTH) return
+    if (depth > bounds.maxDepth) return
     const sensitiveKind = mergeSensitivity(parentSensitive, key, node)
     if (typeof node === 'string') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
+      if (visitedLeaves > bounds.maxLeaves || scannedChars >= bounds.maxTotalChars) {
         budgetExceeded = true
         return
       }
-      scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
+      scannedChars += Math.min(node.length, bounds.perLeafCharChargeCap)
       if (node.trim().length === 0) return
       const isSecretLeaf = sensitiveKind === 'strong'
         ? !isBenignPlaceholderValue(node)
@@ -2121,7 +2147,7 @@ export function scanStructuredSecrets(value) {
     }
     if (typeof node === 'number' || typeof node === 'bigint') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return
       }
@@ -2130,22 +2156,22 @@ export function scanStructuredSecrets(value) {
     }
     if (typeof node === 'function' || typeof node === 'symbol') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) budgetExceeded = true
+      if (visitedLeaves > bounds.maxLeaves) budgetExceeded = true
       return
     }
     if (typeof node !== 'object') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) budgetExceeded = true
+      if (visitedLeaves > bounds.maxLeaves) budgetExceeded = true
       return
     }
     if (node instanceof Date) {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) budgetExceeded = true
+      if (visitedLeaves > bounds.maxLeaves) budgetExceeded = true
       return
     }
     if (ancestors.has(node)) return
     visitedNodes += 1
-    if (visitedNodes > MAX_STRUCTURED_NODES) {
+    if (visitedNodes > bounds.maxNodes) {
       budgetExceeded = true
       return
     }
@@ -2174,13 +2200,13 @@ export function scanStructuredSecrets(value) {
 }
 
 /**
- * 递归净化结构化工具参数（不修改原对象）：在序列化为 JSON 前直接处理未转义字符串、敏感键子树、对象键名与数值凭据。
- * 与 `scanStructuredSecrets` 保持同序、同上限遍历，超出预算的分支统一降级为省略占位符。
+ * 递归净化结构化工具参数，并同时回报是否触发结构或字段级裁剪。
  * @param {unknown} value 结构化参数值。
- * @param {{mask?: boolean, scrub?: boolean, maxStringBytes?: number}} [options] 处理选项。
- * @returns {unknown} 净化后的新结构。
+ * @param {{mask?: boolean, scrub?: boolean, maxStringBytes?: number, maxDepth?: number, maxNodes?: number, maxLeaves?: number, maxTotalChars?: number, perLeafCharChargeCap?: number}} [options] 处理选项。
+ * @returns {{value: unknown, truncated: boolean}} 净化后的新结构与裁剪标志。
  */
-export function sanitizeStructuredValue(value, options = {}) {
+export function sanitizeStructuredValueWithMeta(value, options = {}) {
+  const bounds = resolveStructuredBounds(options)
   const mask = options.mask !== false
   const scrub = options.scrub !== false
   const maxStringBytes = Number.isFinite(options.maxStringBytes) && options.maxStringBytes > 0
@@ -2191,19 +2217,24 @@ export function sanitizeStructuredValue(value, options = {}) {
   let visitedLeaves = 0
   let scannedChars = 0
   let budgetExceeded = false
+  let depthExceeded = false
+  let leafClipped = false
 
   const walk = (node, key, depth, parentSensitive) => {
     if (node === null || node === undefined) return node
     if (budgetExceeded) return '[结构过大已省略]'
-    if (depth > MAX_STRUCTURED_DEPTH) return '[结构过深已省略]'
+    if (depth > bounds.maxDepth) {
+      depthExceeded = true
+      return '[结构过深已省略]'
+    }
     const sensitiveKind = mergeSensitivity(parentSensitive, key, node)
     if (typeof node === 'string') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
+      if (visitedLeaves > bounds.maxLeaves || scannedChars >= bounds.maxTotalChars) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
-      scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
+      scannedChars += Math.min(node.length, bounds.perLeafCharChargeCap)
       const isSecretLeaf = sensitiveKind === 'strong'
         ? !isBenignPlaceholderValue(node)
         : (sensitiveKind === 'long-value' && isSensitiveLongKeyValue(key || 'auth', node))
@@ -2226,13 +2257,14 @@ export function sanitizeStructuredValue(value, options = {}) {
       const cleaned = sanitizeText(node, { mask, scrub })
       if (maxStringBytes > 0 && cleaned.length > maxStringBytes / 3 && Buffer.byteLength(cleaned, 'utf8') > maxStringBytes) {
         const clipped = cutToBytes(cleaned, maxStringBytes)
+        leafClipped = true
         return `${clipped.text}…[truncated]`
       }
       return cleaned
     }
     if (typeof node === 'number' || typeof node === 'bigint') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2246,7 +2278,7 @@ export function sanitizeStructuredValue(value, options = {}) {
     }
     if (typeof node === 'function' || typeof node === 'symbol') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2254,7 +2286,7 @@ export function sanitizeStructuredValue(value, options = {}) {
     }
     if (typeof node !== 'object') {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2262,7 +2294,7 @@ export function sanitizeStructuredValue(value, options = {}) {
     }
     if (node instanceof Date) {
       visitedLeaves += 1
-      if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+      if (visitedLeaves > bounds.maxLeaves) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
@@ -2270,7 +2302,7 @@ export function sanitizeStructuredValue(value, options = {}) {
     }
     if (ancestors.has(node)) return '[circular]'
     visitedNodes += 1
-    if (visitedNodes > MAX_STRUCTURED_NODES) {
+    if (visitedNodes > bounds.maxNodes) {
       budgetExceeded = true
       return '[结构过大已省略]'
     }
@@ -2285,7 +2317,7 @@ export function sanitizeStructuredValue(value, options = {}) {
           }
           if (typeof item === 'function' || typeof item === 'symbol') {
             visitedLeaves += 1
-            if (visitedLeaves > MAX_STRUCTURED_LEAVES) {
+            if (visitedLeaves > bounds.maxLeaves) {
               budgetExceeded = true
               out.push('[结构过大已省略]')
               break
@@ -2333,7 +2365,11 @@ export function sanitizeStructuredValue(value, options = {}) {
     }
   }
 
-  return walk(value, '', 0, 'none')
+  return { value: walk(value, '', 0, 'none'), truncated: budgetExceeded || depthExceeded || leafClipped }
+}
+
+export function sanitizeStructuredValue(value, options = {}) {
+  return sanitizeStructuredValueWithMeta(value, options).value
 }
 
 /** 标准 Cookie 属性名（本身非凭据，逐段解析时跳过）。 */
@@ -2424,6 +2460,48 @@ const UNCLOSED_CRED_ASSIGN_START_RE = new RegExp(
 )
 const UNCLOSED_CRED_TAG_RE =
   /<(passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|credentials?|auth[_-]?tokens?|authorization|cookies?)\b[^>]{0,128}>/gi
+
+/** 线性查找已闭合的 XML/HTML 凭据标签（如 `<password>...</password>`），避免大正文下正则回溯。 */
+function findClosedXmlCredentialSpans(text) {
+  if (typeof text !== 'string' || !text.includes('<')) return []
+  const spans = []
+  UNCLOSED_CRED_TAG_RE.lastIndex = 0
+  let match
+  while ((match = UNCLOSED_CRED_TAG_RE.exec(text)) !== null) {
+    const tagName = match[1]
+    const valueStart = match.index + match[0].length
+    const closeRe = new RegExp(`</${tagName}\\s*>`, 'i')
+    const rest = text.slice(valueStart)
+    const closeMatch = closeRe.exec(rest)
+    if (!closeMatch) continue
+    const valueEnd = valueStart + closeMatch.index
+    const rawVal = text.slice(valueStart, valueEnd)
+    const trimmed = rawVal.trim()
+    if (trimmed.length >= 4 && trimmed !== '[凭据已脱敏]' && !isBenignPlaceholderValue(trimmed)) {
+      spans.push({ valueStart, valueEnd })
+    }
+    UNCLOSED_CRED_TAG_RE.lastIndex = valueEnd + closeMatch[0].length
+  }
+  return spans
+}
+
+function hasXmlCredentialTag(text) {
+  return findClosedXmlCredentialSpans(text).length > 0
+}
+
+function maskXmlCredentialTags(text) {
+  const spans = findClosedXmlCredentialSpans(text)
+  if (spans.length === 0) return text
+  let out = ''
+  let cursor = 0
+  for (const span of spans) {
+    out += text.slice(cursor, span.valueStart)
+    out += '[凭据已脱敏]'
+    cursor = span.valueEnd
+  }
+  out += text.slice(cursor)
+  return out
+}
 
 function findClosingQuoteLinear(text, start, quoteToken) {
   const len = text.length

@@ -9,34 +9,52 @@
 
 import {
   DEFAULT_MAX_SESSION_EVENTS,
-  MAX_MESSAGE_BYTES,
-  MAX_TOOL_ARGS_BYTES,
   boundSessionEvents,
-  clip,
-  compactConversation,
-  formatToolArgsWithMeta,
   parseToolArgs,
   sanitizeImageBlock,
-  trimConversation,
 } from './conversation.js'
-import { advisorBrevityHint, phaseRubricNote } from './policy.js'
-import { cutToBytes } from './redaction.js'
+import { advisorBrevityHint, buildAdvisorPolicy, phaseRubricNote } from './policy.js'
 import {
+  computeEvidenceBudget,
+  estimateTokensForBytes,
+  resolveEffectiveContextStrategy,
+  resolveRouteCapacity,
+} from './context-budget.js'
+import {
+  allocateDynamicBudget,
+  buildCoverageSummary,
+  buildEvidenceInventory,
+  utf8Bytes,
+} from './evidence-inventory.js'
+import {
+  cutToBytes,
   maskSecrets,
   maskTruncatedTailSecrets,
-  sanitizeStructuredValue,
+  sanitizeStructuredValueWithMeta,
   sanitizeText,
   scanHighConfidenceSecrets,
   scanStructuredSecrets,
   scanTruncatedTailSecrets,
-  snapshotStructuredArgs,
+  snapshotStructuredArgsWithMeta,
 } from './redaction.js'
 
-/** 单条原始正文扫描/脱敏上限（远超 24KB 外发上限，既护住跨界长凭据，又防止数 MB 单条原文同步冻结宿主）。 */
-const MAX_RAW_CONTENT_SCAN_BYTES = 128 * 1024
+/** 单条原始正文扫描/脱敏硬上限（1 MiB：覆盖 500 KB 等大证据跨块完整检查，同时防数 MB 日志冻结宿主）。 */
+export const MAX_RAW_CONTENT_SCAN_BYTES = 1024 * 1024
 
-/** 单条裸字符串工具参数扫描/脱敏上限（远超 2KB 外发上限）。 */
-const MAX_RAW_ARGS_SCAN_BYTES = 64 * 1024
+/** 单条裸字符串/结构化工具参数扫描/脱敏硬上限（512 KiB：覆盖 100 KB 参数完整检查）。 */
+export const MAX_RAW_ARGS_SCAN_BYTES = 512 * 1024
+
+/** 单次外发预处理累计原始扫描总量硬上限（4 MiB，防止极端长会话阻塞事件循环）。 */
+const MAX_TOTAL_RAW_SCAN_BYTES = 4 * 1024 * 1024
+
+/** 结构化参数快照/扫描/脱敏共享遍历上限（与 512 KiB 参数扫描对齐，消除字段静默丢失与 TOCTOU）。 */
+const STRUCTURED_SCAN_BOUNDS = Object.freeze({
+  maxDepth: 20,
+  maxNodes: 2_000,
+  maxLeaves: 2_000,
+  maxTotalChars: 524_288,
+  perLeafCharChargeCap: 65_536,
+})
 
 /** 净化工具名：先走同一脱敏器，再剥控制字符、换行与转录结构分隔符并限长。 */
 function sanitizeToolName(name, sanitizeOpts) {
@@ -105,7 +123,14 @@ export async function readSessionSnapshot(ctx, runtime, session, signal, observe
         }
       }
       const bounded = boundSessionEvents(rawEvents, maxEvents)
-      return { events: [...bounded.events], overflow: bounded.overflow, turn }
+      return {
+        events: [...bounded.events],
+        overflow: bounded.overflow,
+        droppedEvents: bounded.droppedEvents,
+        droppedHumanMessages: bounded.droppedHumanMessages,
+        missingCallBackfills: bounded.missingCallBackfills,
+        turn,
+      }
     } finally {
       if (typeof observation?.[Symbol.dispose] === 'function') observation[Symbol.dispose]()
       else if (typeof observation?.dispose === 'function') observation.dispose()
@@ -136,6 +161,9 @@ export function renderConversation(trim, phase, note = '', options = {}) {
   // 很容易据此判「产物没交付」而误报 blocker。
   if (Number.isFinite(options.clippedMessages) && options.clippedMessages > 0) {
     lines.push(`[${options.clippedMessages} message(s) in this transcript were cut off at a per-message size limit — their tails are missing]`)
+  }
+  if (options.sourceOverflow === true) {
+    lines.push('[Earlier session events exceeded the local event window before packaging — some historical context or corrections may be missing]')
   }
   if (trim.omitted > 0) {
     lines.push(`[${trim.omitted} earlier message(s) omitted to fit the context window]`)
@@ -372,46 +400,116 @@ export function applyEditedPayload(edited, options) {
   }
 }
 
-export function prepareAdvisorOutbound(messages, options) {
+export function prepareAdvisorOutbound(messages, options = {}) {
   // 隐私档位先于一切：'summary' 档只让**用户与助手的文字轮次**进入外发管线，
   // 工具结果 / 工具参数 / 运行时通知一律不出本机（在扫描与脱敏之前就丢掉）。
   const tier = options.privacyTier === 'summary' ? 'summary' : 'full'
   const source = Array.isArray(messages) ? messages : []
   const tiered = tier === 'summary' ? summarizeConversation(source) : { messages: source, dropped: 0 }
+  const maxRawContentScan = Number.isSafeInteger(options.maxRawContentScanBytes) && options.maxRawContentScanBytes > 0
+    ? options.maxRawContentScanBytes
+    : MAX_RAW_CONTENT_SCAN_BYTES
+  const maxRawArgsScan = Number.isSafeInteger(options.maxRawArgsScanBytes) && options.maxRawArgsScanBytes > 0
+    ? options.maxRawArgsScanBytes
+    : MAX_RAW_ARGS_SCAN_BYTES
+  const maxTotalScan = Number.isSafeInteger(options.maxTotalRawScanBytes) && options.maxTotalRawScanBytes > 0
+    ? options.maxTotalRawScanBytes
+    : MAX_TOTAL_RAW_SCAN_BYTES
+  let cumulativeScannedBytes = 0
+
   // 先对每条消息的完整未截断原文与结构化参数做一次性纯数据快照：
-  // 1. 消除 buildConversation 预截断（24KB/2KB）造成的跨边界半截凭据；
-  // 2. 丢弃自有/继承 toJSON 与函数叶子，且避免带副作用 getter 在扫描与脱敏两次读取间产生 TOCTOU。
-  const prepared = tiered.messages.map(message => {
+  // 1. 分离扫描安全上限与外发预算，避免先硬截 24KB/2KB 丢尾或切碎跨界凭据；
+  // 2. 丢弃自有/继承 toJSON 与函数叶子，且避免带副作用 getter 在扫描与脱敏两次读取间产生 TOCTOU；
+  // 3. 累计扫描配额优先分给人工消息、最新助手与最新工具，避免早期大日志耗尽配额饿死最新任务；
+  // 4. 记录结构化字段级裁剪与扫描上限命中，作为源缺口如实上报。
+  const tieredMsgs = tiered.messages
+  const scanPriorityIndices = []
+  const scanSeen = new Set()
+  const addScanIdx = idx => {
+    if (idx >= 0 && idx < tieredMsgs.length && !scanSeen.has(idx)) {
+      scanSeen.add(idx)
+      scanPriorityIndices.push(idx)
+    }
+  }
+  // 第一优先：全部人工消息（首条任务、中间纠正、最新指令）按从新到旧，及首条任务。
+  let firstHumanScanIdx = -1
+  let lastHumanScanIdx = -1
+  let lastAssistantScanIdx = -1
+  const toolScanIndices = []
+  for (let i = 0; i < tieredMsgs.length; i += 1) {
+    const m = tieredMsgs[i]
+    if (m?.role === 'user' && m?.human !== false) {
+      if (firstHumanScanIdx < 0) firstHumanScanIdx = i
+      lastHumanScanIdx = i
+    } else if (m?.role === 'assistant') {
+      lastAssistantScanIdx = i
+    } else if (m?.role === 'tool') {
+      toolScanIndices.push(i)
+    }
+  }
+  addScanIdx(lastHumanScanIdx)
+  addScanIdx(firstHumanScanIdx)
+  for (let i = tieredMsgs.length - 1; i >= 0; i -= 1) {
+    if (tieredMsgs[i]?.role === 'user' && tieredMsgs[i]?.human !== false) addScanIdx(i)
+  }
+  addScanIdx(lastAssistantScanIdx)
+  for (let i = toolScanIndices.length - 1; i >= Math.max(0, toolScanIndices.length - 2); i -= 1) {
+    addScanIdx(toolScanIndices[i])
+  }
+  // 其余消息按从新到旧分配剩余扫描配额。
+  for (let i = tieredMsgs.length - 1; i >= 0; i -= 1) {
+    addScanIdx(i)
+  }
+
+  const prepared = new Array(tieredMsgs.length)
+  for (const idx of scanPriorityIndices) {
+    const message = tieredMsgs[idx]
     const rawText = typeof message?.rawContent === 'string'
       ? message.rawContent
       : String(message?.content ?? '')
-    // 单条原文处理上限：远大于 24KB 外发上限，既保证跨 24KB 边界的长凭据不漏检/不残留前缀，又防止 MB 级单条日志卡顿宿主。
-    const boundedContent = rawText.length > MAX_RAW_CONTENT_SCAN_BYTES / 3
-      && Buffer.byteLength(rawText, 'utf8') > MAX_RAW_CONTENT_SCAN_BYTES
-      ? cutToBytes(rawText, MAX_RAW_CONTENT_SCAN_BYTES)
-      : { text: rawText, truncated: false }
+    const rawTextBytes = utf8Bytes(rawText)
+    const remainingContentScan = Math.max(0, Math.min(maxRawContentScan, maxTotalScan - cumulativeScannedBytes))
+    const unscannedContent = rawTextBytes > 0 && remainingContentScan === 0
+    const boundedContent = rawTextBytes > remainingContentScan
+      ? cutToBytes(rawText, remainingContentScan)
+      : { text: rawText, truncated: false, bytes: rawTextBytes }
+    cumulativeScannedBytes += boundedContent.bytes ?? utf8Bytes(boundedContent.text)
     const fullContent = boundedContent.text
+
     const structured = resolveStructuredArgs(message)
-    const argsSnapshot = structured !== undefined ? snapshotStructuredArgs(structured) : undefined
+    const snappedMeta = structured !== undefined
+      ? snapshotStructuredArgsWithMeta(structured, STRUCTURED_SCAN_BOUNDS)
+      : undefined
+    const argsSnapshot = snappedMeta?.value
+    const structuredSnapshotTruncated = snappedMeta?.truncated === true
+
     const rawArgsFull = argsSnapshot === undefined ? resolveRawArgsString(message) : ''
-    const boundedRawArgs = rawArgsFull.length > MAX_RAW_ARGS_SCAN_BYTES / 3
-      && Buffer.byteLength(rawArgsFull, 'utf8') > MAX_RAW_ARGS_SCAN_BYTES
-      ? cutToBytes(rawArgsFull, MAX_RAW_ARGS_SCAN_BYTES)
-      : { text: rawArgsFull, truncated: false }
+    const rawArgsFullBytes = utf8Bytes(rawArgsFull)
+    const remainingArgsScan = Math.max(0, Math.min(maxRawArgsScan, maxTotalScan - cumulativeScannedBytes))
+    const unscannedArgs = rawArgsFullBytes > 0 && remainingArgsScan === 0
+    const boundedRawArgs = rawArgsFullBytes > remainingArgsScan
+      ? cutToBytes(rawArgsFull, remainingArgsScan)
+      : { text: rawArgsFull, truncated: false, bytes: rawArgsFullBytes }
+    cumulativeScannedBytes += boundedRawArgs.bytes ?? utf8Bytes(boundedRawArgs.text)
     const rawArgsString = boundedRawArgs.text
     const rawName = typeof message?.name === 'string' ? message.name : ''
-    return {
+    prepared[idx] = {
       message,
       fullContent,
-      rawContentCapped: boundedContent.truncated,
+      rawTextBytes,
+      rawContentCapped: boundedContent.truncated || unscannedContent,
+      unscannedContent,
       argsSnapshot,
+      structuredSnapshotTruncated,
       rawArgsString,
-      rawArgsCapped: boundedRawArgs.truncated,
+      rawArgsFullBytes,
+      rawArgsCapped: boundedRawArgs.truncated || unscannedArgs,
+      unscannedArgs,
       rawName,
     }
-  })
+  }
 
-  // 顺序固定为：先对完整原文与纯数据参数快照做 block 扫描与脱敏，再执行单条 24KB/2KB 截断、compact 与窗口裁剪。
+  // 顺序固定为：先对完整原文与纯数据参数快照做 block 扫描与脱敏，再冻结证据清单并执行动态预算分配/分块。
   // 显式槽位（独立复核的包头 / 阶段尾注 / 输出契约）逐槽扫描：任一槽命中即整包阻断，
   // 不允许「靠包头把密钥带出去」。
   const rawSlots = (Array.isArray(options.slots) ? options.slots : [])
@@ -429,7 +527,7 @@ export function prepareAdvisorOutbound(messages, options) {
         return { blocked: true }
       }
       if (entry.argsSnapshot !== undefined) {
-        if (scanStructuredSecrets(entry.argsSnapshot).length > 0) return { blocked: true }
+        if (scanStructuredSecrets(entry.argsSnapshot, STRUCTURED_SCAN_BOUNDS).length > 0) return { blocked: true }
       } else if (entry.rawArgsString.length > 0
         && (scanHighConfidenceSecrets(entry.rawArgsString).length > 0
           || (entry.rawArgsCapped && scanTruncatedTailSecrets(entry.rawArgsString)))) {
@@ -450,137 +548,94 @@ export function prepareAdvisorOutbound(messages, options) {
       return { blocked: true }
     }
   }
+
   // 凭据打码始终生效（由 secretPolicy 管辖），不受 redactBeforeSend（身份/路径脱敏）影响；
-  // 且顺序固定为「先凭据打码、再身份脱敏、最后按字节上限裁剪」。
+  // 且顺序固定为「先凭据打码、再身份脱敏、最后按动态预算裁剪」。
   const sanitizeOpts = { mask: true, scrub: options.redactBeforeSend === true }
   const sanitized = []
-  for (const { message, fullContent, rawContentCapped, argsSnapshot, rawArgsString, rawArgsCapped, rawName } of prepared) {
+  for (const {
+    message, fullContent, rawTextBytes, rawContentCapped, unscannedContent,
+    argsSnapshot, structuredSnapshotTruncated, rawArgsString, rawArgsFullBytes, rawArgsCapped, unscannedArgs, rawName,
+  } of prepared) {
     const {
       args: _args,
       argsData: _argsData,
       rawArgsText: _rawArgsText,
       rawContent: _rawContent,
-      argsMaxBytes,
+      argsMaxBytes: _argsMaxBytes,
       ...rest
     } = message
-    const effectiveArgsMaxBytes = typeof argsMaxBytes === 'number' ? argsMaxBytes : MAX_TOOL_ARGS_BYTES
-    let formattedArgs
+
+    let nextArgs = ''
+    let structuredArgsTruncated = structuredSnapshotTruncated
+    let argsScanCapped = rawArgsCapped
     if (argsSnapshot !== undefined) {
-      const cleaned = sanitizeStructuredValue(argsSnapshot, {
+      const cleanedMeta = sanitizeStructuredValueWithMeta(argsSnapshot, {
         ...sanitizeOpts,
-        maxStringBytes: effectiveArgsMaxBytes + 1024,
+        ...STRUCTURED_SCAN_BOUNDS,
+        maxStringBytes: maxRawArgsScan,
       })
-      formattedArgs = formatToolArgsWithMeta(cleaned, effectiveArgsMaxBytes)
+      if (cleanedMeta.truncated) structuredArgsTruncated = true
+      let serialized = ''
+      try {
+        serialized = JSON.stringify(cleanedMeta.value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)) ?? ''
+      } catch {
+        serialized = ''
+      }
+      if (serialized === '{}') serialized = ''
+      if (serialized.length > 0 && utf8Bytes(serialized) > maxRawArgsScan) {
+        const cut = cutToBytes(serialized, maxRawArgsScan)
+        nextArgs = `${cut.text}…[truncated]`
+        argsScanCapped = true
+      } else {
+        nextArgs = serialized
+      }
+    } else if (unscannedArgs) {
+      nextArgs = '[unscanned tool args omitted due to scan limit]'
+      argsScanCapped = true
     } else if (rawArgsString.length > 0) {
       const tailSafeRawArgs = rawArgsCapped ? maskTruncatedTailSecrets(rawArgsString) : rawArgsString
       const cleanedRawArgs = sanitizeText(tailSafeRawArgs, sanitizeOpts)
-      formattedArgs = formatToolArgsWithMeta(cleanedRawArgs, effectiveArgsMaxBytes)
+      if (utf8Bytes(cleanedRawArgs) > maxRawArgsScan) {
+        const cut = cutToBytes(cleanedRawArgs, maxRawArgsScan)
+        nextArgs = `${cut.text}…[truncated]`
+        argsScanCapped = true
+      } else {
+        nextArgs = rawArgsCapped ? `${cleanedRawArgs}…[truncated]` : cleanedRawArgs
+      }
     }
-    let nextArgs = formattedArgs?.text
-    // 纵深防线：序列化后的最终 Args 文本复扫/复打码，防止任何序列化边缘形态残余高置信凭据。
+
+    // 纵深防线：序列化后的完整 Args 文本复扫/复打码，防止任何序列化边缘形态残余高置信凭据。
     if (typeof nextArgs === 'string' && nextArgs.length > 0) {
       if (options.secretPolicy === 'block' && scanHighConfidenceSecrets(nextArgs).length > 0) {
         return { blocked: true }
       }
       nextArgs = maskSecrets(nextArgs)
     }
+
     const tailSafeContent = rawContentCapped ? maskTruncatedTailSecrets(fullContent) : fullContent
-    const cleanedContent = sanitizeText(tailSafeContent, sanitizeOpts)
-    const clippedContent = clip(cleanedContent, MAX_MESSAGE_BYTES)
-    const contentClipped = clippedContent.truncated || rawContentCapped
-    const argsClipped = formattedArgs?.truncated === true
+    const cleanedContent = unscannedContent ? '' : sanitizeText(tailSafeContent, sanitizeOpts)
+    const contentText = unscannedContent
+      ? '[unscanned content omitted due to scan limit]'
+      : (rawContentCapped ? `${cleanedContent}\n[…truncated…]` : cleanedContent)
     const cleanedName = rest.role === 'tool' || rest.role === 'notice'
       ? sanitizeToolName(rawName || (rest.role === 'notice' ? 'runtime' : 'tool'), sanitizeOpts)
       : rest.name
-    const rawTextBytes = Buffer.byteLength(
-      typeof message?.rawContent === 'string' ? message.rawContent : String(message?.content ?? ''),
-      'utf8',
-    )
-    const preClipContentBytes = Math.max(Buffer.byteLength(cleanedContent, 'utf8'), rawTextBytes)
-    const preClipArgsBytes = argsClipped
-      ? Math.max(Buffer.byteLength(rawArgsString, 'utf8'), Buffer.byteLength(nextArgs ?? '', 'utf8'))
-      : Buffer.byteLength(nextArgs ?? '', 'utf8')
+    const preClipContentBytes = Math.max(utf8Bytes(cleanedContent), rawTextBytes)
+    const preClipArgsBytes = Math.max(rawArgsFullBytes, utf8Bytes(nextArgs))
+
     sanitized.push({
       ...rest,
       ...(cleanedName !== undefined ? { name: cleanedName } : {}),
-      ...(typeof nextArgs === 'string' && nextArgs.length > 0 ? { args: nextArgs } : {}),
-      ...(contentClipped || argsClipped ? { clipped: true } : {}),
-      ...(contentClipped ? { contentClipped: true } : {}),
-      ...(argsClipped ? { argsClipped: true } : {}),
+      ...(nextArgs.length > 0 ? { args: nextArgs } : {}),
+      ...(rawContentCapped ? { rawContentCapped: true, clipped: true, contentClipped: true } : {}),
+      ...(argsScanCapped ? { rawArgsCapped: true, clipped: true, argsClipped: true } : {}),
+      ...(structuredArgsTruncated ? { structuredArgsTruncated: true, clipped: true, argsClipped: true } : {}),
       preClipBytes: preClipContentBytes + preClipArgsBytes,
-      content: clippedContent.text,
+      content: contentText,
     })
   }
-  const scoped = options.contextMode === 'compact' ? compactConversation(sanitized) : sanitized
-  const trim = trimConversation(scoped, options.maxConversationBytes)
-  // 早期只读输出的例行压缩不影响覆盖。窗口裁掉任务锚点或最近的工作证据则另计。
-  const anchors = scoped.filter(message => message.human === true)
-  const critical = [anchors[0], anchors.at(-1), scoped.findLast(m => m.role === 'assistant'), scoped.findLast(m => m.role === 'tool')]
-  const criticalOmitted = critical.some(m => m && !trim.messages.includes(m))
-  const payloadTruncated = trim.messages.some(m => m.clipped && !m.compacted) || criticalOmitted
-  // 只数窗口里保留的消息。正文、参数、压缩、锚点裁剪重叠时仍是一条。
-  let clippedMessages = 0
-  let compactedMessages = 0
-  let contentClippedMessages = 0
-  let argsClippedMessages = 0
-  let anchorClipped = false
-  const clippedLabelCounts = new Map()
-  const messageByteLen = message => Buffer.byteLength(String(message?.content ?? ''), 'utf8')
-    + Buffer.byteLength(typeof message?.args === 'string' ? message.args : '', 'utf8')
-  const formatClippedLabel = message => {
-    const role = message?.role
-    const base = role === 'tool'
-      ? `tool:${typeof message?.name === 'string' && message.name !== '' ? message.name : 'tool'}`
-      : role === 'notice'
-        ? `notice:${typeof message?.name === 'string' && message.name !== '' ? message.name : 'runtime'}`
-        : (role === 'user' || role === 'assistant' ? role : 'message')
-    if (message?.argsClipped && !message?.contentClipped) return `${base} (args)`
-    return base
-  }
-  for (const message of trim.messages) {
-    if (message.clipped || message.compacted) clippedMessages += 1
-    if (message.compacted) compactedMessages += 1
-    if (message.clipped && !message.compacted) {
-      if (message.contentClipped) contentClippedMessages += 1
-      if (message.argsClipped) argsClippedMessages += 1
-      if (!message.contentClipped && !message.argsClipped) anchorClipped = true
-      const label = formatClippedLabel(message)
-      clippedLabelCounts.set(label, (clippedLabelCounts.get(label) ?? 0) + 1)
-    }
-  }
-  const transcriptBytesBefore = scoped.reduce((sum, message) => (
-    sum + (message.compacted ? messageByteLen(message) : (typeof message.preClipBytes === 'number' ? message.preClipBytes : messageByteLen(message)))
-  ), 0)
-  const transcriptBytesAfter = trim.messages.reduce((sum, message) => sum + messageByteLen(message), 0)
-  const truncationCauses = []
-  if (contentClippedMessages > 0) truncationCauses.push('message_clip')
-  if (argsClippedMessages > 0) truncationCauses.push('args_clip')
-  if (trim.omitted > 0 || criticalOmitted || anchorClipped) truncationCauses.push('budget_trim')
-  const clippedItems = [...clippedLabelCounts.entries()]
-    .slice(0, 5)
-    .map(([label, count]) => (count > 1 ? `${label} ×${count}` : label))
-  // 图片闸门：总开关 → 数量上限 → 单图体积上限。被丢掉的图片只是不发，
-  // 正文里的 `[image]` 占位仍在（顾问知道那里有过图，但看不到图）。
-  const imageGate = applyImageLimits(trim.images ?? [], {
-    enabled: options.outboundImagesEnabled !== false,
-    maxImages: options.maxOutboundImages,
-    maxBytes: options.maxOutboundImageBytes,
-  })
-  const inputTruncation = payloadTruncated
-    ? Object.freeze({
-      causes: Object.freeze(truncationCauses),
-      omittedMessages: trim.omitted,
-      contentClippedMessages,
-      argsClippedMessages,
-      compactedMessages,
-      maxConversationBytes: options.maxConversationBytes,
-      transcriptBytesBefore,
-      transcriptBytesAfter,
-      ...(tiered.dropped > 0 ? { tierDroppedMessages: tiered.dropped } : {}),
-      ...(imageGate.dropped > 0 ? { imagesDropped: imageGate.dropped } : {}),
-      ...(clippedItems.length > 0 ? { clippedItems: Object.freeze(clippedItems) } : {}),
-    })
-    : undefined
+
   let note = typeof options.note === 'string' && options.note.length > 0
     ? sanitizeText(options.note, sanitizeOpts)
     : ''
@@ -590,28 +645,365 @@ export function prepareAdvisorOutbound(messages, options) {
   }
   // 槽位逐槽脱敏（与正文、参数、note 同一套口径）。
   const slots = rawSlots.map(slot => ({ name: slot.name, text: sanitizeText(slot.text, sanitizeOpts) }))
-  const payloadText = renderConversation(trim, options.phase, note, {
-    maxOutputTokens: options.maxOutputTokens,
-    advisorMode: options.advisorMode,
-    privacyTier: tier,
-    clippedMessages,
-    slots,
+
+  const strategy = resolveEffectiveContextStrategy(options.channel, {
+    contextStrategy: options.contextStrategy,
+    contextStrategyExplicit: options.contextStrategyExplicit,
   })
+  const inventory = buildEvidenceInventory(sanitized, {
+    advisorMode: options.advisorMode,
+    contextMode: options.contextMode,
+    strategy,
+    sourceMeta: options.sourceMeta,
+    privacyTier: tier,
+    tierDroppedMessages: tiered.dropped,
+  })
+
+  const systemText = typeof options.system === 'string'
+    ? options.system
+    : buildAdvisorPolicy(options.reviewProfile, options.advisorMode)
+  const rubricText = phaseRubricNote(options.phase, options.advisorMode)
+  const brevityText = typeof options.maxOutputTokens === 'number'
+    ? advisorBrevityHint(options.maxOutputTokens, options.advisorMode)
+    : ''
+  const protocolOverheadBytes = 256
+    + utf8Bytes(note)
+    + utf8Bytes(rubricText)
+    + utf8Bytes(brevityText)
+    + slots.reduce((sum, s) => sum + utf8Bytes(s.text) + 16, 0)
+
+  const preImages = sanitized.flatMap(msg => (Array.isArray(msg.images) ? msg.images : []))
+  const preImageGate = applyImageLimits(preImages, {
+    enabled: options.outboundImagesEnabled !== false,
+    maxImages: options.maxOutboundImages,
+    maxBytes: options.maxOutboundImageBytes,
+  })
+  const routeCapacity = options.routeCapacity ?? resolveRouteCapacity({
+    preparedConfig: options.preparedConfig,
+    modelInfo: options.modelInfo,
+    config: options,
+  })
+  const budgetPlan = computeEvidenceBudget({
+    capacity: routeCapacity,
+    systemText,
+    protocolOverheadBytes,
+    imageCount: preImageGate.images.length,
+    maxOutputTokens: options.maxOutputTokens,
+    maxConversationBytes: options.maxConversationBytes,
+  })
+
+  // 发送前复核：若固定协议开销已占满已知模型窗口，直接返回容量不足，不拼残包硬发。
+  if (budgetPlan.insufficientCapacity) {
+    const emptyTrim = { messages: [], omitted: sanitized.length, truncated: sanitized.length > 0, images: [] }
+    const payloadText = renderConversation(emptyTrim, options.phase, note, {
+      maxOutputTokens: options.maxOutputTokens,
+      advisorMode: options.advisorMode,
+      privacyTier: tier,
+      clippedMessages: 0,
+      sourceOverflow: inventory.sourceGaps.upstreamEventsOverflow,
+      slots,
+    })
+    const imagesMissing = preImageGate.dropped > 0
+      || sanitized.some(m => m.offloadedImages > 0 || m.strippedImages > 0)
+    const coverage = buildCoverageSummary({
+      inventory,
+      strategy,
+      truncationCauses: ['budget_trim'],
+      tierRestricted: tier === 'summary' && tiered.dropped > 0,
+      imagesMissing,
+      insufficientCapacity: true,
+    })
+    return {
+      blocked: false,
+      insufficientCapacity: true,
+      budgetPlan,
+      inventory,
+      sanitizedMessages: sanitized,
+      trim: emptyTrim,
+      images: [],
+      payloadText,
+      payloadTruncated: true,
+      inputTruncation: Object.freeze({
+        causes: Object.freeze(['budget_trim']),
+        omittedMessages: sanitized.length,
+        contentClippedMessages: 0,
+        argsClippedMessages: 0,
+        compactedMessages: 0,
+        maxConversationBytes: budgetPlan.effectiveConversationBytes,
+        transcriptBytesBefore: sanitized.reduce((s, m) => s + (m.preClipBytes ?? 0), 0),
+        transcriptBytesAfter: 0,
+        ...(tiered.dropped > 0 ? { tierDroppedMessages: tiered.dropped } : {}),
+        ...(preImageGate.dropped > 0 ? { imagesDropped: preImageGate.dropped } : {}),
+      }),
+      coverage,
+      needsChunking: false,
+      slots,
+      tier,
+      tierDroppedMessages: tiered.dropped,
+      imagesDropped: preImageGate.dropped,
+      imagesMissing,
+      clippedMessages: 0,
+      compactedMessages: 0,
+      omittedMessages: sanitized.length,
+    }
+  }
+
+  let effectiveBudgetBytes = budgetPlan.effectiveConversationBytes
+  let allocation = allocateDynamicBudget(sanitized, inventory, effectiveBudgetBytes, {
+    contextMode: options.contextMode,
+    strategy,
+    advisorMode: options.advisorMode,
+    softMessageBytes: options.softMessageBytes,
+    softToolArgsBytes: options.softToolArgsBytes,
+  })
+  let trim = allocation.trim
+
+  const buildRenderedAndMetrics = (currentAllocation, currentTrim, currentBudgetBytes) => {
+    const anchors = currentAllocation.workingMessages.filter(message => message.human === true)
+    const critical = [
+      anchors[0],
+      anchors.at(-1),
+      currentAllocation.workingMessages.findLast(m => m.role === 'assistant'),
+      currentAllocation.workingMessages.findLast(m => m.role === 'tool'),
+    ]
+    const criticalOmitted = critical.some((m, idx) => {
+      if (!m) return false
+      const msgIdx = currentAllocation.workingMessages.indexOf(m)
+      return msgIdx >= 0 && !currentAllocation.keptIndices.has(msgIdx)
+    })
+
+    let clippedMessages = 0
+    let compactedMessages = 0
+    let contentClippedMessages = 0
+    let argsClippedMessages = 0
+    let anchorClipped = false
+    const clippedLabelCounts = new Map()
+    const messageByteLen = message => utf8Bytes(String(message?.content ?? ''))
+      + utf8Bytes(typeof message?.args === 'string' ? message.args : '')
+    const formatClippedLabel = message => {
+      const role = message?.role
+      const base = role === 'tool'
+        ? `tool:${typeof message?.name === 'string' && message.name !== '' ? message.name : 'tool'}`
+        : role === 'notice'
+          ? `notice:${typeof message?.name === 'string' && message.name !== '' ? message.name : 'runtime'}`
+          : (role === 'user' || role === 'assistant' ? role : 'message')
+      if (message?.argsClipped && !message?.contentClipped) return `${base} (args)`
+      return base
+    }
+    for (const message of currentTrim.messages) {
+      if (message.clipped || message.compacted) clippedMessages += 1
+      if (message.compacted) compactedMessages += 1
+      if (message.clipped && !message.compacted) {
+        if (message.contentClipped) contentClippedMessages += 1
+        if (message.argsClipped) argsClippedMessages += 1
+        if (message.budgetClipped || (!message.contentClipped && !message.argsClipped)) anchorClipped = true
+        const label = formatClippedLabel(message)
+        clippedLabelCounts.set(label, (clippedLabelCounts.get(label) ?? 0) + 1)
+      }
+    }
+
+    const payloadTruncated = currentTrim.messages.some(m => m.clipped && !m.compacted)
+      || criticalOmitted
+      || currentAllocation.omittedNonOptionalCount > 0
+      || inventory.sourceGaps.upstreamEventsOverflow
+      || inventory.sourceGaps.sourceClippedItems > 0
+      || inventory.sourceGaps.scanCappedItems > 0
+
+    const transcriptBytesBefore = currentAllocation.workingMessages.reduce((sum, message) => (
+      sum + (message.compacted ? messageByteLen(message) : (typeof message.preClipBytes === 'number' ? message.preClipBytes : messageByteLen(message)))
+    ), 0)
+    const transcriptBytesAfter = currentTrim.messages.reduce((sum, message) => sum + messageByteLen(message), 0)
+    const truncationCauses = []
+    if (contentClippedMessages > 0) truncationCauses.push('message_clip')
+    if (argsClippedMessages > 0) truncationCauses.push('args_clip')
+    if (currentTrim.omitted > 0 || criticalOmitted || anchorClipped || inventory.sourceGaps.upstreamEventsOverflow) {
+      truncationCauses.push('budget_trim')
+    }
+    const clippedItems = [...clippedLabelCounts.entries()]
+      .slice(0, 5)
+      .map(([label, count]) => (count > 1 ? `${label} ×${count}` : label))
+
+    const imageGate = applyImageLimits(currentTrim.images ?? [], {
+      enabled: options.outboundImagesEnabled !== false,
+      maxImages: options.maxOutboundImages,
+      maxBytes: options.maxOutboundImageBytes,
+    })
+
+    const payloadText = renderConversation(currentTrim, options.phase, note, {
+      maxOutputTokens: options.maxOutputTokens,
+      advisorMode: options.advisorMode,
+      privacyTier: tier,
+      clippedMessages,
+      sourceOverflow: inventory.sourceGaps.upstreamEventsOverflow,
+      slots,
+    })
+
+    const imagesMissing = currentTrim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0)
+      || imageGate.dropped > 0
+    const inputTruncation = payloadTruncated
+      ? Object.freeze({
+        causes: Object.freeze(truncationCauses),
+        omittedMessages: currentTrim.omitted,
+        contentClippedMessages,
+        argsClippedMessages,
+        compactedMessages,
+        maxConversationBytes: currentBudgetBytes,
+        transcriptBytesBefore,
+        transcriptBytesAfter,
+        ...(tiered.dropped > 0 ? { tierDroppedMessages: tiered.dropped } : {}),
+        ...(imageGate.dropped > 0 ? { imagesDropped: imageGate.dropped } : {}),
+        ...(clippedItems.length > 0 ? { clippedItems: Object.freeze(clippedItems) } : {}),
+      })
+      : undefined
+    const coverage = buildCoverageSummary({
+      inventory,
+      allocation: currentAllocation,
+      strategy,
+      truncationCauses,
+      tierRestricted: tier === 'summary' && tiered.dropped > 0,
+      imagesMissing,
+    })
+    return {
+      payloadText,
+      payloadTruncated,
+      inputTruncation,
+      coverage,
+      imageGate,
+      imagesMissing,
+      clippedMessages,
+      compactedMessages,
+    }
+  }
+
+  let rendered = buildRenderedAndMetrics(allocation, trim, effectiveBudgetBytes)
+
+  // 发送前复算：已知模型窗口时，检查渲染转义/标签/槽位后的真实载荷是否超窗；若略超则收敛重排一次。
+  if (budgetPlan.windowTokens > 0) {
+    const renderedTotalTokens = estimateTokensForBytes(utf8Bytes(systemText) + utf8Bytes(rendered.payloadText))
+      + rendered.imageGate.images.length * 1000
+      + (options.maxOutputTokens ?? 2048)
+      + budgetPlan.safetyMargin
+    if (renderedTotalTokens > budgetPlan.windowTokens && effectiveBudgetBytes > 512) {
+      const excessBytes = (renderedTotalTokens - budgetPlan.windowTokens) * 3 + 256
+      effectiveBudgetBytes = Math.max(256, effectiveBudgetBytes - excessBytes)
+      allocation = allocateDynamicBudget(sanitized, inventory, effectiveBudgetBytes, {
+        contextMode: options.contextMode,
+        strategy,
+        advisorMode: options.advisorMode,
+        softMessageBytes: options.softMessageBytes,
+        softToolArgsBytes: options.softToolArgsBytes,
+      })
+      trim = allocation.trim
+      rendered = buildRenderedAndMetrics(allocation, trim, effectiveBudgetBytes)
+    }
+  }
+
   return {
     blocked: false,
+    insufficientCapacity: false,
+    budgetPlan,
+    inventory,
+    allocation,
+    sanitizedMessages: sanitized,
     trim,
-    images: imageGate.images,
-    payloadText,
-    payloadTruncated,
-    ...(inputTruncation !== undefined ? { inputTruncation } : {}),
+    images: rendered.imageGate.images,
+    payloadText: rendered.payloadText,
+    payloadTruncated: rendered.payloadTruncated,
+    ...(rendered.inputTruncation !== undefined ? { inputTruncation: rendered.inputTruncation } : {}),
+    coverage: rendered.coverage,
+    needsChunking: allocation.needsChunking,
     slots,
+    note,
     // 元数据（供调用方写诊断与展示）：这轮丢了多少工具类内容、多少张图、多少条被截。
     tier,
     tierDroppedMessages: tiered.dropped,
-    imagesDropped: imageGate.dropped,
-    imagesMissing: trim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0),
-    clippedMessages,
-    compactedMessages,
+    imagesDropped: rendered.imageGate.dropped,
+    imagesMissing: rendered.imagesMissing,
+    clippedMessages: rendered.clippedMessages,
+    compactedMessages: rendered.compactedMessages,
     omittedMessages: trim.omitted,
+  }
+}
+
+/**
+ * 构造跨通道复用的备用路由重算器：切换更小窗口的备用路由时重新按新窗口估算容量与裁剪；
+ * 若用户已改稿，仅对已批准的改稿正文重裁，绝不回读原会话恢复被删内容。
+ * @param {{
+ *   lookupCapacity: (targetRoute: {provider: string, model: string}) => Promise<object>,
+ *   config: object,
+ *   primaryOutbound: object,
+ *   reviewProfile?: string,
+ *   advisorMode?: string,
+ *   imageCount?: number,
+ *   rebuildForCapacity: (fallbackCapacity: object) => object,
+ * }} options 选项。
+ * @returns {(fallbackRoute: {provider: string, model: string}, editedOpts?: {editedText?: string, requiredTail?: string[]}) => Promise<object>} 重算函数。
+ */
+export function createRouteReplanner(options) {
+  const {
+    lookupCapacity,
+    config,
+    primaryOutbound,
+    reviewProfile,
+    advisorMode,
+    imageCount = 0,
+    rebuildForCapacity,
+  } = options
+  const primaryBytes = primaryOutbound?.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes
+  return async (fallbackRouteObj, editedOpts) => {
+    const fallbackCapacity = await lookupCapacity(fallbackRouteObj)
+    if (editedOpts?.editedText !== undefined) {
+      const fbBudget = computeEvidenceBudget({
+        capacity: fallbackCapacity,
+        systemText: buildAdvisorPolicy(reviewProfile, advisorMode),
+        protocolOverheadBytes: 256,
+        imageCount,
+        maxOutputTokens: config.maxOutputTokens,
+        maxConversationBytes: config.maxConversationBytes,
+      })
+      if (fbBudget.insufficientCapacity) return { insufficientCapacity: true }
+      const reEdited = applyEditedPayload(editedOpts.editedText, {
+        ...config,
+        maxConversationBytes: fbBudget.effectiveConversationBytes,
+        requiredTail: editedOpts.requiredTail,
+      })
+      if (reEdited.blocked) return { blocked: true }
+      return {
+        payloadText: reEdited.text,
+        payloadTruncated: reEdited.truncated,
+        inputTruncation: reEdited.truncated
+          ? Object.freeze({
+            causes: Object.freeze(['edited_clip']),
+            omittedMessages: 0,
+            contentClippedMessages: 0,
+            argsClippedMessages: 0,
+            compactedMessages: 0,
+            maxConversationBytes: reEdited.maxBytes,
+            transcriptBytesBefore: reEdited.originalBytes,
+            transcriptBytesAfter: reEdited.sentBytes,
+          })
+          : undefined,
+        resized: reEdited.truncated,
+      }
+    }
+    const fbOutbound = rebuildForCapacity(fallbackCapacity)
+    if (fbOutbound.blocked) return { blocked: true }
+    if (fbOutbound.insufficientCapacity) return { insufficientCapacity: true }
+    const fbBytes = fbOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes
+    const deliveredEvidenceIds = Object.freeze(
+      (Array.isArray(fbOutbound?.trim?.messages) ? fbOutbound.trim.messages : [])
+        .map(message => message?.evidenceId)
+        .filter(id => typeof id === 'string' && id !== ''),
+    )
+    return {
+      payloadText: fbOutbound.payloadText,
+      images: fbOutbound.images,
+      deliveredEvidenceIds,
+      payloadTruncated: fbOutbound.payloadTruncated,
+      inputTruncation: fbOutbound.inputTruncation,
+      coverage: fbOutbound.coverage,
+      imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
+      resized: fbBytes < primaryBytes,
+    }
   }
 }

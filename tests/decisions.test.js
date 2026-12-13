@@ -166,6 +166,52 @@ test('P1-8 决策日志整体白名单：剥离未登记字段与正文，拒绝
   }
 })
 
+test('决策日志：保留输入截断的结构化原因，但不落原文或未知字段', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const log = createDecisionLog({ path: file, now: () => 1_700_000_000_000 })
+    log.append({
+      kind: 'decision',
+      id: 'd-truncation',
+      status: 'ok',
+      outcome: 'partial',
+      partialReasons: ['input_truncated'],
+      inputTruncation: {
+        causes: ['args_clip', 'budget_trim', 'unknown_cause', 'args_clip'],
+        imagesDropped: 2,
+        tierDroppedMessages: 1,
+        omittedMessages: 2,
+        contentClippedMessages: 0,
+        argsClippedMessages: 1,
+        compactedMessages: 3,
+        maxConversationBytes: 10000,
+        transcriptBytesBefore: 2_000_000,
+        transcriptBytesAfter: 9000,
+        clippedItems: ['tool:read', 'tool:private-name'],
+        raw: '用户原文不应落盘',
+      },
+    })
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /用户原文|clippedItems|private-name|unknown_cause/)
+    const [record] = log.readAll()
+    assert.deepEqual(record.inputTruncation, {
+      causes: ['args_clip', 'budget_trim'],
+      omittedMessages: 2,
+      contentClippedMessages: 0,
+      argsClippedMessages: 1,
+      compactedMessages: 3,
+      maxConversationBytes: 10000,
+      transcriptBytesBefore: 2_000_000,
+      transcriptBytesAfter: 9000,
+      imagesDropped: 2,
+      tierDroppedMessages: 1,
+    })
+    assert.equal(record.inputTruncation.raw, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('采纳推断：写类工具调用算采纳，只读工具不算', () => {
   const tracker = createAdoptionTracker({ now: () => 1 })
   tracker.note('s1', { id: 'd-1', channel: CHANNEL.TOOL })

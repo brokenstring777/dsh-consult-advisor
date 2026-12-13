@@ -11,6 +11,56 @@
  */
 
 import { normalizeUsage } from '../usage.js'
+import { hasInputTruncation } from '../result.js'
+
+function inputTruncationText(info) {
+  const causes = Array.isArray(info?.causes) ? info.causes : []
+  const count = n => Number.isSafeInteger(n) && n > 0 ? `（${n} 条）` : ''
+  const parts = []
+  if (causes.includes('message_clip')) parts.push(`单条消息超限${count(info.contentClippedMessages)}`)
+  if (causes.includes('args_clip')) parts.push(`工具参数超限${count(info.argsClippedMessages)}`)
+  if (causes.includes('budget_trim')) {
+    const omitted = count(info.omittedMessages)
+    parts.push(omitted ? `总预算不足，已省略消息${omitted}` : '消息已裁剪以满足总预算')
+  }
+  if (causes.includes('edited_clip')) parts.push('改稿超限')
+  return `顾问输入已截断：${parts.join('；') || '具体原因未知'}。`
+}
+
+function outputTruncationText(info) {
+  const causes = Array.isArray(info?.causes) ? info.causes : []
+  const parts = []
+  if (causes.includes('max_tokens')) parts.push('达到模型输出上限（max_tokens）')
+  if (causes.includes('collection_limit')) parts.push('达到响应流收集上限')
+  if (causes.includes('local_clip')) parts.push('达到本地正文上限')
+  if (parts.length === 0) return '顾问输出在上限处被截断。'
+  return `顾问输出已截断：${parts.join('；')}。`
+}
+
+function coverageCardText(coverage, verdict) {
+  if (!coverage || typeof coverage !== 'object') return ''
+  if (verdict === 'insufficient_evidence') {
+    if (coverage.unknownDenominator) return '证据不足 · 覆盖未知'
+    if (coverage.emptyInventory) return '证据不足 · 无可审阅证据'
+    return `证据不足 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
+  }
+  if (coverage.emptyInventory) return '无可审阅证据'
+  if (coverage.unknownDenominator) return '部分审阅 · 覆盖未知（事件超窗）'
+  if (coverage.status === 'complete') {
+    return `单次审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
+  }
+  if (coverage.status === 'compacted') {
+    return `必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 压缩历史 ${coverage.compactedOptional ?? 0} 条`
+  }
+  if (coverage.status === 'chunked_complete') {
+    const chunks = Math.max(1, (coverage.batchesPlanned ?? 2) - 1)
+    return `分批审阅 · ${chunks}/${chunks} 块 · 已综合`
+  }
+  if (Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0) {
+    return `部分审阅 · 缺 ${coverage.missingRefs.slice(0, 3).join('、')}`
+  }
+  return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
+}
 
 /**
  * 建议正文在工具卡里的字数上限（中文一字 3 字节，留足 8 KiB 预算）。 */
@@ -150,7 +200,12 @@ export function advisorCardView(_args, value) {
   const children = []
 
   if (status === 'ok') {
+    const covLine = coverageCardText(value.coverage, value.verdict)
+    if (covLine !== '') children.push({ type: 'text', text: covLine, tone: 'muted' })
     if (value.partial) children.push({ type: 'text', text: '审阅不完整，仅供参考。', tone: 'muted' })
+    if (hasInputTruncation(value)) {
+      children.push({ type: 'text', text: inputTruncationText(value.inputTruncation), tone: 'muted' })
+    }
     const clipped = clipAdvice(typeof value.advice === 'string' ? value.advice : '')
     if (clipped.text.length > 0) {
       children.push({
@@ -170,7 +225,7 @@ export function advisorCardView(_args, value) {
     }
     if (row.children.length > 0) children.push(row)
     if (value.truncated === true) {
-      children.push({ type: 'text', text: '顾问输出在上限处被截断。', tone: 'muted' })
+      children.push({ type: 'text', text: outputTruncationText(value.outputTruncation), tone: 'muted' })
     }
   } else {
     // 失败：先给用户一句「这一轮没给出意见」，再给机器可读的原因。

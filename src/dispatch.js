@@ -1,6 +1,7 @@
 import { buildAdvisorPolicy } from './policy.js'
 import { isSameModel } from './config.js'
 import { payloadHash, requestConsent } from './consent.js'
+import { buildCoverageSummary } from './evidence-inventory.js'
 import { applyEditedPayload } from './outbound.js'
 import { makePhaseSignal } from './runtime.js'
 
@@ -22,8 +23,10 @@ const fingerprint = pack => payloadHash(JSON.stringify([
 export const DISPATCH_SCOPE_KEYS = Object.freeze([
   'enabled', 'strategy', 'confirmBeforeSend', 'fallbackRoute', 'reviewProfile',
   'routeContract', 'routeTransport', 'routeSandbox', 'privacyTier', 'secretPolicy', 'redactBeforeSend',
-  'contextMode', 'contextModeExplicit', 'outboundImagesEnabled', 'maxOutboundImages',
-  'maxOutboundImageBytes', 'maxConversationBytes', 'maxOutputTokens', 'reasoningEffort',
+  'contextMode', 'contextModeExplicit', 'contextStrategy', 'contextStrategyExplicit',
+  'multiBatchEnabled', 'maxBatchesPerReview', 'maxChunkRetries', 'modelContextWindow',
+  'outboundImagesEnabled', 'maxOutboundImages',
+  'maxOutboundImageBytes', 'maxConversationBytes', 'maxOutputTokens', 'maxResponseBytes', 'reasoningEffort',
   'requireOwnerSource', 'finalReview', 'finalReviewProactiveFallback',
 ])
 
@@ -58,7 +61,7 @@ export function isUserDeclined(status, reason) {
 /** 首发与改稿共用确认时限；换路和去图重试受剩余请求时限约束。 */
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
-    versionCheck, reserve, settleReservation, renewReservation, activity,
+    versionCheck, reserve, settleReservation, renewReservation, activity, replanForRoute,
     requireConfirm = false, confirmNotice = '', confirmationTimeoutMs,
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
@@ -115,19 +118,26 @@ export async function prepareDispatch(ctx, options) {
       .map(message => message?.evidenceId)
       .filter(id => typeof id === 'string' && id !== ''),
   )
+  const effectiveMaxCollectedChars = Number.isSafeInteger(config.maxResponseBytes) && config.maxResponseBytes > 32768
+    ? config.maxResponseBytes * 2
+    : undefined
   let request = Object.freeze({
     provider, model, mainModel, guard, confirmRetry,
     // 物理派发的同步预占、在途续期与兜底结算（B4）：由调用方按会话提供，
     // 每次派发（含换路重试）各占一条，句柄随结果交回调用方。
     reserve, settleReservation, renewReservation, activity,
+    ...(typeof replanForRoute === 'function' ? { replanForRoute } : {}),
     system: buildAdvisorPolicy(reviewProfile, advisorMode),
     routeContract: config.routeContract, routeTransport: config.routeTransport,
     routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
-    maxTokens: config.maxOutputTokens, fallbackRoute: config.fallbackRoute,
+    maxTokens: config.maxOutputTokens,
+    ...(effectiveMaxCollectedChars !== undefined ? { maxCollectedChars: effectiveMaxCollectedChars } : {}),
+    fallbackRoute: config.fallbackRoute,
     payloadText: outbound.payloadText, images: snapshot(outbound.images),
     deliveredEvidenceIds,
     payloadTruncated: outbound.payloadTruncated,
     ...(outbound.inputTruncation !== undefined ? { inputTruncation: outbound.inputTruncation } : {}),
+    ...(outbound.coverage !== undefined ? { coverage: outbound.coverage } : {}),
     edited: false,
     imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
   })
@@ -148,7 +158,15 @@ export async function prepareDispatch(ctx, options) {
           .filter(slot => slot?.name === 'stage' || slot?.name === 'contract')
           .map(slot => slot.text)
         : []
-      const edited = applyEditedPayload(answer.editedText, { ...config, requiredTail })
+      const effectiveEditBudget = Number.isSafeInteger(outbound?.budgetPlan?.effectiveConversationBytes)
+        && outbound.budgetPlan.effectiveConversationBytes > 0
+        ? Math.min(config.maxConversationBytes, outbound.budgetPlan.effectiveConversationBytes)
+        : config.maxConversationBytes
+      const edited = applyEditedPayload(answer.editedText, {
+        ...config,
+        maxConversationBytes: effectiveEditBudget,
+        requiredTail,
+      })
       if (edited.blocked) return { status: 'blocked_content', reason: 'edited_payload_contains_sensitive_content' }
       const editedTruncation = edited.truncated
         ? Object.freeze({
@@ -162,12 +180,32 @@ export async function prepareDispatch(ctx, options) {
           transcriptBytesAfter: edited.sentBytes,
         })
         : undefined
+      const editedCoverage = outbound.inventory !== undefined
+        ? buildCoverageSummary({
+          inventory: outbound.inventory,
+          strategy: outbound.coverage?.strategy,
+          edited: true,
+          editedClipped: edited.truncated,
+          truncationCauses: edited.truncated ? ['edited_clip'] : [],
+          tierRestricted: outbound.tier === 'summary' && (outbound.tierDroppedMessages ?? 0) > 0,
+          imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
+        })
+        : undefined
+      // 改稿后备用路由重算只能针对已获准的改稿正文裁剪，绝不回读原会话恢复用户删去的内容。
+      const editedReplanForRoute = typeof replanForRoute === 'function'
+        ? async fallback => {
+          const cap = await replanForRoute(fallback, { editedText: edited.text, requiredTail })
+          return cap
+        }
+        : undefined
       request = Object.freeze({
         ...request,
+        ...(editedReplanForRoute !== undefined ? { replanForRoute: editedReplanForRoute } : {}),
         payloadText: edited.text,
         deliveredEvidenceIds: undefined,
         payloadTruncated: edited.truncated,
         inputTruncation: editedTruncation,
+        ...(editedCoverage !== undefined ? { coverage: editedCoverage } : {}),
         edited: true,
       })
       const final = await ask(request, window.signal, edited.truncated ? '改稿已裁剪。' : '改稿已检查。', true)

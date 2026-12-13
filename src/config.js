@@ -27,11 +27,24 @@ export const DEFAULTS = Object.freeze({
   scope: 'all',
   // 仅指定主模型时生效的主模型键列表（每项形如 "provider/model"）。
   mainModels: Object.freeze([]),
-  // 用于校验 maxOutputTokens <= maxInputTokens；实际外发窗口上限由 maxConversationBytes 控制。
+  // 历史校验兼容项（仅在用户显式配置时约束 maxOutputTokens <= maxInputTokens）；
+  // 实际模型上下文窗口由路由/目录探测或 modelContextWindow 声明，外发对话字节上限由 maxConversationBytes 控制。
   maxInputTokens: 6000,
   maxOutputTokens: 2048,
-  // 顾问看的是完整对话；这是送给顾问的对话字节预算（超出按"保留首条+最近若干条"裁剪）。
+  // 顾问返回正文的本地字节上限（默认 16 KiB 对齐 MAX_BODY_BYTES，可配范围 4 KiB–128 KiB；支持按需放宽减少中文、代码与综合结论截断）。
+  maxResponseBytes: 16384,
+  // 可选：显式声明顾问模型的上下文窗口（Token，0 表示优先读宿主/路由元数据，未知时保守估算）。
+  modelContextWindow: 0,
+  // 顾问看的是完整对话；这是送给顾问的对话字节预算（总预算充足时单条正文与参数不再先按 24KB/2KB 硬截）。
   maxConversationBytes: 120000,
+  // 上下文覆盖策略（独立于协作模式与 compact/full）：'economy' 经济 / 'smart' 智能 / 'complete' 完整。
+  contextStrategy: 'smart',
+  // 受控多批分块审阅开关：默认关闭（严格遵守不经选择不增加调用次数）；开启后超窗必要证据可有界分批+综合。
+  multiBatchEnabled: false,
+  // 开启多批模式时，单次逻辑审阅允许的最大证据分块批数（不含综合调用，范围 1–16，默认 6）。
+  maxBatchesPerReview: 6,
+  // 开启多批模式时，单个失败分块最多补发次数（范围 0–3，默认 1）。
+  maxChunkRetries: 1,
   // focus 提问文本上限（去首尾空白后的 Unicode 码点数，允许范围 256–8192，默认 2048；超限显式拒发并回报精确码点数）。
   maxFocusCodePoints: 2048,
   // 会话事件窗口上限：只影响本地内存，不影响发送内容。
@@ -304,6 +317,12 @@ export function normalizeConfig(raw) {
   const rawContextMode = read('contextMode', undefined)
   config.contextModeExplicit = rawContextMode === 'compact' || rawContextMode === 'full'
   config.contextMode = rawContextMode === 'compact' ? 'compact' : 'full'
+  const rawContextStrategy = read('contextStrategy', undefined)
+  config.contextStrategyExplicit = rawContextStrategy === 'economy' || rawContextStrategy === 'smart' || rawContextStrategy === 'complete'
+  config.contextStrategy = config.contextStrategyExplicit ? rawContextStrategy : DEFAULTS.contextStrategy
+  config.multiBatchEnabled = bool(read('multiBatchEnabled', DEFAULTS.multiBatchEnabled), DEFAULTS.multiBatchEnabled)
+  config.maxBatchesPerReview = Math.min(16, Math.max(1, positiveInt(read('maxBatchesPerReview', DEFAULTS.maxBatchesPerReview), DEFAULTS.maxBatchesPerReview)))
+  config.maxChunkRetries = Math.min(3, nonNegativeInt(read('maxChunkRetries', DEFAULTS.maxChunkRetries), DEFAULTS.maxChunkRetries))
   config.reviewProfile = read('reviewProfile', DEFAULTS.reviewProfile) === 'security' ? 'security' : 'general'
   config.routeContract = read('routeContract', DEFAULTS.routeContract) === 'allow-unverified' ? 'allow-unverified' : 'single-dispatch'
   config.routeTransport = read('routeTransport', DEFAULTS.routeTransport) === 'cli' ? 'cli' : ''
@@ -314,8 +333,11 @@ export function normalizeConfig(raw) {
   // pilotPreset 为空串表示不按 preset 筛选：没有 agent preset 的部署
   // （例如 SDK profile）里所有原生顶层会话都在范围内。
 
-  config.maxInputTokens = positiveInt(read('maxInputTokens', DEFAULTS.maxInputTokens), DEFAULTS.maxInputTokens)
+  const rawMaxInputTokens = read('maxInputTokens', undefined)
+  config.maxInputTokens = positiveInt(rawMaxInputTokens, DEFAULTS.maxInputTokens)
   config.maxOutputTokens = positiveInt(read('maxOutputTokens', DEFAULTS.maxOutputTokens), DEFAULTS.maxOutputTokens)
+  config.maxResponseBytes = Math.min(131072, Math.max(4096, positiveInt(read('maxResponseBytes', DEFAULTS.maxResponseBytes), DEFAULTS.maxResponseBytes)))
+  config.modelContextWindow = nonNegativeInt(read('modelContextWindow', DEFAULTS.modelContextWindow), DEFAULTS.modelContextWindow)
   config.maxConversationBytes = positiveInt(read('maxConversationBytes', DEFAULTS.maxConversationBytes), DEFAULTS.maxConversationBytes)
   config.maxFocusCodePoints = Math.min(8192, Math.max(256, positiveInt(read('maxFocusCodePoints', DEFAULTS.maxFocusCodePoints), DEFAULTS.maxFocusCodePoints)))
   config.maxEvents = positiveInt(read('maxEvents', DEFAULTS.maxEvents), DEFAULTS.maxEvents)
@@ -370,8 +392,11 @@ export function normalizeConfig(raw) {
     if (config.provider === '') problems.push('enabled=true 时必须配置 provider')
     if (config.model === '') problems.push('enabled=true 时必须配置 model')
   }
-  if (config.maxOutputTokens > config.maxInputTokens) {
+  if (rawMaxInputTokens !== undefined && config.maxOutputTokens > config.maxInputTokens) {
     problems.push('maxOutputTokens 不得大于 maxInputTokens')
+  }
+  if (config.modelContextWindow > 0 && config.maxOutputTokens >= config.modelContextWindow) {
+    problems.push('maxOutputTokens 不得大于或等于 modelContextWindow')
   }
   return { ok: problems.length === 0, config, problems }
 }

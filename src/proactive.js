@@ -11,11 +11,14 @@
 import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
+import { resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
+import { readProviderModels } from './dsh-go/model-catalog.js'
 import { writeDiag } from './diag.js'
-import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import {
   assessReview,
@@ -218,11 +221,41 @@ export function createProactivePreStep(deps) {
         },
         ...snapshot.turn === undefined ? {} : { turn: snapshot.turn },
       }
+      let primaryModelInfo
+      try {
+        const models = await readProviderModels(ctx, routeInfo.provider)
+        primaryModelInfo = models.find(m => m.id === routeInfo.model)
+      } catch {
+        primaryModelInfo = undefined
+      }
+      const primaryCapacity = resolveRouteCapacity({ modelInfo: primaryModelInfo, config })
+      const sourceMetaOf = snap => ({
+        overflow: snap?.overflow === true,
+        droppedEvents: snap?.droppedEvents ?? 0,
+        droppedHumanMessages: snap?.droppedHumanMessages ?? 0,
+        missingCallBackfills: snap?.missingCallBackfills ?? 0,
+      })
       // 阶段说明与严重度格式段写在转录之后：审阅族 system prompt 逐字不变，保住前缀缓存；
       // 同时与收尾审阅共用严重度门限，避免低严重度 nit 在中途打断主模型。
       const note = `${REVIEW_NOTE_PROACTIVE}\n\n${REVIEW_SEVERITY_INSTRUCTION}`
-      const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
+      const lookupModelCapacity = async targetRoute => {
+        let modelInfo
+        try {
+          const models = await readProviderModels(ctx, targetRoute.provider)
+          modelInfo = models.find(m => m.id === targetRoute.model)
+        } catch {
+          modelInfo = undefined
+        }
+        return resolveRouteCapacity({ modelInfo, config })
+      }
+      const prepareOutbound = (messages, snap = snapshot, routeCapacity = primaryCapacity) => prepareAdvisorOutbound(messages, {
+        channel: 'proactive',
         contextMode,
+        contextStrategy: config.contextStrategy,
+        contextStrategyExplicit: config.contextStrategyExplicit,
+        modelContextWindow: config.modelContextWindow,
+        routeCapacity,
+        reviewProfile: config.reviewProfile,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
@@ -230,13 +263,14 @@ export function createProactivePreStep(deps) {
         phase: 'review',
         advisorMode: 'silent-review',
         note,
+        sourceMeta: sourceMetaOf(snap),
         // 隐私档位与图片闸门（#15）。
         privacyTier: config.privacyTier,
         outboundImagesEnabled: config.outboundImagesEnabled,
         maxOutboundImages: config.maxOutboundImages,
         maxOutboundImageBytes: config.maxOutboundImageBytes,
       })
-      const outbound = prepareOutbound(conversation.messages)
+      const outbound = prepareOutbound(conversation.messages, snapshot)
       if (outbound.blocked) {
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'blocked_content',
@@ -247,6 +281,19 @@ export function createProactivePreStep(deps) {
           ...proactiveMeta,
         })
         void writeDiag('proactive:blocked', { sessionId, step, route, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
+        return decision
+      }
+      if (outbound.insufficientCapacity === true) {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: 'unavailable',
+          route,
+          proactive: true,
+          channel: 'proactive',
+          dispatched: false,
+          coverage: outbound.coverage,
+          ...proactiveMeta,
+        })
+        void writeDiag('proactive:blocked', { sessionId, step, route, status: 'unavailable', reason: 'insufficient_model_capacity' })
         return decision
       }
       const { images, payloadText } = outbound
@@ -287,9 +334,20 @@ export function createProactivePreStep(deps) {
         return decision
       }
 
+      const replanForRoute = createRouteReplanner({
+        lookupCapacity: lookupModelCapacity,
+        config,
+        primaryOutbound: outbound,
+        reviewProfile: config.reviewProfile,
+        advisorMode: 'silent-review',
+        imageCount: images.length,
+        rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
+      })
+
       const prepared = await prepareDispatch(ctx, {
         agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
         mainModel: modelSelection, outbound, signal: guard.signal, versionCheck: guard.check,
+        replanForRoute,
         // 巡检确认窗设通道上限：不超过 proactiveTimeoutMs，避免 pre-step 无限阻塞主循环。
         confirmationTimeoutMs: Math.min(
           config.confirmationTimeoutMs ?? 120000,
@@ -310,7 +368,7 @@ export function createProactivePreStep(deps) {
         settleReservation: handle => { runtime.settleDispatch?.(handle) },
         rebuild: async active => {
           const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
-          return prepareOutbound(buildConversation(fresh.events).messages)
+          return prepareOutbound(buildConversation(fresh.events).messages, fresh)
         },
       })
       if (!prepared.request) {
@@ -445,7 +503,7 @@ export function createProactivePreStep(deps) {
         }
         return decision
       }
-      const parsed = parseReviewFindings(response.text)
+      const parsed = parseReviewFindings(response.text, { maxBodyBytes: config.maxResponseBytes })
       if (!parsed.ok) {
         runtime.noteProactiveFailure?.(agent.session)
         runtime.recordAdvisorCall?.(sessionId, {
@@ -464,7 +522,14 @@ export function createProactivePreStep(deps) {
         return decision
       }
 
-      const { gate, verdict, outcome, partialReasons } = assessReview(prepared.request, response, parsed)
+      const effectiveReq = response.effectiveRequest
+        ? { ...prepared.request, ...response.effectiveRequest }
+        : prepared.request
+      const outputTruncation = buildOutputTruncation(response, parsed, {
+        maxOutputTokens: config.maxOutputTokens,
+        maxResponseBytes: config.maxResponseBytes,
+      })
+      const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)
       // 决策 id 先预留（notice 里的「事件确认送达」令牌必须先于提交存在）。
       const decisionId = gate.inject ? (runtime.reserveDecisionId?.() ?? '') : ''
       const notice = gate.inject
@@ -503,6 +568,9 @@ export function createProactivePreStep(deps) {
         verdict,
         finalOutcome: outcome,
         partialReasons,
+        inputTruncation: effectiveReq.inputTruncation,
+        outputTruncation,
+        coverage: effectiveReq.coverage,
         route: effectiveRoute,
         durationMs,
         usage: response.usage,

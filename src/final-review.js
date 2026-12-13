@@ -34,12 +34,18 @@
 import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { buildOutputTruncation } from './advisor-protocol.js'
+import { executeMultiBatchReview } from './batch-review.js'
 import { estimateTokens } from './budget.js'
+import { planMultiBatchReview } from './chunk-planner.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
+import { resolveEffectiveContextStrategy, resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
+import { readProviderModels } from './dsh-go/model-catalog.js'
 import { classifyTurnDelivery } from './delivery.js'
-import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { buildCoverageSummary } from './evidence-inventory.js'
+import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import { writeDiag } from './diag.js'
 import {
@@ -391,10 +397,33 @@ export function createFinalReviewHook(deps) {
         },
         turn,
       }
+      const lookupModelCapacity = async targetRoute => {
+        let modelInfo
+        try {
+          const models = await readProviderModels(ctx, targetRoute.provider)
+          modelInfo = models.find(m => m.id === targetRoute.model)
+        } catch {
+          modelInfo = undefined
+        }
+        return resolveRouteCapacity({ modelInfo, config })
+      }
+      const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const sourceMetaOf = snap => ({
+        overflow: snap?.overflow === true,
+        droppedEvents: snap?.droppedEvents ?? 0,
+        droppedHumanMessages: snap?.droppedHumanMessages ?? 0,
+        missingCallBackfills: snap?.missingCallBackfills ?? 0,
+      })
       // 阶段说明之后追加**严重度格式段**：它只在 user 消息末尾，system prompt 与
       // 四段阶段说明都逐字不变（provider 的前缀缓存断点不受影响）。
-      const prepareOutbound = messages => prepareAdvisorOutbound(messages, {
+      const prepareOutbound = (messages, snap = snapshot, routeCapacity = primaryCapacity) => prepareAdvisorOutbound(messages, {
+        channel: 'finalReview',
         contextMode,
+        contextStrategy: config.contextStrategy,
+        contextStrategyExplicit: config.contextStrategyExplicit,
+        modelContextWindow: config.modelContextWindow,
+        routeCapacity,
+        reviewProfile: config.reviewProfile,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
@@ -402,13 +431,14 @@ export function createFinalReviewHook(deps) {
         phase: 'review',
         advisorMode: 'silent-review',
         note: `${note}\n\n${REVIEW_SEVERITY_INSTRUCTION}`,
+        sourceMeta: sourceMetaOf(snap),
         // 隐私档位与图片闸门（#15）。
         privacyTier: config.privacyTier,
         outboundImagesEnabled: config.outboundImagesEnabled,
         maxOutboundImages: config.maxOutboundImages,
         maxOutboundImageBytes: config.maxOutboundImageBytes,
       })
-      const outbound = prepareOutbound(conversation.messages)
+      const outbound = prepareOutbound(conversation.messages, snapshot, primaryCapacity)
       if (outbound.blocked) {
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'blocked_content',
@@ -421,7 +451,78 @@ export function createFinalReviewHook(deps) {
         void writeDiag('final-review:blocked', { sessionId, turn, status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
         return
       }
-      const { payloadText, images } = outbound
+      if (outbound.insufficientCapacity === true) {
+        runtime.recordAdvisorCall?.(sessionId, {
+          status: 'unavailable',
+          route,
+          finalReview: true,
+          finalOutcome: 'failed',
+          dispatched: false,
+          coverage: outbound.coverage,
+          ...reviewMeta,
+        })
+        noticeReviewFailure(runtime, agent, {
+          route,
+          kind: 'route_unavailable',
+          text: '固定协议开销已超出目标顾问模型上下文窗口，本轮收尾复核未发送，请自行核对或换用更大窗口的模型。',
+        })
+        return
+      }
+      const effectiveStrategy = resolveEffectiveContextStrategy('finalReview', config)
+      let batchPlan
+      let batchBudgetInsufficient = false
+      if (outbound.needsChunking === true && config.multiBatchEnabled === true && effectiveStrategy !== 'economy') {
+        const candidatePlan = planMultiBatchReview({
+          sanitizedMessages: outbound.sanitizedMessages,
+          inventory: outbound.inventory,
+          effectiveConversationBytes: outbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
+          maxBatches: config.maxBatchesPerReview ?? 6,
+          maxChunkRetries: config.maxChunkRetries ?? 1,
+          maxOutputTokens: config.maxOutputTokens,
+          phase: 'review',
+          advisorMode: 'silent-review',
+          note: outbound.note ?? '',
+          slots: outbound.slots,
+          privacyTier: outbound.tier,
+          budgetCheck: (estTokens, plannedCalls) => {
+            const snapBudget = runtime.budgetSnapshot?.(sessionId)
+            if (snapBudget) {
+              if (snapBudget.limitSessionCalls > 0
+                && snapBudget.sessionCalls + snapBudget.pendingSessionCalls + plannedCalls > snapBudget.limitSessionCalls) {
+                return { allowed: false, reason: 'session_call_budget_exceeded', scope: 'session' }
+              }
+              if (snapBudget.limitDayCalls > 0
+                && snapBudget.dayCalls + snapBudget.pendingDayCalls + plannedCalls > snapBudget.limitDayCalls) {
+                return { allowed: false, reason: 'daily_call_budget_exceeded', scope: 'day' }
+              }
+            }
+            return runtime.budgetCheck?.(sessionId, { pendingTokens: estTokens }) ?? { allowed: true }
+          },
+        })
+        if (candidatePlan.feasible === true) {
+          batchPlan = candidatePlan
+        } else if (candidatePlan.reason === 'insufficient_turn_quota'
+          || candidatePlan.reason === 'insufficient_budget'
+          || candidatePlan.reason === 'exceeds_max_batches'
+          || candidatePlan.reason?.includes('budget_exceeded')) {
+          batchBudgetInsufficient = true
+        }
+      }
+      const effectiveOutbound = batchBudgetInsufficient && outbound.inventory
+        ? {
+          ...outbound,
+          coverage: buildCoverageSummary({
+            inventory: outbound.inventory,
+            allocation: outbound.allocation,
+            strategy: effectiveStrategy,
+            truncationCauses: outbound.inputTruncation?.causes ?? [],
+            tierRestricted: outbound.tier === 'summary' && outbound.tierDroppedMessages > 0,
+            imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
+            batchBudgetInsufficient: true,
+          }),
+        }
+        : outbound
+      const { payloadText, images } = effectiveOutbound
       // 截断计数进诊断：下次用户说「顾问看到的是被截断的」，这里能直接查。
       void writeDiag('final-review:payload', {
         sessionId,
@@ -460,10 +561,12 @@ export function createFinalReviewHook(deps) {
         // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗。
         // 真正的占用在派发前由预占原子完成。
         const pendingBudget = runtime.budgetCheck?.(sessionId, {
-          pendingTokens: estimateTokens({
-            bytes: Buffer.byteLength(payloadText, 'utf8'),
-            maxTokens: config.maxOutputTokens,
-          }),
+          pendingTokens: batchPlan
+            ? batchPlan.estimatedTotalTokens
+            : estimateTokens({
+              bytes: Buffer.byteLength(payloadText, 'utf8'),
+              maxTokens: config.maxOutputTokens,
+            }),
         }) ?? { allowed: true }
         if (pendingBudget.allowed !== true) {
           runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
@@ -480,9 +583,23 @@ export function createFinalReviewHook(deps) {
           })
           return
         }
+        const replanForRoute = createRouteReplanner({
+          lookupCapacity: lookupModelCapacity,
+          config,
+          primaryOutbound: effectiveOutbound,
+          reviewProfile: config.reviewProfile,
+          advisorMode: 'silent-review',
+          imageCount: images.length,
+          rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
+        })
+        const batchConfirmNotice = batchPlan
+          ? `多批收尾审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次独立调用，约 ${batchPlan.estimatedTotalTokens} tokens）。`
+          : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
-          mainModel, outbound, signal: guard.signal, versionCheck: guard.check,
+          mainModel, outbound: effectiveOutbound, signal: guard.signal, versionCheck: guard.check,
+          replanForRoute,
+          confirmNotice: batchConfirmNotice,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与收尾复核超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
@@ -498,7 +615,7 @@ export function createFinalReviewHook(deps) {
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async active => {
             const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
-            return prepareOutbound(buildConversation(fresh.events).messages)
+            return prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
           },
         })
         if (!prepared.request) {
@@ -537,15 +654,88 @@ export function createFinalReviewHook(deps) {
 
         const startedAt = Date.now()
         let response
-         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'finalReview', route })
+        let batchOutcome
+        const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'finalReview', route })
         try {
-          response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
-          reservations = response.reservations ?? []
+          if (batchPlan && prepared.request.edited !== true) {
+            batchOutcome = await executeMultiBatchReview({
+              plan: batchPlan,
+              inventory: effectiveOutbound.inventory,
+              sanitizedMessages: effectiveOutbound.sanitizedMessages,
+              effectiveConversationBytes: effectiveOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
+              phase: 'review',
+              advisorMode: 'silent-review',
+              note: effectiveOutbound.note ?? '',
+              slots: effectiveOutbound.slots,
+              privacyTier: effectiveOutbound.tier,
+              maxOutputTokens: config.maxOutputTokens,
+              signal: guard.signal,
+              guardCheck: guard.check,
+              dispatchBatch: async (batchPayloadText, meta) => {
+                const batchRes = await requestAdvisor(ctx, {
+                  ...prepared.request,
+                  replanForRoute: undefined,
+                  payloadText: batchPayloadText,
+                  images: meta.kind === 'chunk' && meta.batchIndex === 0 ? prepared.request.images : Object.freeze([]),
+                  signal: guard.signal,
+                  activity,
+                })
+                const batchHandles = batchRes.reservations ?? []
+                if (meta.kind === 'chunk' && batchRes.dispatched === true) {
+                  runtime.recordAdvisorCall?.(sessionId, {
+                    status: batchRes.status,
+                    route,
+                    finalReview: true,
+                    finalOutcome: batchRes.status === 'ok' ? 'partial' : 'failed',
+                    dispatched: true,
+                    payloadBytes: batchRes.payloadBytes,
+                    ...batchRes.usage === undefined ? {} : { usage: batchRes.usage },
+                    ...reviewMeta,
+                  })
+                }
+                if (meta.kind === 'chunk') {
+                  runtime.settleDispatches?.(batchHandles)
+                } else {
+                  reservations.push(...batchHandles)
+                }
+                return batchRes
+              },
+              parseBatchOutput: text => parseReviewFindings(text, { maxBodyBytes: config.maxResponseBytes }),
+              parseSynthesisOutput: text => parseReviewFindings(text, { maxBodyBytes: config.maxResponseBytes }),
+            })
+            if (batchOutcome.status === 'ok') {
+              response = {
+                ...batchOutcome.response,
+                dispatched: batchOutcome.totalDispatches > 0,
+              }
+            } else {
+              response = {
+                status: batchOutcome.status,
+                reason: batchOutcome.reason,
+                failureKind: batchOutcome.failureKind,
+                failureText: batchOutcome.failureText,
+                dispatched: batchOutcome.totalDispatches > 0,
+                payloadBytes: batchOutcome.totalPayloadBytes,
+                usage: batchOutcome.usage,
+              }
+            }
+          } else {
+            response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
+            reservations = response.reservations ?? []
+          }
         } finally {
           // 预占不在这里结算：它要等实际用量记完。
         }
         const durationMs = Date.now() - startedAt
-        const payloadBytes = response.payloadBytes
+        const payloadBytes = batchOutcome !== undefined
+          ? batchOutcome.synthesisDispatch?.payloadBytes
+          : response.payloadBytes
+        const recordUsage = batchOutcome !== undefined
+          ? batchOutcome.synthesisDispatch?.usage
+          : response.usage
+        const recordDispatched = batchOutcome !== undefined
+          ? batchOutcome.synthesisDispatch?.dispatched === true
+          : response.dispatched === true
         const effectiveRoute = response.fallbackUsed === undefined
           ? route
           : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
@@ -565,11 +755,11 @@ export function createFinalReviewHook(deps) {
         const afterResponse = guard.check()
         if (afterResponse) {
           recordSuperseded(afterResponse, {
-            dispatched: response.dispatched === true,
+            dispatched: recordDispatched,
             route: effectiveRoute,
             durationMs,
             payloadBytes,
-            ...response.usage === undefined ? {} : { usage: response.usage },
+            ...recordUsage === undefined ? {} : { usage: recordUsage },
           })
           return
         }
@@ -581,10 +771,10 @@ export function createFinalReviewHook(deps) {
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
-            dispatched: response.dispatched === true,
+            dispatched: recordDispatched,
             failureKind: response.failureKind,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
-            ...response.usage === undefined ? {} : { usage: response.usage },
+            ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
             payloadBytes,
             edited: prepared.request.edited === true,
@@ -606,7 +796,7 @@ export function createFinalReviewHook(deps) {
           })
           return
         }
-        const parsed = parseReviewFindings(response.text)
+        const parsed = batchOutcome?.parsed ?? parseReviewFindings(response.text, { maxBodyBytes: config.maxResponseBytes })
         if (!parsed.ok) {
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
@@ -614,8 +804,9 @@ export function createFinalReviewHook(deps) {
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
+            dispatched: recordDispatched,
             failureKind: 'unparsable_output',
-            ...response.usage === undefined ? {} : { usage: response.usage },
+            ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
             payloadBytes,
             edited: prepared.request.edited === true,
@@ -628,13 +819,37 @@ export function createFinalReviewHook(deps) {
           })
           return
         }
-        const { gate, verdict, outcome, partialReasons } = assessReview(prepared.request, response, parsed)
+        const effectiveReq = response.effectiveRequest
+          ? { ...prepared.request, ...response.effectiveRequest }
+          : prepared.request
+        const finalCoverage = batchOutcome?.batchSummary !== undefined
+          ? buildCoverageSummary({
+            inventory: effectiveOutbound.inventory,
+            strategy: effectiveStrategy,
+            tierRestricted: effectiveOutbound.tier === 'summary' && effectiveOutbound.tierDroppedMessages > 0,
+            imagesMissing: effectiveReq.imagesMissing === true || response.imagesOmitted === true,
+            batchSummary: batchOutcome.batchSummary,
+          })
+          : effectiveReq.coverage
+        const effectivePayloadTruncated = batchOutcome?.batchSummary !== undefined
+          ? (batchOutcome.coverageCheck?.complete !== true)
+          : effectiveReq.payloadTruncated
+        const requestForAssess = {
+          ...effectiveReq,
+          payloadTruncated: effectivePayloadTruncated,
+        }
+        const outputTruncation = buildOutputTruncation(response, parsed, {
+          maxOutputTokens: config.maxOutputTokens,
+          maxResponseBytes: config.maxResponseBytes,
+        })
+        const { gate, verdict, outcome, partialReasons } = assessReview(requestForAssess, response, parsed)
         void writeDiag('final-review:outcome', {
           sessionId,
           turn,
           outcome,
           verdict,
           partialReasons,
+          coverageStatus: finalCoverage?.status,
           gate: gate.gate,
           severity: gate.counts,
           dropped: gate.dropped,
@@ -650,10 +865,14 @@ export function createFinalReviewHook(deps) {
             verdict,
             route: effectiveRoute,
             durationMs,
-            ...response.usage === undefined ? {} : { usage: response.usage },
+            dispatched: recordDispatched,
+            ...recordUsage === undefined ? {} : { usage: recordUsage },
             finalReview: true,
             finalOutcome: outcome,
             partialReasons,
+            inputTruncation: effectivePayloadTruncated ? effectiveReq.inputTruncation : undefined,
+            outputTruncation,
+            coverage: finalCoverage,
             channel: 'finalReview',
             severity: {
               ...gate.counts,
@@ -666,7 +885,7 @@ export function createFinalReviewHook(deps) {
             edited: prepared.request.edited === true,
           })
           if (outcome !== 'partial' && prepared.request.edited !== true) {
-            runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: outbound.tier ?? 'full' })
+            runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: effectiveOutbound.tier ?? 'full' })
           }
           return
         }
@@ -681,9 +900,10 @@ export function createFinalReviewHook(deps) {
         const beforeInject = guard.check()
         if (beforeInject) {
           recordSuperseded(beforeInject, {
+            dispatched: recordDispatched,
             durationMs,
             payloadBytes,
-            ...response.usage === undefined ? {} : { usage: response.usage },
+            ...recordUsage === undefined ? {} : { usage: recordUsage },
           })
           return
         }
@@ -693,10 +913,11 @@ export function createFinalReviewHook(deps) {
             status: 'handoff_failed',
             route: effectiveRoute,
             durationMs,
+            dispatched: recordDispatched,
             finalReview: true,
             finalOutcome: 'handoff_failed',
             failureKind: 'unknown',
-            ...response.usage === undefined ? {} : { usage: response.usage },
+            ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
             payloadBytes,
             edited: prepared.request.edited === true,
@@ -734,10 +955,14 @@ export function createFinalReviewHook(deps) {
           verdict,
           route: effectiveRoute,
           durationMs,
-          ...response.usage === undefined ? {} : { usage: response.usage },
+          dispatched: recordDispatched,
+          ...recordUsage === undefined ? {} : { usage: recordUsage },
           finalReview: true,
           finalOutcome: outcome,
           partialReasons,
+          inputTruncation: effectivePayloadTruncated ? effectiveReq.inputTruncation : undefined,
+          outputTruncation,
+          coverage: finalCoverage,
           channel: 'finalReview',
           advice: gate.advice,
           severity: {
@@ -751,7 +976,7 @@ export function createFinalReviewHook(deps) {
           edited: prepared.request.edited === true,
         })
         if (outcome !== 'partial' && prepared.request.edited !== true) {
-          runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: outbound.tier ?? 'full' })
+          runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: effectiveOutbound.tier ?? 'full' })
         }
         if (decisionId !== '') {
           runtime.recordDelivery?.({ id: decisionId, sessionId, channel: 'finalReview', state: 'committed' })

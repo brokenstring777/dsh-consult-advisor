@@ -18,6 +18,7 @@
  */
 
 import { MAX_BODY_BYTES, sanitizeAdvisorResponse } from './advisor-protocol.js'
+import { cutToBytes } from './redaction.js'
 
 /** 协议版本：契约字段变了就换版本，解析侧按版本拒绝。 */
 export const AUDIT_PROTOCOL = 'audit-v1'
@@ -157,7 +158,11 @@ export function parseAuditOpinion(text, options = {}) {
     (Array.isArray(options?.evidenceIds) ? options.evidenceIds : []).filter(id => typeof id === 'string'),
   )
   const limits = { ...AUDIT_CAPACITY, ...(options?.limits ?? {}) }
+  const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
+    ? options.maxBodyBytes
+    : MAX_BODY_BYTES
   const stripped = stripSingleFence(text)
+  const outputBytesBefore = Buffer.byteLength(stripped, 'utf8')
   const invalid = reason => ({
     ok: false,
     status: 'invalid',
@@ -167,18 +172,21 @@ export function parseAuditOpinion(text, options = {}) {
     partialReasons: [],
     clipped: false,
     text: '',
+    outputBytesBefore,
+    outputBytesAfter: 0,
+    maxBodyBytes,
   })
 
   if (stripped.length === 0) return invalid('empty_output')
-  if (!stripped.startsWith('{')) return unstructured(stripped)
+  if (!stripped.startsWith('{')) return unstructured(stripped, maxBodyBytes)
 
   let parsed
   try {
     parsed = JSON.parse(stripped)
   } catch {
-    return unstructured(stripped)
+    return unstructured(stripped, maxBodyBytes)
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return unstructured(stripped)
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return unstructured(stripped, maxBodyBytes)
 
   if (parsed.v !== 1) return invalid('bad_version')
   if (parsed.stage !== 'blind') return invalid('bad_stage')
@@ -297,15 +305,19 @@ export function parseAuditOpinion(text, options = {}) {
     partialReasons: [...partialReasons],
     clipped,
     text: '',
+    outputBytesBefore,
+    outputBytesAfter: outputBytesBefore,
+    maxBodyBytes,
   }
 }
 
 /**
  * 未结构化输出：保留可读原意，但**不算完成的复核**。
  * @param {string} text 去围栏后的原文。
+ * @param {number} [maxBodyBytes=MAX_BODY_BYTES] 字节上限。
  * @returns {object} 解析结果。
  */
-function unstructured(text) {
+function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
   const body = sanitizeAdvisorResponse(text).trim()
   if (body.length === 0) {
     return {
@@ -317,10 +329,17 @@ function unstructured(text) {
       partialReasons: [],
       clipped: false,
       text: '',
+      outputBytesBefore: 0,
+      outputBytesAfter: 0,
+      maxBodyBytes,
     }
   }
-  // 字节上限按审阅族同一口径：保留已写部分并注明被截。
-  const cut = body.length > MAX_BODY_BYTES ? `${body.slice(0, MAX_BODY_BYTES)}\n\n[The advisor output reached the size limit and was cut off here.]` : body
+  // 字节上限按审阅族同一口径（按 UTF-8 字节对齐，避免切断多字节字符/代理对）：保留已写部分并注明被截。
+  const outputBytesBefore = Buffer.byteLength(body, 'utf8')
+  const cut = cutToBytes(body, maxBodyBytes)
+  const outText = cut.truncated
+    ? `${cut.text}\n\n[The advisor output reached the size limit and was cut off here.]`
+    : cut.text
   return {
     ok: true,
     status: 'unstructured',
@@ -328,8 +347,11 @@ function unstructured(text) {
     structured: false,
     risks: [],
     partialReasons: [],
-    clipped: cut !== body,
-    text: cut,
+    clipped: cut.truncated,
+    text: outText,
+    outputBytesBefore,
+    outputBytesAfter: cut.bytes,
+    maxBodyBytes,
   }
 }
 

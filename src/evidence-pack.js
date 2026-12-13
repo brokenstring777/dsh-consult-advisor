@@ -122,6 +122,7 @@ export function buildEvidencePack(messages, options = {}) {
     const isTool = message?.role === 'tool'
     const name = isTool ? (typeof message.name === 'string' && message.name !== '' ? message.name : 'tool') : undefined
     const content = String(message?.content ?? '')
+    const fullContent = typeof message?.rawContent === 'string' ? message.rawContent : content
     const images = Array.isArray(message?.images) ? message.images : []
     const offloaded = Number.isFinite(message?.offloadedImages) && message.offloadedImages > 0
       ? Math.floor(message.offloadedImages)
@@ -134,8 +135,9 @@ export function buildEvidencePack(messages, options = {}) {
       kind,
       ...(name === undefined ? {} : { name }),
       content,
-      // 重建阶段按单条上限截过：原文在 `rawContent` 里，正文只是前半段。
-      complete: typeof message?.rawContent !== 'string',
+      fullContent,
+      // 动态预算下 `rawContent` 代表完整原文仍在；只有上游明确残缺时才标不完整。
+      complete: message?.sourceClipped !== true && message?.scanCapped !== true,
     })
     out.push({
       role: isTool ? 'tool' : 'user',
@@ -193,7 +195,7 @@ export function buildEvidencePack(messages, options = {}) {
     }
   }
 
-  const fingerprint = JSON.stringify(items.map(item => [item.id, item.kind, item.name ?? '', item.content]))
+  const fingerprint = JSON.stringify(items.map(item => [item.id, item.kind, item.name ?? '', item.fullContent]))
   const version = `${PACK_VERSION_PREFIX}-${createHash('sha256').update(fingerprint, 'utf8').digest('hex').slice(0, 12)}`
   const counts = {
     total: items.length,

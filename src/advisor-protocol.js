@@ -13,9 +13,56 @@ import { cutToBytes } from './redaction.js'
 /** 顾问正文返回上限（字节）。约 300 词的建议远小于这个值。 */
 export const MAX_BODY_BYTES = 16384
 
+export const INPUT_TRUNCATION_CAUSES = Object.freeze([
+  'message_clip', 'args_clip', 'budget_trim', 'edited_clip',
+])
+
+export const OUTPUT_TRUNCATION_CAUSES = Object.freeze([
+  'max_tokens', 'collection_limit', 'local_clip',
+])
+
 export const PARTIAL_REASONS = Object.freeze([
   'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing', 'insufficient_evidence',
 ])
+
+/**
+ * 汇总顾问输出侧截断的量化明细（与 `inputTruncation` 对称，仅含固定枚举与非负整数）。
+ * @param {object|undefined} response 路由调用结果。
+ * @param {object|undefined} parsed 协议解析结果。
+ * @param {{maxOutputTokens?: number, maxResponseBytes?: number}} [options] 配置上限。
+ * @returns {object|undefined} 输出截断明细；未截断返回 undefined。
+ */
+export function buildOutputTruncation(response, parsed, options = {}) {
+  const causes = []
+  if (response?.truncated === true) {
+    causes.push(response.truncationReason === 'collection_limit' ? 'collection_limit' : 'max_tokens')
+  }
+  if (parsed?.truncated === true || parsed?.clipped === true) {
+    if (!causes.includes('local_clip')) causes.push('local_clip')
+  }
+  if (causes.length === 0) return undefined
+  const out = { causes: Object.freeze(causes) }
+  if (Number.isSafeInteger(parsed?.outputBytesBefore) && parsed.outputBytesBefore >= 0) {
+    out.outputBytesBefore = parsed.outputBytesBefore
+  }
+  if (Number.isSafeInteger(parsed?.outputBytesAfter) && parsed.outputBytesAfter >= 0) {
+    out.outputBytesAfter = parsed.outputBytesAfter
+  }
+  if (Number.isSafeInteger(options?.maxOutputTokens) && options.maxOutputTokens > 0) {
+    out.maxOutputTokens = options.maxOutputTokens
+  }
+  const maxResponseBytes = Number.isSafeInteger(parsed?.maxBodyBytes) && parsed.maxBodyBytes > 0
+    ? parsed.maxBodyBytes
+    : (Number.isSafeInteger(options?.maxResponseBytes) && options.maxResponseBytes > 0 ? options.maxResponseBytes : undefined)
+  if (maxResponseBytes !== undefined) out.maxResponseBytes = maxResponseBytes
+  if (Number.isSafeInteger(response?.collectedChars) && response.collectedChars >= 0) {
+    out.collectedChars = response.collectedChars
+  }
+  if (Number.isSafeInteger(response?.maxCollectedChars) && response.maxCollectedChars > 0) {
+    out.maxCollectedChars = response.maxCollectedChars
+  }
+  return Object.freeze(out)
+}
 
 /** 仅在路由契约通过后评估完整性。一次调用可同时有多项缺失。 */
 export function partialReasonsOf(request, response, parsed) {
@@ -363,20 +410,28 @@ export function sanitizeAdvisorResponse(text) {
  * @param {string} text 顾问正文。
  * @returns {{ok: boolean, reason?: string, text?: string, verdict?: string, truncated?: boolean}} 解析结果。
  */
-export function parseAdvisorOutput(text) {
+export function parseAdvisorOutput(text, options = {}) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
   const body = sanitizeAdvisorResponse(stripFence(text)).trim()
   if (body.length === 0) return { ok: false, reason: 'empty_output' }
 
-  const clipped = clipToBytes(body, MAX_BODY_BYTES)
+  const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
+    ? options.maxBodyBytes
+    : MAX_BODY_BYTES
+  const outputBytesBefore = Buffer.byteLength(body, 'utf8')
+  const clipped = clipToBytes(body, maxBodyBytes)
+  const outputBytesAfter = clipped.truncated ? Math.min(outputBytesBefore, maxBodyBytes) : outputBytesBefore
   const verdict = classify(clipped.text)
   return {
     ok: true,
     text: clipped.text,
     verdict,
     truncated: clipped.truncated,
+    outputBytesBefore,
+    outputBytesAfter,
+    maxBodyBytes,
   }
 }
 

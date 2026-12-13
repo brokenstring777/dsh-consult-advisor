@@ -33,6 +33,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { buildOutputTruncation } from './advisor-protocol.js'
 import {
   AUDIT_OUTPUT_CONTRACT,
   AUDIT_PROTOCOL,
@@ -44,12 +45,14 @@ import {
 } from './audit-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
+import { resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
+import { readProviderModels } from './dsh-go/model-catalog.js'
 import { buildEvidencePack, droppedEvidenceIds, renderPackHeader } from './evidence-pack.js'
 import { failureText } from './failure.js'
-import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { ADVISOR_REVIEW_CLOSING_TAG, ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 import { makePhaseSignal } from './runtime.js'
 import { beginTurnGuard } from './turn-guard.js'
@@ -510,6 +513,9 @@ export function createAuditHook(deps) {
 
     // 是否已经进入物理 LLM 派发：前置闸门拦截不计入 LLM 调用统计，也不标 usageUnknown。
     let dispatched = false
+    let inputTruncation
+    let outputTruncation
+    let coverage
 
     /**
      * 结案：写终态、挂可见行、记决策日志。
@@ -543,6 +549,9 @@ export function createAuditHook(deps) {
         ...extra.payloadBytes === undefined ? {} : { payloadBytes: extra.payloadBytes },
         ...extra.usage === undefined ? {} : { usage: extra.usage },
         ...extra.advice === undefined ? {} : { advice: extra.advice },
+        inputTruncation,
+        outputTruncation,
+        coverage,
         turn,
         audit: { ...meta, terminal: effectiveTerminal },
       })
@@ -642,24 +651,50 @@ export function createAuditHook(deps) {
         family: meta.family,
       })
 
+      const lookupModelCapacity = async targetRoute => {
+        let modelInfo
+        try {
+          const models = await readProviderModels(ctx, targetRoute.provider)
+          modelInfo = models.find(m => m.id === targetRoute.model)
+        } catch {
+          modelInfo = undefined
+        }
+        return resolveRouteCapacity({ modelInfo, config })
+      }
+      const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const sourceMetaOf = snap => ({
+        overflow: snap?.overflow === true,
+        droppedEvents: snap?.droppedEvents ?? 0,
+        droppedHumanMessages: snap?.droppedHumanMessages ?? 0,
+        missingCallBackfills: snap?.missingCallBackfills ?? 0,
+      })
+
       /**
-       * 按给定事件构造证据包与外发载荷（确认后重建用同一个函数，保证口径一致）。
+       * 按给定事件构造证据包与外发载荷（确认后重建与备用路由重算用同一个函数，保证盲审隔离口径一致）。
        * @param {readonly object[]} events 会话事件。
+       * @param {object} [snap] 事件快照元数据。
+       * @param {object} [routeCapacity] 目标路由容量。
        * @returns {{blocked: true}|object} 外发载荷或阻断。
        */
-      const prepareFrom = events => {
+      const prepareFrom = (events, snap = snapshot, routeCapacity = primaryCapacity) => {
         const rebuilt = buildConversation(events)
         const rebuiltPack = buildEvidencePack(rebuilt.messages, { privacyTier: config.privacyTier })
         if (!rebuiltPack.audited || rebuiltPack.items.length === 0) return { blocked: true }
         return prepareAdvisorOutbound(rebuiltPack.messages, {
           // 证据包已经是「按来源正选」的结果：不再做 compact，压缩会破坏确定性与可核验性。
+          channel: 'audit',
           contextMode: 'full',
+          contextStrategy: config.contextStrategy,
+          contextStrategyExplicit: config.contextStrategyExplicit,
+          modelContextWindow: config.modelContextWindow,
+          routeCapacity,
           secretPolicy: config.secretPolicy,
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
           maxOutputTokens: config.maxOutputTokens,
           phase: 'audit',
           advisorMode: 'audit',
+          sourceMeta: sourceMetaOf(snap),
           slots: [
             { name: 'pack-header', text: renderPackHeader(rebuiltPack) },
             { name: 'stage', text: AUDIT_STAGE_BLIND_NOTE },
@@ -673,9 +708,13 @@ export function createAuditHook(deps) {
         })
       }
 
-      const outbound = prepareFrom(snapshot.events)
+      const outbound = prepareFrom(snapshot.events, snapshot)
       if (outbound.blocked) {
         return finish('blocked_content', 'the evidence pack contains sensitive content, so nothing was sent.')
+      }
+      if (outbound.insufficientCapacity === true) {
+        coverage = outbound.coverage
+        return finish('advisor_failed', 'the fixed audit prompt and contract exceed the target model context window, so nothing was sent.')
       }
       const dropped = droppedEvidenceIds(pack, outbound.trim?.messages ?? [])
       meta.omitted = dropped.length
@@ -702,6 +741,16 @@ export function createAuditHook(deps) {
         return finish('budget_exhausted', `the advisor budget is exhausted (${pendingBudget.reason ?? 'unknown'}).`)
       }
 
+      const replanForRoute = createRouteReplanner({
+        lookupCapacity: lookupModelCapacity,
+        config,
+        primaryOutbound: outbound,
+        reviewProfile: config.reviewProfile,
+        advisorMode: 'audit',
+        imageCount: 0,
+        rebuildForCapacity: fallbackCapacity => prepareFrom(snapshot.events, snapshot, fallbackCapacity),
+      })
+
       const prepared = await prepareDispatch(ctx, {
         agent,
         config,
@@ -713,6 +762,7 @@ export function createAuditHook(deps) {
         signal: guard.signal,
         versionCheck: check,
         advisorMode: 'audit',
+        replanForRoute,
         // 独立复核逐包确认下限：无论全局 confirmBeforeSend 如何，派发前必须展示整包预览（含遗漏计数）并确认；
         // 用户拒绝或无确认入口时本轮终止且可见，绝不回退为静默外发。
         requireConfirm: true,
@@ -730,7 +780,7 @@ export function createAuditHook(deps) {
         settleReservation: handle => { runtime.settleDispatch?.(handle) },
         rebuild: async active => {
           const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
-          return prepareFrom(fresh.events)
+          return prepareFrom(fresh.events, fresh)
         },
       })
       if (!prepared.request) {
@@ -817,19 +867,22 @@ export function createAuditHook(deps) {
         )
       }
 
+      const effectiveReq = response.effectiveRequest
+        ? { ...prepared.request, ...response.effectiveRequest }
+        : prepared.request
       const packIds = pack.items.map(item => item.id)
-      const isEdited = prepared.request.edited === true
+      const isEdited = effectiveReq.edited === true
       // 未改稿路径直接取结构化 trim 结果（与 droppedEvidenceIds 同源），彻底杜绝工具结果内嵌伪造 `### [E5 ...]` 复活被裁证据；
       // 改稿路径因自由编辑无法结构化核对：降级隔离标签为 user_edited、重算包版本、并标 partial（unverified_edited_evidence）。
       let evidenceIds
       if (isEdited) {
-        evidenceIds = sentEvidenceIds(prepared.request.payloadText, packIds)
+        evidenceIds = sentEvidenceIds(effectiveReq.payloadText, packIds)
         meta.isolation = 'user_edited'
-        meta.packVersion = `ev1-edited-${createHash('sha256').update(prepared.request.payloadText, 'utf8').digest('hex').slice(0, 12)}`
+        meta.packVersion = `ev1-edited-${createHash('sha256').update(effectiveReq.payloadText, 'utf8').digest('hex').slice(0, 12)}`
         auditState.notePack(sessionId, { packVersion: meta.packVersion, isolation: meta.isolation })
       } else {
-        const structured = Array.isArray(prepared.request.deliveredEvidenceIds)
-          ? prepared.request.deliveredEvidenceIds
+        const structured = Array.isArray(effectiveReq.deliveredEvidenceIds)
+          ? effectiveReq.deliveredEvidenceIds
           : packIds.filter(id => !dropped.includes(id))
         const allowed = new Set(packIds)
         evidenceIds = [...new Set(structured.filter(id => allowed.has(id)))]
@@ -837,13 +890,23 @@ export function createAuditHook(deps) {
       const effectiveDropped = packIds.filter(id => !evidenceIds.includes(id))
       meta.omitted = effectiveDropped.length
       auditState.notePack(sessionId, { evidenceIds, droppedEvidence: effectiveDropped })
-      const parsed = parseAuditOpinion(response.text, { evidenceIds })
+      const parsed = parseAuditOpinion(response.text, {
+        evidenceIds,
+        maxBodyBytes: config.maxResponseBytes,
+      })
       const partialSet = new Set(parsed.partialReasons ?? [])
       if (isEdited) partialSet.add('unverified_edited_evidence')
+      if (response.truncated === true) partialSet.add(response.truncationReason ?? 'max_tokens')
       if (parsed.clipped === true) partialSet.add('local_clip')
-      if (prepared.request.payloadTruncated === true) partialSet.add('input_truncated')
-      if (prepared.request.imagesMissing === true) partialSet.add('images_missing')
+      if (effectiveReq.payloadTruncated === true) partialSet.add('input_truncated')
+      if (effectiveReq.imagesMissing === true) partialSet.add('images_missing')
       meta.partial = [...partialSet]
+      inputTruncation = effectiveReq.inputTruncation
+      outputTruncation = buildOutputTruncation(response, parsed, {
+        maxOutputTokens: config.maxOutputTokens,
+        maxResponseBytes: config.maxResponseBytes,
+      })
+      coverage = effectiveReq.coverage
 
       if (!parsed.ok) {
         return finish('invalid_output', `the advisor output did not satisfy the ${AUDIT_PROTOCOL} contract (${parsed.reason ?? 'unknown'}), so no independent opinion was obtained.`, {
@@ -982,6 +1045,9 @@ export function createAuditHook(deps) {
         advice,
         turn,
         audit: { ...meta, terminal: 'delivered' },
+        inputTruncation,
+        outputTruncation,
+        coverage,
         ...response.usage === undefined ? {} : { usage: response.usage },
       })
       if (decisionId !== '') {

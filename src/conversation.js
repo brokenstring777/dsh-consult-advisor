@@ -52,7 +52,9 @@ export function sanitizeImageBlock(block) {
 export function boundSessionEvents(events, maxEvents = DEFAULT_MAX_SESSION_EVENTS) {
   const list = Array.isArray(events) ? events : []
   const limit = Number.isInteger(maxEvents) && maxEvents > 0 ? maxEvents : DEFAULT_MAX_SESSION_EVENTS
-  if (list.length <= limit) return { events: list, overflow: false }
+  if (list.length <= limit) {
+    return { events: list, overflow: false, droppedEvents: 0, droppedHumanMessages: 0, missingCallBackfills: 0 }
+  }
   let anchorIdx = -1
   for (let i = 0; i < list.length; i += 1) {
     if (list[i]?.type === 'user/message' && list[i]?.data?.source?.kind === 'user') {
@@ -99,7 +101,20 @@ export function boundSessionEvents(events, maxEvents = DEFAULT_MAX_SESSION_EVENT
   for (let i = tailStart; i < list.length; i += 1) {
     out.push(list[i])
   }
-  return { events: out, overflow: true }
+  let droppedHumanMessages = 0
+  for (let i = 0; i < tailStart; i += 1) {
+    if (included.has(i)) continue
+    if (list[i]?.type === 'user/message' && list[i]?.data?.source?.kind === 'user') {
+      droppedHumanMessages += 1
+    }
+  }
+  return {
+    events: out,
+    overflow: true,
+    droppedEvents: Math.max(0, list.length - out.length),
+    droppedHumanMessages,
+    missingCallBackfills: missingCallIds.size,
+  }
 }
 
 /** compact 模式下早期只读工具调用参数最多保留的字节。 */
@@ -437,6 +452,7 @@ export function buildConversation(events) {
       // 宽容分支只兜住「没有 source 但 callId 能对上已登记调用」的历史形态。
       if (sourceKind !== 'tool' && !(sourceKind === undefined && callMeta.has(callId))) continue
       const meta = callMeta.get(callId)
+      const callArgsMissing = typeof callId === 'string' && callId !== '' && meta === undefined
       const name = meta?.name ?? 'tool'
       const args = meta?.args ?? ''
       const argsData = meta?.argsData
@@ -451,6 +467,7 @@ export function buildConversation(events) {
         ...(args.length > 0 ? { args } : {}),
         ...(argsData !== undefined ? { argsData } : {}),
         ...(rawArgsText !== undefined ? { rawArgsText } : {}),
+        ...(callArgsMissing ? { callArgsMissing: true } : {}),
         content: clipped.text,
         ...(clipped.truncated ? { rawContent: text } : {}),
         isError: message.isError === true,

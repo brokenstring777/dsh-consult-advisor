@@ -87,6 +87,14 @@ test('B2 部分建议仍占用成功额度；同时显示输入、输出与缺�
   assert.doesNotMatch(result.advice, /NO_CONCERNS/)
 })
 
+test('历史输入截断：仅有汇总标记时提示原因未知，不猜测具体限制', () => {
+  for (const flags of [{ payloadTruncated: true }, { partial: true, partialReasons: ['input_truncated'] }]) {
+    const text = renderResult({}, { status: 'ok', advice: 'Check.', ...flags })[0].text
+    assert.match(text, /truncation cause unknown/i)
+    assert.doesNotMatch(text, /24KB|2KB|budget|edited payload/)
+  }
+})
+
 test('B1 流抛出带图片错误码的 401 时不去图重发', async () => {
   const { sent } = await run('tool', { image: image(), thrown: { statusCode: 401, code: 'UNSUPPORTED_IMAGE' } })
   assert.equal(sent.length, 1)
@@ -147,6 +155,12 @@ for (const channel of channels) {
       assert.equal(covered(review, channel), false)
       assert.equal(review.records[0].outcome, 'partial')
       assert.deepEqual(review.records[0].partialReasons, [reason])
+      const detail = review.records[0].inputTruncation
+      if (reason === 'input_truncated') {
+        assert.deepEqual(detail?.causes, [options.edit ? 'edited_clip' : 'budget_trim'])
+        assert.equal(detail.maxConversationBytes, 1024)
+        if (channel === 'tool') assert.deepEqual(detail, review.result.inputTruncation)
+      } else assert.equal(detail, undefined)
       if (channel === 'tool') assert.deepEqual(review.result.partialReasons, [reason])
       else assert.match(review.notices[0].content[0].text, /partial/i)
     })

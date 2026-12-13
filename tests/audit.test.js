@@ -29,6 +29,7 @@ import { prepareAdvisorOutbound } from '../src/outbound.js'
 import { buildAdvisorPolicy } from '../src/policy.js'
 import { ADVISOR_REVIEW_CLOSING_TAG, ADVISOR_REVIEW_OPENING_TAG } from '../src/review.js'
 import { createRuntime } from '../src/runtime.js'
+import { createInsights } from '../src/insights.js'
 
 /** 顾问在盲答阶段返回的结构化意见（两条风险，用来验证缺回执即未决）。 */
 const OPINION = JSON.stringify({
@@ -772,7 +773,7 @@ const blankUserEvent = id => ({
 function setupWithEvents(events, options = {}) {
   const config = { ...CONFIG, ...(options.config ?? {}) }
   const ctx = makeCtx(options.reply ?? OPINION, options.ctxOptions ?? {})
-  const runtime = createRuntime()
+  const runtime = createRuntime({ insights: options.insights })
   const session = makeSession(options.sessionId)
   const agent = makeAgent(session)
   const auditState = createAuditState()
@@ -1107,6 +1108,28 @@ test('边界·通道：audit 在途时到达新的人工消息，记录作废为
     '通道后来的 finish() 不得覆盖 superseded 终态')
   assert.equal(env.session.appended.length, 1, '改题作废只挂一条可见行，迟到通道不得再追加第二条失败行')
   assert.equal(env.agent.injected.length, 0, '作废的复核不得交回主模型')
+})
+
+test('audit 输入截断：交付和证据不足两种结局都将窗口裁剪原因写入决策日志', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-audit-trim-'))
+  try {
+    const path = join(dir, 'decisions.jsonl')
+    const insights = createInsights({ readConfig: () => ({ decisionLogPath: path, decisionLogEnabled: true }) })
+    for (const reply of [OPINION, INSUFFICIENT]) {
+      const env = setupWithEvents([...HISTORY, ...THIS_TURN], { reply, insights, config: { maxConversationBytes: 200 } })
+      await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+    }
+    const decisions = createDecisionLog({ path }).readAll().filter(r => r.kind === 'decision')
+    assert.deepEqual(decisions.map(d => d.audit.terminal), ['delivered', 'insufficient_evidence'])
+    for (const d of decisions) {
+      assert.ok(d.audit.partial.includes('input_truncated'))
+      assert.deepEqual(d.inputTruncation?.causes, ['budget_trim'], d.audit.terminal)
+      assert.equal(d.inputTruncation.maxConversationBytes, 200)
+      assert.equal(d.inputTruncation.omittedMessages, d.audit.omitted)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('边界·通道：maxConversationBytes 调到很小时，被裁掉的证据号必须在审阅行正文里逐个点名', async () => {

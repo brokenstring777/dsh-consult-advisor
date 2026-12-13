@@ -228,8 +228,8 @@ test('可编辑请求包：被截断时必须留痕（不能无声切掉用户�
 })
 
 test('输入侧截断可见性：顾问必须知道自己看到的是残缺内容', () => {
-  // 一条超长消息（超过单条 24KB 上限）。
-  const huge = 'x'.repeat(30000)
+  // 超过单条软上限且超出总预算的大消息：动态预算下仍会裁剪并向顾问声明尾部缺失。
+  const huge = 'x'.repeat(140000)
   const out = prepareAdvisorOutbound([
     { role: 'user', content: '短问题' },
     { role: 'assistant', content: huge },
@@ -263,7 +263,7 @@ test('输入侧截断可见性：顾问必须知道自己看到的是残缺内�
 
 test('截断计数只统计保留的消息：正文与参数去重，排除整条省略和字面标记', () => {
   const options = { phase: 'plan', maxConversationBytes: 120000 }
-  const both = { role: 'tool', name: 'read', content: '文'.repeat(9000), args: 'a'.repeat(2100) }
+  const both = { role: 'tool', name: 'read', content: '文'.repeat(50000), args: 'a'.repeat(70000) }
   const kept = prepareAdvisorOutbound([both], options)
   assert.equal(kept.clippedMessages, 1)
   assert.match(kept.payloadText, /\[1 message\(s\).*were cut off/)
@@ -274,8 +274,8 @@ test('截断计数只统计保留的消息：正文与参数去重，排除整�
   assert.doesNotMatch(omitted.payloadText, /were cut off/)
   const literal = prepareAdvisorOutbound([{ ...both, content: '短', args: '…[truncated]' }], options)
   assert.equal(literal.clippedMessages, 0)
-  const overByOne = prepareAdvisorOutbound([{ role: 'assistant', content: 'a'.repeat(24001) }], options)
-  assert.equal(overByOne.clippedMessages, 1)
+  const overBudget = prepareAdvisorOutbound([{ role: 'assistant', content: 'a'.repeat(130000) }], options)
+  assert.equal(overBudget.clippedMessages, 1)
 })
 
 test('截断计数包含预算裁短的单个锚点，即使没有整条省略', () => {
@@ -298,13 +298,21 @@ test('截断计数覆盖 compact 正文与仅参数缩短，单列压缩子集�
   assert.equal(out.clippedMessages, 3)
   assert.equal(out.compactedMessages, 3)
   assert.match(out.payloadText, /\[3 message\(s\).*were cut off/)
-  const small = prepareAdvisorOutbound(messages, { ...options, maxConversationBytes: 1000 })
+  // 紧预算下跳过超大项仍会优先保住最近必要工具结果，被省略的早期压缩项不计入 clipped/compacted。
+  const small = prepareAdvisorOutbound(messages, { ...options, maxConversationBytes: 500 })
   assert.equal(small.omittedMessages, 3)
   assert.equal(small.clippedMessages, 0)
   assert.equal(small.compactedMessages, 0)
+  // full 模式下总预算充足时不按旧 24KB 硬截，仅在超过总预算时才裁剪。
   const full = prepareAdvisorOutbound(messages, { ...options, contextMode: 'full' })
-  assert.equal(full.clippedMessages, 1)
+  assert.equal(full.clippedMessages, 0)
   assert.equal(full.compactedMessages, 0)
+  const fullOver = prepareAdvisorOutbound(
+    [{ ...tool, content: '文'.repeat(50000) }, tool],
+    { ...options, contextMode: 'full' },
+  )
+  assert.equal(fullOver.clippedMessages, 1)
+  assert.equal(fullOver.compactedMessages, 0)
 })
 
 test('输入侧截断可见性：整段省略的条数也有出口（omitted 透传）', () => {

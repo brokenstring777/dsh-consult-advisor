@@ -36,6 +36,9 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize } from 'node:path'
+import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-protocol.js'
+import { CONTEXT_STRATEGIES } from './context-budget.js'
+import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
 
 /** 默认日志文件名。 */
 const LOG_NAME = 'decisions.jsonl'
@@ -209,6 +212,71 @@ function enumOf(value, set) {
   return typeof value === 'string' && set.has(value) ? value : undefined
 }
 
+function normalizeInputTruncation(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  if (!Array.isArray(value.causes)) return undefined
+  const causes = INPUT_TRUNCATION_CAUSES.filter(cause => value.causes.includes(cause))
+  if (!causes.length) return undefined
+  // clippedItems 含动态工具名，只供即时展示；日志只保存固定原因和数字。
+  const out = { causes }
+  for (const key of [
+    'omittedMessages', 'contentClippedMessages', 'argsClippedMessages', 'compactedMessages',
+    'tierDroppedMessages', 'imagesDropped',
+  ]) {
+    const count = nonNegInt(value[key])
+    if (count !== undefined) out[key] = count
+  }
+  for (const key of ['maxConversationBytes', 'transcriptBytesBefore', 'transcriptBytesAfter']) {
+    const bytes = nonNegInt(value[key], MAX_LOG_BYTES)
+    if (bytes !== undefined) out[key] = bytes
+  }
+  return out
+}
+
+const COVERAGE_STATUS_SET = new Set(COVERAGE_STATUSES)
+const CONTEXT_STRATEGY_SET = new Set(CONTEXT_STRATEGIES)
+
+function normalizeOutputTruncation(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  if (!Array.isArray(value.causes)) return undefined
+  const causes = OUTPUT_TRUNCATION_CAUSES.filter(cause => value.causes.includes(cause))
+  if (!causes.length) return undefined
+  const out = { causes }
+  for (const key of ['outputBytesBefore', 'outputBytesAfter', 'maxResponseBytes', 'collectedChars', 'maxCollectedChars']) {
+    const bytes = nonNegInt(value[key], MAX_LOG_BYTES)
+    if (bytes !== undefined) out[key] = bytes
+  }
+  const maxOutputTokens = nonNegInt(value.maxOutputTokens, MAX_LOG_TOKENS)
+  if (maxOutputTokens !== undefined) out.maxOutputTokens = maxOutputTokens
+  return out
+}
+
+function normalizeCoverage(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const status = enumOf(value.status, COVERAGE_STATUS_SET)
+  if (status === undefined) return undefined
+  // 日志仅保留固定枚举、布尔值与数字；missingRefs、分块内容、动态工具名与校验值不落盘。
+  const out = { status }
+  const strategy = enumOf(value.strategy, CONTEXT_STRATEGY_SET)
+  if (strategy !== undefined) out.strategy = strategy
+  for (const key of ['requiredTotal', 'requiredCovered', 'compactedOptional', 'batchesPlanned', 'batchesCompleted', 'totalDispatches']) {
+    const count = nonNegInt(value[key])
+    if (count !== undefined) out[key] = count
+  }
+  const totalPayloadBytes = nonNegInt(value.totalPayloadBytes, MAX_LOG_BYTES)
+  if (totalPayloadBytes !== undefined) out.totalPayloadBytes = totalPayloadBytes
+  const totalTokens = nonNegInt(value.totalTokens, MAX_LOG_TOKENS)
+  if (totalTokens !== undefined) out.totalTokens = totalTokens
+  for (const key of ['unknownDenominator', 'emptyInventory', 'synthesized']) {
+    if (typeof value[key] === 'boolean') out[key] = value[key]
+  }
+  if (Array.isArray(value.gaps)) {
+    const gaps = COVERAGE_GAPS.filter(gap => value.gaps.includes(gap))
+    if (gaps.length > 0) out.gaps = gaps
+  }
+  return out
+}
+
 /**
  * 按记录类型（`kind`）整体白名单化一条日志记录：
  * 任何未登记的键、自由正文或非法枚举都在写入边界直接丢弃。
@@ -238,6 +306,12 @@ export function sanitizeLogEntry(entry, ts) {
       const partial = normalizePartialList(entry.partialReasons)
       if (partial.length > 0) out.partialReasons = partial
     }
+    const inputTruncation = normalizeInputTruncation(entry.inputTruncation)
+    if (inputTruncation !== undefined) out.inputTruncation = inputTruncation
+    const outputTruncation = normalizeOutputTruncation(entry.outputTruncation)
+    if (outputTruncation !== undefined) out.outputTruncation = outputTruncation
+    const coverage = normalizeCoverage(entry.coverage)
+    if (coverage !== undefined) out.coverage = coverage
     const verdict = enumOf(entry.verdict, LOG_VERDICTS)
     if (verdict !== undefined) out.verdict = verdict
     const route = safeToken(entry.route)

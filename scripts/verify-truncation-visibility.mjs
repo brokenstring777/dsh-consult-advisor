@@ -120,12 +120,26 @@ const outboundOptions = {
   privacyTier: 'full',
 }
 
-const clipped = prepareAdvisorOutbound([
-  { role: 'user', content: '短问题' },
-  { role: 'assistant', content: 'y'.repeat(30000) },
+const fitsDynamic = prepareAdvisorOutbound([
+  { role: 'user', human: true, content: '短问题' },
+  { role: 'tool', name: 'write', args: JSON.stringify({ path: 'a.js', body: `${'a'.repeat(3000)}END_ARG` }), content: 'ok' },
+  { role: 'tool', name: 'read', content: `${'y'.repeat(30000)}END_BODY` },
 ], outboundOptions)
 check(
-  '输入侧：单条消息被截时，载荷里有「被截断」的声明',
+  '输入侧（P0）：总预算充足时，3 KB 工具参数与 30 KB 正文尾部完整进入最终请求',
+  fitsDynamic.clippedMessages === 0
+    && fitsDynamic.payloadTruncated === false
+    && fitsDynamic.payloadText.includes('END_ARG')
+    && fitsDynamic.payloadText.includes('END_BODY'),
+  `clipped=${fitsDynamic.clippedMessages} coverage=${fitsDynamic.coverage?.status}`,
+)
+
+const clipped = prepareAdvisorOutbound([
+  { role: 'user', human: true, content: '短问题' },
+  { role: 'assistant', content: 'y'.repeat(140000) },
+], outboundOptions)
+check(
+  '输入侧：单条消息超动态预算被截时，载荷里有「被截断」的声明',
   clipped.clippedMessages >= 1
     && clipped.payloadText.includes('were cut off at a per-message size limit'),
   `clipped=${clipped.clippedMessages}`,
