@@ -23,7 +23,7 @@ import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createBudgetGuard } from './budget.js'
 import { unwrapToolCall } from './conversation.js'
 import { PARTIAL_REASONS } from './advisor-protocol.js'
-import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
+import { createDecisionLog, dayKey, hashAdvice, isDispatchedDecision } from './decision-log.js'
 
 /** 决策日志允许落盘的策略/协议/阶段/触发/上下文白名单（只存固定枚举与非负数字，绝不落正文）。 */
 const ALLOWED_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
@@ -55,7 +55,7 @@ export function createInsights(deps) {
   const { readConfig, now = () => Date.now(), sessionUsage = () => ({ totalCalls: 0, totalTokens: 0 }) } = deps
   const adoption = createAdoptionTracker({ now })
 
-  // 进程内的当日计数（只算真正派发成功的调用）。
+  // 进程内的当日计数（按已真实派发计：成功与已派发失败均计入，未派发早退不计）。
   // 它的作用是**兜底**：关掉决策日志后，日志里就没有任何记录，
   // 每日上限会退化成「永不触发」——那等于给了一个假的安全感。
   // 所以每日用量取「日志口径」与「本进程口径」的较大值：
@@ -63,9 +63,9 @@ export function createInsights(deps) {
   const dayCounters = new Map()
 
   /**
-   * 记一次成功派发到本进程的当日计数。
+   * 记一次已真实派发的调用到本进程的当日计数。
    * @param {string} day 日期键。
-   * @param {number} tokens 本次消耗的 token。
+   * @param {number|undefined} tokens 本次已知消耗的 token。
    */
   const countInProcess = (day, tokens) => {
     const current = dayCounters.get(day) ?? { calls: 0, tokens: 0 }
@@ -163,9 +163,11 @@ export function createInsights(deps) {
     const usageUnknown = entry?.usageUnknown === true
     const tokens = usageUnknown ? undefined : (Number.isFinite(entry?.tokens) ? entry.tokens : 0)
     const status = entry?.status ?? 'unknown'
-    // 本进程计数：只算真正派发成功的调用（失败/被拦下的没花顾问额度）。
-    // 它独立于日志，所以关掉日志时每日上限依然有效。
-    if (status === 'ok') countInProcess(dayKey(ts), tokens)
+    // 本进程计数：与 decision-log.dayTotals 同口径——已真实派发的成功与失败均计入，
+    // 未派发的早退（dispatched: false 或前置拦截）不计。独立于日志，关掉日志时每日上限依然有效。
+    if (isDispatchedDecision({ dispatched: entry?.dispatched, status })) {
+      countInProcess(dayKey(ts), usageUnknown ? undefined : tokens)
+    }
     if (config.decisionLogEnabled === false) return id
     const writer = decisionLog.writer()
     const strategy = typeof entry?.strategy === 'string' && ALLOWED_STRATEGIES.has(entry.strategy) ? entry.strategy : undefined

@@ -22,7 +22,9 @@
  *     （`committed` 已提交 / `confirmed` 会话事件确认 / `failed` 提交失败）。
  *     「顾问给出了建议」不等于「主模型收到了建议」，两者必须分开记。
  *
- * 日预算只认 `kind: 'decision'` 且 `status: 'ok'` 的记录：送达记录不占额度。
+ * 日预算按**已真实派发**计（`isDispatchedDecision`）：已发往上游的成功与失败/超时/取消
+ * 均计入日次数与已知 token；前置闸门拦截、未确认、内容阻断等未派发早退（`dispatched: false`）
+ * 与送达记录不占额度。
  *
  * 轮转
  * ----
@@ -114,10 +116,34 @@ const PACK_VERSION_RE = /^ev\d+-[0-9a-f]{6,64}$/
 /** 写入侧按记录类型整体白名单化的固定枚举表（绝不落自由正文）。 */
 const LOG_CHANNELS = new Set(['tool', 'proactive', 'finalReview', 'audit'])
 const LOG_STATUSES = new Set([
-  'ok', 'unavailable', 'invalid_output', 'timeout', 'cancelled', 'stale',
+  'ok', 'unavailable', 'provider_error', 'invalid_output', 'timeout', 'cancelled', 'stale',
   'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
-  'handoff_failed', 'truncated', 'interrupted', 'declined', 'unknown',
+  'handoff_failed', 'truncated', 'interrupted', 'declined', 'superseded', 'unknown',
 ])
+/** 明确未到达物理 LLM 派发的前置拦截状态（兼容缺 `dispatched` 字段的历史日志）。 */
+const PRE_DISPATCH_STATUSES = new Set([
+  'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
+  'declined', 'interrupted', 'confirmation_timeout', 'policy_off', 'advisor_disabled',
+  'out_of_scope', 'route_missing', 'route_blocked', 'family_unverified', 'budget_exhausted',
+  'no_evidence', 'revoked', 'expired',
+])
+
+/**
+ * 判断一条 decision 记录是否属于**已真实派发**的顾问调用。
+ *
+ * - 显式 `dispatched: true` / `false` 具有最高优先级；
+ * - 兼容缺 `dispatched` 字段的旧日志：明确属于前置拦截的状态不计，其余（含 ok / timeout /
+ *   unavailable / invalid_output / cancelled 等真实派发结局）一律计入。
+ * @param {object|undefined} record decision 记录或调用摘要。
+ * @returns {boolean} 是否已真实派发。
+ */
+export function isDispatchedDecision(record) {
+  if (record === null || typeof record !== 'object') return false
+  if (record.dispatched === false) return false
+  if (record.dispatched === true) return true
+  if (typeof record.status === 'string' && PRE_DISPATCH_STATUSES.has(record.status)) return false
+  return true
+}
 const LOG_OUTCOMES = new Set([
   'advice', 'partial', 'no_concerns', 'gated', 'audit', 'audit_incomplete',
   'failed', 'blocked', 'not_confirmed', 'superseded', 'handoff_failed',
@@ -564,9 +590,9 @@ export function createDecisionLog(options = {}) {
   /**
    * 某个本地日期的顾问调用次数与 token 合计（用于跨重启的日预算）。
    *
-   * **只算真正派发出去的调用**：顾问请求根本没发出去（路由不可用、被闸门
-   * 拦下、被取消、输出无法解析）时，用户既没花顾问的额度也没得到建议，
-   * 不该扣他的每日预算。判据是 `status === 'ok'`。
+   * **按已真实派发计**：已真实发往上游的成功与失败（超时/上游错误/解析失败/流中取消等）
+   * 均计入当日次数，已知 token 计入当日用量；前置闸门拦截、未确认、内容阻断等未派发早退
+   * （`dispatched: false`）不占额度。
    *
    * @param {string} day 日期键（YYYY-MM-DD）。
    * @returns {{calls: number, tokens: number}} 合计。
@@ -577,16 +603,15 @@ export function createDecisionLog(options = {}) {
     for (const record of readAll()) {
       if (record?.kind !== 'decision') continue
       if (record?.day !== day) continue
-      // 只有真正拿到结局（成功派发）的调用才占额度。
-      if (record?.status !== 'ok') continue
+      if (!isDispatchedDecision(record)) continue
       calls += 1
-      if (Number.isFinite(record?.tokens)) tokens += record.tokens
+      if (record?.usageUnknown !== true && Number.isFinite(record?.tokens)) tokens += record.tokens
     }
     return { calls, tokens }
   }
 
   /**
-   * 某个本地日期的**全部**调用次数（不过滤失败）。
+   * 某个本地日期的**全部**已派发调用次数（含失败，不含未派发早退）。
    * @param {string} day 日期键（YYYY-MM-DD）。
    * @returns {number} 次数。
    */
@@ -595,7 +620,7 @@ export function createDecisionLog(options = {}) {
     for (const record of readAll()) {
       if (record?.kind !== 'decision') continue
       if (record?.day !== day) continue
-      if (record?.dispatched === false) continue
+      if (!isDispatchedDecision(record)) continue
       calls += 1
     }
     return calls

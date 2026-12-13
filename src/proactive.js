@@ -60,6 +60,8 @@ export function buildProactiveNoticeMessage(info) {
     role: 'user',
     source: Object.freeze({
       kind: PROACTIVE_SOURCE_KIND,
+      channel: 'proactive',
+      outcome: info.verdict === 'partial' ? 'partial' : 'advice',
       form: 'notice',
       summary,
       ...decisionId === '' ? {} : { decisionId },
@@ -94,6 +96,8 @@ export function buildProactiveFailureMessage(info) {
     role: 'user',
     source: Object.freeze({
       kind: PROACTIVE_SOURCE_KIND,
+      channel: 'proactive',
+      outcome: 'failed',
       form: 'notice',
       summary,
     }),
@@ -285,15 +289,18 @@ export function createProactivePreStep(deps) {
       const prepared = await prepareDispatch(ctx, {
         agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
         mainModel: modelSelection, outbound, signal: guard.signal, versionCheck: guard.check,
-        // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）。
+        // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
+        // 预占 TTL 与巡检超时对齐，并在流式传输中按事件续期。
         reserve: payload => (typeof runtime.reserveDispatch === 'function'
           ? runtime.reserveDispatch({
             sessionId,
             bytes: payload?.bytes,
             maxTokens: payload?.maxTokens,
             maxConcurrent: readConfig().maxConcurrentPerProfile,
+            ttlMs: (readConfig().proactiveTimeoutMs ?? readConfig().requestTimeoutMs ?? 120000) + 60_000,
           })
           : { ok: true }),
+        renewReservation: handle => { runtime.renewDispatch?.(handle) },
         settleReservation: handle => { runtime.settleDispatch?.(handle) },
         rebuild: async active => {
           const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
@@ -367,6 +374,7 @@ export function createProactivePreStep(deps) {
           durationMs,
           proactive: true,
           channel: 'proactive',
+          dispatched: response?.dispatched === true,
           failureKind: superseded
             ? (afterResponse.status === 'timeout' ? 'timeout' : 'cancelled')
             : response?.failureKind,

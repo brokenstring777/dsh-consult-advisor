@@ -114,6 +114,8 @@ export function buildFinalReviewMessage(input) {
     role: 'user',
     source: {
       kind: FINAL_REVIEW_SOURCE_KIND,
+      channel: 'finalReview',
+      outcome: input.outcome === 'partial' ? 'partial' : 'advice',
       form: 'notice',
       summary: buildReviewSummary({ outcome: input.outcome === 'partial' ? 'partial' : 'advice', route: input.route }),
       ...decisionId === '' ? {} : { decisionId },
@@ -150,6 +152,8 @@ export function buildReviewFailureMessage(input) {
     role: 'user',
     source: {
       kind: FINAL_REVIEW_SOURCE_KIND,
+      channel: 'finalReview',
+      outcome: 'failed',
       form: 'notice',
       summary: buildReviewSummary({ outcome: 'failed', route: input?.route ?? 'unknown' }),
     },
@@ -479,15 +483,18 @@ export function createFinalReviewHook(deps) {
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
           mainModel, outbound, signal: guard.signal, versionCheck: guard.check,
-          // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）。
+          // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
+          // 预占 TTL 与收尾复核超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
             ? runtime.reserveDispatch({
               sessionId,
               bytes: payload?.bytes,
               maxTokens: payload?.maxTokens,
               maxConcurrent: readConfig().maxConcurrentPerProfile,
+              ttlMs: (readConfig().finalReviewTimeoutMs ?? 300000) + 60_000,
             })
             : { ok: true }),
+          renewReservation: handle => { runtime.renewDispatch?.(handle) },
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async active => {
             const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
@@ -512,7 +519,7 @@ export function createFinalReviewHook(deps) {
         // 派发前最后一次复核（`prepareDispatch` 内部已经复核过确认后的那一次）。
         const beforeRequest = guard.check()
         if (beforeRequest) {
-          recordSuperseded(beforeRequest)
+          recordSuperseded(beforeRequest, { dispatched: false })
           return
         }
 
@@ -546,6 +553,7 @@ export function createFinalReviewHook(deps) {
         const afterResponse = guard.check()
         if (afterResponse) {
           recordSuperseded(afterResponse, {
+            dispatched: response.dispatched === true,
             route: effectiveRoute,
             durationMs,
             payloadBytes,
@@ -561,6 +569,7 @@ export function createFinalReviewHook(deps) {
             durationMs,
             finalReview: true,
             finalOutcome: 'failed',
+            dispatched: response.dispatched === true,
             failureKind: response.failureKind,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
             ...response.usage === undefined ? {} : { usage: response.usage },

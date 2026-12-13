@@ -101,11 +101,13 @@ export function createBudgetGuard(deps) {
 
   /**
    * 清掉超时未结算的预占（只防调用方漏结算导致的永久卡死，不是正常路径）。
+   * 单条预占可声明与请求超时对齐的 ttlMs，并在途续期（renew），避免长请求期间额度被提前释放。
    * @param {number} ts 当前时间戳。
    */
   const purgeExpired = ts => {
     for (const [id, entry] of reservations) {
-      if (ts - entry.at >= RESERVATION_TTL_MS) reservations.delete(id)
+      const ttl = Number.isFinite(entry.ttlMs) && entry.ttlMs > 0 ? entry.ttlMs : RESERVATION_TTL_MS
+      if (ts - entry.at >= ttl) reservations.delete(id)
     }
   }
 
@@ -197,12 +199,28 @@ export function createBudgetGuard(deps) {
     if (isTripped(DAY, ts)) return { ok: false, reason: 'daily_budget_exceeded', scope: DAY }
     if (isTripped(SESSION, ts)) return { ok: false, reason: 'session_budget_exceeded', scope: SESSION }
     const tokens = Number.isFinite(options?.tokens) && options.tokens > 0 ? Math.floor(options.tokens) : 0
+    const ttlMs = Number.isFinite(options?.ttlMs) && options.ttlMs > 0
+      ? Math.max(RESERVATION_TTL_MS, Math.floor(options.ttlMs))
+      : RESERVATION_TTL_MS
     const verdict = judge(sessionId, tokens, ts)
     if (!verdict.allowed) return { ok: false, reason: verdict.reason, scope: verdict.scope }
     sequence += 1
     const id = `r-${sequence}`
-    reservations.set(id, { sessionKey: sessionKeyOf(sessionId), day: verdict.day, tokens, at: ts })
+    reservations.set(id, { sessionKey: sessionKeyOf(sessionId), day: verdict.day, tokens, at: ts, ttlMs })
     return { ok: true, id, tokens }
+  }
+
+  /**
+   * 在途续期：长请求收到流事件时刷新预占时间戳，避免请求尚未结束时预占被 TTL 清理。
+   * @param {string} id 预占 id。
+   * @returns {boolean} 是否续期成功。
+   */
+  const renew = id => {
+    if (typeof id !== 'string' || id === '') return false
+    const entry = reservations.get(id)
+    if (entry === undefined) return false
+    entry.at = now()
+    return true
   }
 
   /**
@@ -260,6 +278,7 @@ export function createBudgetGuard(deps) {
   return {
     check,
     reserve,
+    renew,
     settle,
     snapshot,
     trip(scope) {

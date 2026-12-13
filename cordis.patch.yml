@@ -46,13 +46,14 @@
         requireOwnerSource: true
         redactBeforeSend: true
         secretPolicy: 'mask'
-        contextMode: 'full'
+        # Omit contextMode by default so minimax uses 'full' while breakthrough/proactive default to 'compact'.
+        # Set contextMode: 'full' or 'compact' explicitly to override all channels.
         reviewProfile: 'general'
         # Experimental (frozen by default): OpenHands-style iterative refinement.
         refineEnabled: false
         refineThreshold: 0.6
         maxRefinements: 3
-        # Final review before delivery: 'skip' drops progress-only turns,
+        # Turn-end review (initial reply may already be visible): 'skip' drops progress-only turns,
         # 'review' audits them with the interim rubric instead of the final one.
         finalReviewInterimMode: 'skip'
         # Review once when a periodic-patrol turn closes before reaching the

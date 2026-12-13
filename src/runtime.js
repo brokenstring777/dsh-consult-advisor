@@ -113,6 +113,9 @@ function newSessionState(now) {
     // 仅在顾问真正成功返回并解析后推进；失败/拒绝/超限绝不推进。
     lastConsultWork: 0,
     lastReviewWork: 0,
+    // 本轮（按人工输入代次）是否曾咨询过顾问并收到返回：用于独立复核隔离口径（assisted_main），
+    // 一旦本轮受过顾问影响，不因后续新增工具调用或改写回复而回退成未受影响。
+    lastConsultHumanGeneration: -1,
     // 显式产物变更计数（供收尾审阅二审重武装判定：纯只读查证不重触二审）。
     artifactMutationTotal: 0,
     lastReviewMutationTotal: 0,
@@ -381,9 +384,9 @@ export function createRuntime(options = {}) {
   /**
    * 供预算闸门使用的会话用量口径（次数与 token 合计）。
    *
-   * 次数口径是**成功派发**的次数（`okCalls`），不是发起的次数：
-   * 路由不可用、被闸门拦下、输出无法解析这些都没花顾问额度，
-   * 不该占用户的预算。token 合计本来就只在成功时累加，两端口径一致。
+   * 次数与 token 均按**已真实派发**计（`applyStatEntry` 仅在 `dispatched !== false` 时累加）：
+   * 真实发往上游的失败/超时/取消调用同样消耗了上游额度，计入次数与已知 token；
+   * 前置闸门拦截、未确认、内容阻断等未派发早退（`dispatched: false`）不计入。
    *
    * @param {string} sessionId 会话 id。
    * @returns {{totalCalls: number, totalTokens: number}} 用量。
@@ -391,7 +394,7 @@ export function createRuntime(options = {}) {
   const sessionUsageOf = sessionId => {
     const stat = sessionStats.get(sessionId)
     return {
-      totalCalls: stat?.okCalls ?? 0,
+      totalCalls: stat?.totalCalls ?? 0,
       totalTokens: stat?.totalTokens ?? 0,
     }
   }
@@ -766,6 +769,7 @@ export function createRuntime(options = {}) {
       }
       rememberSession(session.id, current)
       const snap = meta?.coverage ?? runtime.coverageSnapshot(session)
+      current.lastConsultHumanGeneration = snap.humanGeneration ?? (current.humanGeneration ?? 0)
       if (meta?.limited !== true) {
         current.lastConsultWork = snap.workTotal
         current.consultCoverage = {
@@ -981,6 +985,7 @@ export function createRuntime(options = {}) {
           sinceReview: 0,
           mutationsSinceReview: 0,
           advisorSawAllWork: false,
+          consultedThisTurn: false,
           humanGeneration: 0,
           strategyEpoch: 0,
           replyHash: '',
@@ -1012,6 +1017,7 @@ export function createRuntime(options = {}) {
         // 自上次审阅以来是否有显式产物变更（二审重武装闸门）。
         mutationsSinceReview: mutations - (current.lastReviewMutationTotal ?? 0),
         advisorSawAllWork,
+        consultedThisTurn: current.lastConsultHumanGeneration === (current.humanGeneration ?? 0),
         humanGeneration: current.humanGeneration ?? 0,
         strategyEpoch: current.strategyEpoch ?? 0,
         replyHash: current.replyHash ?? '',
@@ -1073,6 +1079,11 @@ export function createRuntime(options = {}) {
           state.turnCounters.calls += 1
           if (dispatched) state.turnCounters.dispatched += 1
           if (outcome === 'advice' || outcome === 'partial' || outcome === 'audit') state.turnCounters.delivered += 1
+          const effectiveChannel = entry.channel
+            ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool')
+          if (dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
+            state.lastConsultHumanGeneration = state.humanGeneration ?? 0
+          }
         }
       }
       if (dispatched) applyStatEntry(globalStat, entry)
@@ -1384,13 +1395,27 @@ export function createRuntime(options = {}) {
         return { ok: false, reason: 'concurrency_limit', scope: 'concurrency' }
       }
       const tokens = estimateTokens({ bytes: options.bytes, maxTokens: options.maxTokens })
-      const budget = insights?.budget?.reserve?.(options.sessionId, { tokens })
+      const budget = insights?.budget?.reserve?.(options.sessionId, { tokens, ttlMs: options.ttlMs })
       if (budget !== undefined && budget.ok !== true) {
         return { ok: false, reason: budget.reason ?? 'budget_exceeded', scope: budget.scope }
       }
       const token = Symbol('consult-advisor.dispatch')
       activeRequests.add(token)
       return { ok: true, handle: { id: budget?.id ?? '', token } }
+    },
+
+    /**
+     * 在途续期：长请求收到流事件时刷新预算预占时间戳。
+     * @param {{id?: string, token?: symbol}|undefined} handle 预占句柄。
+     * @returns {boolean} 是否续期成功。
+     */
+    renewDispatch(handle) {
+      if (handle === null || typeof handle !== 'object') return false
+      if (!activeRequests.has(handle.token)) return false
+      if (typeof handle.id === 'string' && handle.id !== '') {
+        return insights?.budget?.renew?.(handle.id) === true
+      }
+      return false
     },
 
     /**

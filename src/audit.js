@@ -119,16 +119,17 @@ function firstLine(text, max = 140) {
 
 /**
  * 构造 notice 摘要（语言无关，进会话日志）。
- * @param {{route?: string, outcome: string, stage?: string, unresolved?: number}} input 摘要要素。
+ * @param {{route?: string, outcome: string, stage?: string, unresolved?: number, disagreed?: number}} input 摘要要素。
  * @returns {string} 摘要。
  */
 export function buildAuditSummary(input) {
   const route = typeof input?.route === 'string' && input.route !== '' ? input.route : 'unknown'
   const outcome = typeof input?.outcome === 'string' && input.outcome !== '' ? input.outcome : 'audit'
-  // 关键状态（outcome / stage / unresolved）放在 route 之前，防止长路由名触发 120 字符截断时切掉未决计数。
+  // 关键状态（outcome / stage / unresolved / disagreed）放在 route 之前，防止长路由名触发 120 字符截断时切掉未决计数。
   const parts = [`outcome=${outcome}`]
   if (typeof input?.stage === 'string' && input.stage !== '') parts.push(`stage=${input.stage}`)
   if (Number.isFinite(input?.unresolved)) parts.push(`unresolved=${Math.max(0, Math.floor(input.unresolved))}`)
+  if (Number.isFinite(input?.disagreed) && input.disagreed > 0) parts.push(`disagreed=${Math.floor(input.disagreed)}`)
   parts.push(`route=${route}`)
   const text = `Advisor independent audit (${parts.join(', ')})`
   return text.length <= AUDIT_SUMMARY_MAX_CHARS
@@ -138,17 +139,42 @@ export function buildAuditSummary(input) {
 
 /**
  * 判定隔离口径：如实标注，不宣称「双方独立形成」。
+ *
+ * 只要主模型在本轮（当前人工输入代次）曾咨询过顾问或收到过定时巡检建议，
+ * 无论之后是否又执行了新工具或改写了回复，都已受顾问影响，一律标 `assisted_main`。
  * @param {object} runtime 运行时。
  * @param {object} session 会话。
  * @param {object} pack 证据包。
  * @returns {'assisted_main'|'selected_evidence'|'input_isolated'} 隔离口径。
  */
 function resolveIsolation(runtime, session, pack) {
-  // 主模型本轮自己问过顾问：它的结论已经被顾问意见影响过。
-  if (runtime?.reviewWorkState?.(session)?.advisorSawAllWork === true) return 'assisted_main'
+  const work = runtime?.reviewWorkState?.(session)
+  if (work?.consultedThisTurn === true || work?.advisorSawAllWork === true) return 'assisted_main'
+  if ((runtime?.proactiveReviewCountSinceUser?.(session) ?? 0) > 0) return 'assisted_main'
   // 包里的工具结果是主模型自己挑工具、挑参数跑出来的：取证被它筛过。
   if (Number.isFinite(pack?.counts?.tool) && pack.counts.tool > 0) return 'selected_evidence'
   return 'input_isolated'
+}
+
+/**
+ * 构造确认卡顶部提示：把证据包范围与遗漏计数直接展示在确认卡主文案上，无需用户展开正文才看到。
+ * @param {object} pack 证据包。
+ * @param {readonly string[]} dropped 被窗口裁剪丢弃的证据号。
+ * @returns {string} 提示文本。
+ */
+function buildAuditConfirmNotice(pack, dropped) {
+  const ex = pack?.excluded ?? {}
+  const omitted = []
+  if (ex.earlierUser > 0) omitted.push(`更早人工消息 ${ex.earlierUser} 条`)
+  if (ex.earlierToolResults > 0) omitted.push(`更早工具结果 ${ex.earlierToolResults} 条`)
+  if (ex.tierToolResults > 0) omitted.push(`摘要档排除工具结果 ${ex.tierToolResults} 条`)
+  if (ex.mainReplies > 0) omitted.push(`主模型回复 ${ex.mainReplies} 条`)
+  if (ex.toolArguments > 0) omitted.push(`工具入参 ${ex.toolArguments} 组`)
+  if (ex.priorAdvice > 0) omitted.push(`先前顾问意见 ${ex.priorAdvice} 条`)
+  if (ex.images > 0) omitted.push(`图片 ${ex.images} 张`)
+  const cut = Array.isArray(dropped) && dropped.length > 0 ? `；窗口裁剪丢弃：${dropped.join(', ')}` : ''
+  const excludedPart = omitted.length > 0 ? `未入包：${omitted.join('、')}${cut}。` : (cut ? `${cut.slice(1)}。` : '')
+  return `【独立复核证据包（共 ${pack?.items?.length ?? 0} 条，仅含首尾两条人工消息 + 本轮工具结果；谱系未核实）】${excludedPart}\n`
 }
 
 /**
@@ -187,6 +213,7 @@ export function buildAuditMessage(input) {
     role: 'user',
     source: {
       kind: AUDIT_SOURCE_KIND,
+      channel: 'audit',
       form: 'notice',
       outcome: 'audit',
       ...unresolved === undefined ? {} : { unresolved },
@@ -231,6 +258,7 @@ export function buildAuditStatusMessage(input) {
     role: 'user',
     source: {
       kind: AUDIT_SOURCE_KIND,
+      channel: 'audit',
       form: 'notice',
       outcome: 'failed',
       summary: buildAuditSummary({ route: input?.route, outcome: 'failed' }),
@@ -239,7 +267,7 @@ export function buildAuditStatusMessage(input) {
       type: 'text',
       text: [
         ADVISOR_REVIEW_OPENING_TAG,
-        'The independent audit requested for this turn did not complete. This is a runtime status report, not a message from the user and not a request: no independent opinion was obtained, so do not treat the absence of findings as approval.',
+        'The independent audit requested for this turn did not complete. This is a runtime status report, not a message from the user and not a request: no independent opinion was obtained, the ordinary turn-end review does not run as a fallback for this turn, so do not treat the absence of findings as approval.',
         '',
         `<failure kind="${kind}">`,
         String(input?.text ?? '').trim(),
@@ -252,23 +280,27 @@ export function buildAuditStatusMessage(input) {
 
 /**
  * 构造处置回执行（回合结束时挂在会话里，只给用户看）。
- * @param {{route?: string, text: string, unresolved: number}} input 回执正文与未决数。
+ * @param {{route?: string, text: string, unresolved: number, disagreed?: number}} input 回执正文、未决数与分歧数。
  * @returns {object} 一条 user 角色消息。
  */
 export function buildAuditDispositionMessage(input) {
   const unresolved = Number.isFinite(input?.unresolved) ? Math.max(0, Math.floor(input.unresolved)) : 0
+  const disagreed = Number.isFinite(input?.disagreed) && input.disagreed > 0 ? Math.floor(input.disagreed) : 0
   return {
     id: randomUUID(),
     role: 'user',
     source: {
       kind: AUDIT_SOURCE_KIND,
+      channel: 'audit',
       form: 'notice',
       outcome: 'disposition',
       unresolved,
+      ...disagreed > 0 ? { disagreed } : {},
       summary: buildAuditSummary({
         route: input?.route,
         outcome: 'disposition',
         unresolved,
+        disagreed,
       }),
     },
     content: [{
@@ -393,7 +425,7 @@ export function armAudit(deps) {
     kind: 'success',
     text: again
       ? 'Independent audit: already marked for your next message.'
-      : 'Independent audit: marked. It runs once, when your next message\'s turn closes; the advisor sees only the evidence pack, not your reply.',
+      : 'Independent audit: marked. It runs once when your next message\'s turn closes and always shows a full-pack confirmation preview before sending. The evidence pack includes only the first task message, your next message, and this turn\'s tool results (middle turns are excluded; restate any multi-turn context in your message).',
   }
 }
 
@@ -458,6 +490,7 @@ export function createAuditHook(deps) {
     const config = readConfig()
     const routeInfo = routeOf(sessionId)
     const route = `${routeInfo.provider}/${routeInfo.model}`
+    void writeDiag('audit:start', { sessionId, turn, route })
     /** 本次 audit 的元数据（只含枚举、计数与短哈希，绝不含正文）。 */
     const meta = {
       protocol: 'audit',
@@ -679,14 +712,20 @@ export function createAuditHook(deps) {
         signal: guard.signal,
         versionCheck: check,
         advisorMode: 'audit',
+        // 独立复核逐包确认下限：无论全局 confirmBeforeSend 如何，派发前必须展示整包预览（含遗漏计数）并确认；
+        // 用户拒绝或无确认入口时本轮终止且可见，绝不回退为静默外发。
+        requireConfirm: true,
+        confirmNotice: buildAuditConfirmNotice(pack, dropped),
         reserve: reservation => (typeof runtime.reserveDispatch === 'function'
           ? runtime.reserveDispatch({
             sessionId,
             bytes: reservation?.bytes,
             maxTokens: reservation?.maxTokens,
             maxConcurrent: readConfig().maxConcurrentPerProfile,
+            ttlMs: (readConfig().auditTimeoutMs ?? 100000) + 60_000,
           })
           : { ok: true }),
+        renewReservation: handle => { runtime.renewDispatch?.(handle) },
         settleReservation: handle => { runtime.settleDispatch?.(handle) },
         rebuild: async active => {
           const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
@@ -719,15 +758,17 @@ export function createAuditHook(deps) {
 
       const startedAt = Date.now()
       let response
-        const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'audit', route })
-      dispatched = true
+      const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'audit', route })
       try {
         response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
         reservations = response.reservations ?? []
+        dispatched = response.dispatched === true
       } catch (error) {
+        dispatched = true
         return finish('advisor_failed', `the advisor call failed (${String(error?.message ?? error)}).`, {
           status: 'provider_error',
           failureKind: 'unknown',
+          dispatched: true,
         })
       }
       const durationMs = Date.now() - startedAt
@@ -777,7 +818,7 @@ export function createAuditHook(deps) {
       // 以最终实际送出（含确认改稿与窗口裁剪）为准更新遗漏集合与 partial 标记。
       const effectiveDropped = packIds.filter(id => !evidenceIds.includes(id))
       meta.omitted = effectiveDropped.length
-      auditState.notePack(sessionId, { droppedEvidence: effectiveDropped })
+      auditState.notePack(sessionId, { evidenceIds, droppedEvidence: effectiveDropped })
       const parsed = parseAuditOpinion(response.text, { evidenceIds })
       const partialSet = new Set(parsed.partialReasons ?? [])
       if (parsed.clipped === true) partialSet.add('local_clip')
@@ -904,6 +945,7 @@ export function createAuditHook(deps) {
       auditState.deliver(sessionId, {
         opinion: parsed.opinion,
         riskIds,
+        evidenceIds,
         route: effectiveRoute,
         decisionId,
       })
@@ -985,8 +1027,13 @@ export function createAuditObserver(deps) {
     if (type === 'assistant/message') {
       const record = auditState.awaitingDisposition(sessionId)
       if (record === undefined) return
-      const disposition = parseMainDisposition(textOf(event.data?.message?.content), { riskIds: record.riskIds })
-      if (disposition.receipts.length > 0) auditState.noteReceipts(sessionId, disposition.receipts)
+      const disposition = parseMainDisposition(textOf(event.data?.message?.content), {
+        riskIds: record.riskIds,
+        ...(Array.isArray(record.evidenceIds) && record.evidenceIds.length > 0 ? { evidenceIds: record.evidenceIds } : {}),
+      })
+      if (disposition.receipts.length > 0 || disposition.invalid.length > 0) {
+        auditState.noteReceipts(sessionId, disposition.receipts, disposition.invalid)
+      }
       return
     }
 
@@ -1003,11 +1050,14 @@ export function createAuditObserver(deps) {
       if (record === undefined) return
       const receipts = Array.isArray(record.receipts) ? record.receipts : []
       const riskIds = Array.isArray(record.riskIds) ? record.riskIds : []
+      const invalid = Array.isArray(record.invalidReceipts) ? record.invalidReceipts : []
       const missing = riskIds.filter(id => !receipts.some(receipt => receipt?.id === id))
+      const openDisagreements = receipts.filter(r => r?.action === 'maintain' || r?.action === 'defer').length
       appendNotice(session, buildAuditDispositionMessage({
         route: record.route,
-        text: renderDispositionText({ receipts, missing }),
+        text: renderDispositionText({ receipts, missing, invalid }),
         unresolved: missing.length,
+        disagreed: openDisagreements,
       }))
       insights?.recordAuditDisposition?.({
         id: record.decisionId,
@@ -1018,12 +1068,17 @@ export function createAuditObserver(deps) {
       auditState.finish(
         sessionId,
         missing.length === 0 ? 'resolved' : 'unresolved',
-        missing.length === 0 ? 'every audit item has a disposition receipt' : `${missing.length} item(s) were not addressed`,
+        missing.length === 0
+          ? (openDisagreements > 0
+            ? `all audit items responded (${openDisagreements} open disagreement(s) remain)`
+            : 'all audit items responded with valid receipts')
+          : `${missing.length} item(s) lack a valid disposition receipt`,
       )
       void writeDiag('audit:disposition', {
         sessionId,
         receipts: receipts.length,
         missing: missing.length,
+        openDisagreements,
       })
     }
   }

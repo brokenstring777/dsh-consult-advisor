@@ -15,7 +15,9 @@ import { createDecisionLog, dayKey, hashAdvice, resolveDshHome } from '../src/de
 import { CHANNEL, RESPONSE, createAdoptionTracker } from '../src/adoption.js'
 import { BUDGET_SCOPE, createBudgetGuard, normalizeLimit } from '../src/budget.js'
 import { createInsights } from '../src/insights.js'
+import { createRuntime } from '../src/runtime.js'
 import { renderMarkdown, summarize } from '../scripts/report.mjs'
+import { verifyNpmPublishedVersion } from '../scripts/market-sync.mjs'
 
 /**
  * 建一个临时目录。
@@ -93,18 +95,18 @@ test('决策日志：dayTotals 只统计当天，且忽略非 decision 记录', 
   }
 })
 
-test('决策日志：失败的调用不占每日额度（没花顾问额度就不该扣用户预算）', () => {
+test('决策日志：已真实派发的失败计入日额度与已知 token，未派发早退不占额度', () => {
   const dir = tempDir()
   try {
     const file = join(dir, 'decisions.jsonl')
     const log = createDecisionLog({ path: file, now: () => 1 })
-    log.append({ kind: 'decision', id: 'ok', day: '2026-12-11', status: 'ok', tokens: 100 })
-    log.append({ kind: 'decision', id: 'failed', day: '2026-12-11', status: 'unavailable', tokens: 0 })
-    log.append({ kind: 'decision', id: 'invalid', day: '2026-12-11', status: 'invalid_output', tokens: 0 })
+    log.append({ kind: 'decision', id: 'ok', day: '2026-12-11', status: 'ok', dispatched: true, tokens: 100 })
+    log.append({ kind: 'decision', id: 'timeout', day: '2026-12-11', status: 'timeout', dispatched: true, tokens: 40 })
+    log.append({ kind: 'decision', id: 'invalid', day: '2026-12-11', status: 'invalid_output', dispatched: true, usageUnknown: true })
+    log.append({ kind: 'decision', id: 'early-exit', day: '2026-12-11', status: 'not_confirmed', dispatched: false, tokens: 0 })
     const totals = log.dayTotals('2026-12-11')
-    assert.equal(totals.calls, 1, '只有真正派发成功的调用才占额度')
-    assert.equal(totals.tokens, 100)
-    // 但「一共发生过多少次」仍然如实记录。
+    assert.equal(totals.calls, 3, '已真实派发的成功与失败均计入日次数，未派发早退不计')
+    assert.equal(totals.tokens, 140, '已知 token（含已派发失败返回的 token）计入日用量')
     assert.equal(log.dayCallsAll('2026-12-11'), 3)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -374,27 +376,62 @@ test('观测层：关掉日志后每日上限依然有效（不能形同虚设�
   }
 })
 
-test('观测层：失败的调用不占每日额度', () => {
+test('P0-3 回归：日上限=1 首发真实派发后超时则第二发被拦；未派发早退不计；跨日/取消释放/配置下调/长超时续期', () => {
   const dir = tempDir()
   try {
     const file = join(dir, 'decisions.jsonl')
-    const config = { decisionLogEnabled: true, decisionLogPath: file, budgetMaxCallsPerDay: 2 }
+    let clock = Date.UTC(2026, 11, 11, 10, 0, 0)
+    const config = { decisionLogEnabled: true, decisionLogPath: file, budgetMaxCallsPerDay: 1, budgetMaxCallsPerSession: 5 }
     const insights = createInsights({
       readConfig: () => config,
-      now: () => 1_700_000_000_000,
-      sessionUsage: () => ({ totalCalls: 0, totalTokens: 0 }),
+      now: () => clock,
+      sessionUsage: sessionId => runtime.sessionUsageOf(sessionId),
     })
-    // 一次失败（没派发成功）：不占额度，仍应放行。
-    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'unavailable', outcome: 'failed' })
-    assert.equal(insights.budget.check('s1').allowed, true)
-    // 一次成功：占用 1 个额度（上限 2），仍放行。
-    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', tokens: 100, advice: 'x' })
-    assert.equal(insights.budget.check('s1').allowed, true)
-    // 再一次成功：占用 2 个额度，达到上限，越线。
-    insights.record({ sessionId: 's1', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', tokens: 100, advice: 'y' })
-    const blocked = insights.budget.check('s1')
-    assert.equal(blocked.allowed, false)
+    const runtime = createRuntime({ now: () => clock, insights })
+
+    // 1) 未派发早退（dispatched: false）不占额度。
+    runtime.recordAdvisorCall('s1', { channel: CHANNEL.TOOL, status: 'not_confirmed', dispatched: false })
+    assert.equal(runtime.budgetCheck('s1').allowed, true, '未派发早退不占日额度')
+    assert.equal(runtime.sessionUsageOf('s1').totalCalls, 0, '未派发早退不占会话额度')
+
+    // 2) 首发真实派发并预占，随后超时结束（dispatched: true）并释放预占 → 计入日与会话次数，第二发被拦。
+    const res1 = runtime.reserveDispatch({ sessionId: 's1', bytes: 300, maxTokens: 100, maxConcurrent: 1, ttlMs: 30 * 60_000 })
+    assert.equal(res1.ok, true)
+    // 20 分钟后（> 默认 15m TTL 但 < 30m 对齐 TTL）预占仍有效，不被提前清掉。
+    clock += 20 * 60_000
+    assert.equal(insights.budget.pendingCount(), 1, '长请求对齐 TTL 后预占不得在 15m 提前过期')
+    assert.equal(runtime.renewDispatch(res1.handle), true, '在途续期应成功')
+    // 再过 20 分钟因续期过仍存活。
+    clock += 20 * 60_000
+    assert.equal(insights.budget.pendingCount(), 1, '续期后的在途预占不得过期')
+
+    runtime.recordAdvisorCall('s1', {
+      channel: CHANNEL.TOOL, status: 'timeout', dispatched: true, usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
+    })
+    runtime.settleDispatch(res1.handle)
+    assert.equal(insights.budget.pendingCount(), 0)
+    assert.equal(runtime.sessionUsageOf('s1').totalCalls, 1, '已真实派发的超时计入会话次数')
+    const blocked = runtime.budgetCheck('s1')
+    assert.equal(blocked.allowed, false, '日上限=1 首发真实派发超时后，第二发必须被拦')
     assert.equal(blocked.scope, BUDGET_SCOPE.DAY)
+
+    // 3) 跨日恢复。
+    clock += 24 * 60 * 60_000
+    assert.equal(runtime.budgetCheck('s1').allowed, true, '跨日后日额度恢复')
+
+    // 4) 预占取消释放：预占期间拦截并发，结算释放后额度完整归还（未派发取消不计入已用）。
+    const resCancel = runtime.reserveDispatch({ sessionId: 's1', bytes: 300, maxTokens: 100, maxConcurrent: 1 })
+    assert.equal(resCancel.ok, true)
+    assert.equal(runtime.reserveDispatch({ sessionId: 's1', bytes: 300, maxTokens: 100, maxConcurrent: 1 }).ok, false)
+    runtime.settleDispatch(resCancel.handle)
+    assert.equal(runtime.budgetCheck('s1').allowed, true, '取消并释放预占后额度恢复')
+
+    // 5) 配置下调即时生效：会话已有 1 次派发，把会话上限下调为 1 → 立即拦截。
+    config.budgetMaxCallsPerDay = 10
+    config.budgetMaxCallsPerSession = 1
+    const lowered = runtime.budgetCheck('s1')
+    assert.equal(lowered.allowed, false, '配置下调后必须立即生效')
+    assert.equal(lowered.scope, BUDGET_SCOPE.SESSION)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -510,4 +547,54 @@ test('效果报告：正确区分 audit / audit_incomplete / partial、gate=part
   assert.ok(md.includes('未决 1 项'))
   assert.ok(md.includes('partial=1'))
   assert.ok(md.includes('降级换路 1 次'))
+})
+
+test('P0-5 回归：report 送达率以发起次数为分母并扣 delivery=failed；tokensPerAdvice 分子分母同口径', () => {
+  const records = [
+    // 1) 成功送达 advice：tokens=400
+    { kind: 'decision', id: 'd-ok', channel: 'tool', status: 'ok', outcome: 'advice', dispatched: true, tokens: 400, durationMs: 100 },
+    // 2) decision 标 advice 但 delivery=failed：必须从送达与采纳分母扣除
+    { kind: 'decision', id: 'd-drop', channel: 'finalReview', status: 'ok', outcome: 'advice', dispatched: true, tokens: 900, durationMs: 120 },
+    { kind: 'delivery', id: 'd-drop', state: 'failed', reason: 'inject_failed' },
+    // 3) no_concerns：tokens=5000，不送达，绝不能混进 tokensPerAdvice 分子
+    { kind: 'decision', id: 'd-nc', channel: 'finalReview', status: 'ok', outcome: 'no_concerns', dispatched: true, tokens: 5000, durationMs: 150 },
+    // 4) 已派发失败（timeout）：计入发起分母
+    { kind: 'decision', id: 'd-fail', channel: 'tool', status: 'timeout', outcome: 'failed', dispatched: true, durationMs: 200 },
+    // 5) 未派发早退（dispatched: false）：不计入发起分母
+    { kind: 'decision', id: 'd-early', channel: 'audit', status: 'declined', outcome: 'failed', dispatched: false },
+  ]
+  const data = summarize(records)
+  assert.equal(data.dispatchedCalls, 4, '已发起次数不含 dispatched=false 的早退')
+  assert.equal(data.delivered, 1, 'd-drop 发生 delivery=failed 后必须扣除，只剩 d-ok')
+  assert.equal(data.deliveryFailedDeducted, 1)
+  assert.equal(data.deliveryRate, 1 / 4, '送达率 = 有效送达(1) / 已发起次数(4)')
+  assert.equal(data.tokensPerAdvice, 400, 'tokensPerAdvice 分子分母均只含已有效送达且已知用量的记录，不混入 no_concerns 的 5000')
+  assert.equal(data.adoption.total, 1, 'delivery=failed 的记录不进采纳分母')
+})
+
+test('P0-2 回归：market-sync 校验防缺失版本与防同号旧包假绿', () => {
+  const packument = {
+    'dist-tags': { latest: '0.9.0' },
+    versions: {
+      '0.9.0': { version: '0.9.0', gitHead: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555' },
+    },
+    time: { '0.9.0': '2026-12-12T00:00:00.000Z' },
+  }
+  // 1) 目标版本 0.10.0 在 npm 不存在 → 必须失败
+  const absent = verifyNpmPublishedVersion(packument, '0.10.0', { localGitHead: 'ffff0000' })
+  assert.equal(absent.ok, false)
+  assert.ok(absent.reason.includes('absent'))
+
+  // 2) 忘记 bump（仍是 0.9.0），npm 上有旧同号包但 gitHead 与本地 HEAD 不同 → 拦截同号假绿
+  const staleSameVersion = verifyNpmPublishedVersion(packument, '0.9.0', {
+    localGitHead: '9999888877776666555544443333222211110000',
+  })
+  assert.equal(staleSameVersion.ok, false)
+  assert.ok(staleSameVersion.reason.includes('gitHead mismatch'))
+
+  // 3) 版本存在且 gitHead 一致 → 通过
+  const ok = verifyNpmPublishedVersion(packument, '0.9.0', {
+    localGitHead: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555',
+  })
+  assert.equal(ok.ok, true)
 })

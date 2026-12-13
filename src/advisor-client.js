@@ -125,17 +125,21 @@ export async function requestAdvisor(ctx, request) {
   const activity = request.activity
   activity?.onEvent('route-start')
   let payloadBytes = 0
+  let dispatched = false
   // 本次逻辑请求里每一次**物理派发**的预占句柄（首发 / 去图重试 / 换路重试）。
   // 句柄交回调用方：它要先记下实际用量，再统一结算（B4）。
   const reservations = []
   try {
     const result = await requestWithRetry(ctx, {
       ...request,
-      onDispatch(text) { payloadBytes = Buffer.byteLength(text, 'utf8') },
+      onDispatch(text) {
+        dispatched = true
+        payloadBytes = Buffer.byteLength(text, 'utf8')
+      },
       collectReservation(handle) { if (handle !== undefined) reservations.push(handle) },
     })
     activity?.finish(result)
-    return { ...result, payloadBytes, reservations }
+    return { ...result, payloadBytes, reservations, dispatched }
   } catch (error) {
     activity?.finish({ status: request.signal?.aborted ? (isPhaseTimeout(request.signal.reason) ? 'timeout' : 'cancelled') : 'failed' })
     // 重试前确认或第二次派发抛错时，必须立刻释放已收集的预占，避免永久泄漏并发槽。
@@ -284,7 +288,7 @@ async function dispatchOnce(ctx, request) {
   }
   const handle = reservation?.handle
   try {
-    const result = await dispatchBody(ctx, request)
+    const result = await dispatchBody(ctx, request, handle)
     // 句柄随结果交回调用方：结算要等实际用量记完，不能在这里释放。
     return handle === undefined ? result : { ...result, reservation: handle }
   } catch (error) {
@@ -294,7 +298,7 @@ async function dispatchOnce(ctx, request) {
   }
 }
 
-async function dispatchBody(ctx, request) {
+async function dispatchBody(ctx, request, reservationHandle) {
   const activity = request.activity
   const {
     provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
@@ -356,7 +360,7 @@ async function dispatchBody(ctx, request) {
       purpose: 'advisor',
       signal,
       // 以下三项只对 antigravity 适配器有意义；其它适配器不传未知字段。
-      ...observed ? { agyOnEvent: event => { observer.onEvent(event); activity?.onEvent('agy') } } : {},
+      ...observed ? { agyOnEvent: event => { observer.onEvent(event); activity?.onEvent('agy'); request.renewReservation?.(reservationHandle) } } : {},
       ...observed && routeTransport === 'cli' ? { agyTransport: 'cli' } : {},
       ...observed && routeSandbox === true ? { agySandbox: true } : {},
     })
@@ -375,6 +379,7 @@ async function dispatchBody(ctx, request) {
   try {
     for await (const chunk of stream) {
       activity?.onEvent(chunk)
+      request.renewReservation?.(reservationHandle)
       // 所有文本块共享上限；已有增量的块不再重复收录整块终值。
       if (chunk.type === 'text-delta' || (chunk.type === 'block-end'
         && chunk.block?.type === 'text' && !byIndex.has(chunk.index))) {

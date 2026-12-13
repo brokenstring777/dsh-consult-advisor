@@ -413,15 +413,18 @@ export function createTool(
           reviewProfile, advisorMode, outbound, signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,
-          // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）。
+          // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
+          // 预占 TTL 与请求超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
             ? runtime.reserveDispatch({
               sessionId,
               bytes: payload?.bytes,
               maxTokens: payload?.maxTokens,
               maxConcurrent: read().maxConcurrentPerProfile,
+              ttlMs: (read().requestTimeoutMs ?? 600000) + 60_000,
             })
             : { ok: true }),
+          renewReservation: handle => { runtime.renewDispatch?.(handle) },
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async signal => prepareOutbound(buildConversation((await loadSnapshot(agent.session, signal)).events).messages),
         })
@@ -498,6 +501,7 @@ export function createTool(
 
         const callMeta = {
           ...baseMeta,
+          dispatched: response.dispatched === true,
           payloadBytes: response.payloadBytes,
           edited: prepared.request.edited === true,
         }

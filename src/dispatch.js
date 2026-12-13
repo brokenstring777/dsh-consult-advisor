@@ -58,11 +58,13 @@ export function isUserDeclined(status, reason) {
 /** 首发与改稿共用确认时限；换路和去图重试受剩余请求时限约束。 */
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
-    versionCheck, reserve, settleReservation, activity,
+    versionCheck, reserve, settleReservation, renewReservation, activity,
+    requireConfirm = false, confirmNotice = '',
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
   const scope = DISPATCH_SCOPE_KEYS.map(key => config[key])
-  const original = config.confirmBeforeSend ? fingerprint(outbound) : undefined
+  const mustConfirm = config.confirmBeforeSend === true || requireConfirm === true
+  const original = mustConfirm ? fingerprint(outbound) : undefined
   const guard = target => {
     // 任务版本（轮号 / 人工代次 / 策略 epoch）与实际设置先过通道守卫：
     // 派发前最后一次机会作废这次介入，旧建议零送达。
@@ -90,8 +92,8 @@ export async function prepareDispatch(ctx, options) {
     }
     return guard(target)
   }
-  const ask = (target, active, notice = '') => requestConsent(ctx, {
-    agent, signal: active, notice, readOnly: notice !== '',
+  const ask = (target, active, notice = '', readOnly = false) => requestConsent(ctx, {
+    agent, signal: active, notice, readOnly,
     system: target.system, previewText: target.payloadText,
     route: {
       provider: target.provider, model: target.model, bytes: Buffer.byteLength(target.payloadText),
@@ -105,14 +107,14 @@ export async function prepareDispatch(ctx, options) {
     const blocked = guard(target)
     if (blocked || target.signal.aborted) return blocked ?? { status: 'cancelled' }
     if (original === undefined) return
-    const answer = await ask(target, target.signal, notice)
+    const answer = await ask(target, target.signal, notice, true)
     return answer.confirmed ? verify(target, target.signal) : declined(answer)
   }
   let request = Object.freeze({
     provider, model, mainModel, guard, confirmRetry,
-    // 物理派发的同步预占与兜底结算（B4）：由调用方按会话提供，
+    // 物理派发的同步预占、在途续期与兜底结算（B4）：由调用方按会话提供，
     // 每次派发（含换路重试）各占一条，句柄随结果交回调用方。
-    reserve, settleReservation, activity,
+    reserve, settleReservation, renewReservation, activity,
     system: buildAdvisorPolicy(reviewProfile, advisorMode),
     routeContract: config.routeContract, routeTransport: config.routeTransport,
     routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
@@ -127,7 +129,7 @@ export async function prepareDispatch(ctx, options) {
   if (original === undefined) return { request }
   const window = makePhaseSignal([signal], config.confirmationTimeoutMs ?? 120000, 'confirmation')
   try {
-    const answer = await ask(request, window.signal)
+    const answer = await ask(request, window.signal, confirmNotice, false)
     if (!answer.confirmed) return declined(answer)
     if (answer.editedText) {
       // 保留协议必需尾注（如 audit 的 stage / contract 槽位），避免改稿截断把契约一起切掉。
@@ -139,7 +141,7 @@ export async function prepareDispatch(ctx, options) {
       const edited = applyEditedPayload(answer.editedText, { ...config, requiredTail })
       if (edited.blocked) return { status: 'blocked_content', reason: 'edited_payload_contains_sensitive_content' }
       request = Object.freeze({ ...request, payloadText: edited.text, payloadTruncated: edited.truncated, edited: true })
-      const final = await ask(request, window.signal, edited.truncated ? '改稿已裁剪。' : '改稿已检查。')
+      const final = await ask(request, window.signal, edited.truncated ? '改稿已裁剪。' : '改稿已检查。', true)
       if (!final.confirmed) return declined(final)
     }
     return (await verify(request, signal)) ?? { request }

@@ -383,18 +383,25 @@ export function renderAuditOpinionText(parsed) {
 /**
  * 解析主模型对每条风险的**公开处置回执**。
  *
- * 只认按 id 明确写出的回执行；「主模型后来回复了」不算处置，没有回执的条目
- * 一律留在 `missing` 里（= 未说明处理 = 未决）。
+ * 只认按 id 明确写出的有效回执行；「主模型后来回复了」不算处置，没有有效回执的条目
+ * 一律留在 `missing` 里（= 未说明处理 = 未决）：
+ * - 处置理由为空 → 视为无效回执，留在未决；
+ * - 提供了 `refs=` 但其中包含不在实际证据包（`evidenceIds`）内的引用或为空 → 视为无效回执，留在未决。
  *
  * @param {string} text 主模型的回复正文。
- * @param {{riskIds?: readonly string[]}} [options] 本轮风险 id 集合。
- * @returns {{receipts: object[], missing: string[], unresolved: boolean}} 回执结果。
+ * @param {{riskIds?: readonly string[], evidenceIds?: readonly string[]}} [options] 本轮风险 id 与证据包合法证据号集合。
+ * @returns {{receipts: object[], missing: string[], invalid: object[], unresolved: boolean, openDisagreements: number}} 回执结果。
  */
 export function parseMainDisposition(text, options = {}) {
   const riskIds = (Array.isArray(options?.riskIds) ? options.riskIds : [])
     .filter(id => typeof id === 'string')
     .map(id => id.toUpperCase())
+  const hasEvidenceAllowlist = Array.isArray(options?.evidenceIds)
+  const allowedEvidence = hasEvidenceAllowlist
+    ? new Set(options.evidenceIds.filter(id => typeof id === 'string').map(id => id.trim()))
+    : null
   const receipts = new Map()
+  const invalid = new Map()
   for (const line of String(text ?? '').split(/\r?\n/)) {
     const match = DISPOSITION_RE.exec(line)
     if (match === null) continue
@@ -405,10 +412,12 @@ export function parseMainDisposition(text, options = {}) {
     const parts = String(match[3] ?? '').split('|').map(part => part.trim()).filter(part => part !== '')
     let reason = ''
     let refs = []
+    let sawRefsField = false
     let check = ''
     for (const part of parts) {
       const refsMatch = REFS_RE.exec(part)
       if (refsMatch !== null) {
+        sawRefsField = true
         refs = refsMatch[1].split(',').map(entry => entry.trim()).filter(entry => entry !== '')
         continue
       }
@@ -419,20 +428,42 @@ export function parseMainDisposition(text, options = {}) {
       }
       if (reason === '') reason = part
     }
+    if (reason.trim() === '') {
+      if (!invalid.has(id)) invalid.set(id, { id, action, problem: 'empty_reason', refs })
+      continue
+    }
+    if (sawRefsField) {
+      const badRefs = refs.length === 0 || refs.some(ref => !/^E\d+$/.test(ref) || (hasEvidenceAllowlist && !allowedEvidence.has(ref)))
+      if (badRefs) {
+        if (!invalid.has(id)) invalid.set(id, { id, action, problem: 'invalid_refs', refs })
+        continue
+      }
+    }
+    invalid.delete(id)
     receipts.set(id, { id, action, reason, refs, check })
   }
+  const validList = [...receipts.values()]
   const missing = riskIds.filter(id => !receipts.has(id))
-  return { receipts: [...receipts.values()], missing, unresolved: missing.length > 0 }
+  const openDisagreements = validList.filter(r => r.action === 'maintain' || r.action === 'defer').length
+  return {
+    receipts: validList,
+    missing,
+    invalid: [...invalid.values()].filter(entry => !receipts.has(entry.id)),
+    unresolved: missing.length > 0,
+    openDisagreements,
+  }
 }
 
 /**
- * 渲染处置回执（回执行用；缺回执必须写明「未说明处理」）。
- * @param {{receipts: object[], missing: string[]}} disposition 回执结果。
+ * 渲染处置回执（回执行用；缺有效回执必须写明「未说明处理」及无效原因，并单列未决分歧数）。
+ * @param {{receipts: object[], missing: string[], invalid?: object[]}} disposition 回执结果。
  * @returns {string} 可读正文。
  */
 export function renderDispositionText(disposition) {
   const receipts = Array.isArray(disposition?.receipts) ? disposition.receipts : []
   const missing = Array.isArray(disposition?.missing) ? disposition.missing : []
+  const invalidList = Array.isArray(disposition?.invalid) ? disposition.invalid : []
+  const invalidById = new Map(invalidList.map(item => [item.id, item]))
   const lines = []
   for (const receipt of receipts) {
     const parts = [`- ${receipt.id} ${receipt.action}`]
@@ -442,9 +473,20 @@ export function renderDispositionText(disposition) {
     lines.push(parts.join(' — '))
   }
   for (const id of missing) {
-    lines.push(`- ${id} not addressed — the main model did not state how it handled this item; it stays unresolved.`)
+    const rejected = invalidById.get(id)
+    if (rejected?.problem === 'empty_reason') {
+      lines.push(`- ${id} not addressed — the disposition receipt had an empty reason, so it stays unresolved.`)
+    } else if (rejected?.problem === 'invalid_refs') {
+      lines.push(`- ${id} not addressed — the disposition receipt cited refs outside the evidence pack, so it stays unresolved.`)
+    } else {
+      lines.push(`- ${id} not addressed — the main model did not state how it handled this item; it stays unresolved.`)
+    }
   }
   const total = receipts.length + missing.length
+  const openDisagreements = receipts.filter(r => r.action === 'maintain' || r.action === 'defer').length
+  if (openDisagreements > 0) {
+    lines.push(`Open disagreements (maintain/defer): ${openDisagreements} of ${total}.`)
+  }
   lines.push(`Unresolved: ${missing.length} of ${total}.`)
   return lines.join('\n')
 }

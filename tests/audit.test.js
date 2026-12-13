@@ -152,11 +152,14 @@ function makeCtx(reply, options = {}) {
     },
     logger: { info() {}, warn() {}, error() {} },
   }
-  if (options.consent !== undefined) {
+  const consentHandler = options.consent === undefined
+    ? async () => ({ answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] })
+    : options.consent
+  if (consentHandler !== null) {
     ctx.userQuestions = {
       async ask(input) {
         consentCalls.push(input)
-        return options.consent(input)
+        return consentHandler(input)
       },
     }
   }
@@ -1285,4 +1288,112 @@ test('边界·桥接拆包：dsh-agy-link 的 agy_tool 包裹 consult_advisor �
   assert.equal(summary.readonly, 1, 'agy_tool(read_file) 应归类为 readonly')
   assert.equal(summary.unknown, 0, '不得退化为 unknown')
   assert.equal(work.advisorSawAllWork, true, 'agy_tool(consult_advisor) 不递增工作量，覆盖态保持 true')
+})
+
+test('P0-1 回归：confirmBeforeSend=false 时 audit 仍强制整包预览确认；拒发或无确认入口均终止且不静默外发', async () => {
+  // 1) 新装默认 confirmBeforeSend=false，用户点「不发送」→ 终态 declined、零 LLM 派发、挂可见失败行。
+  const declinedEnv = setupWithEvents([...HISTORY, ...THIS_TURN], {
+    config: { confirmBeforeSend: false },
+    ctxOptions: {
+      consent: async () => ({ answers: [{ id: 'consult-advisor-send', selected: ['不发送'] }] }),
+    },
+  })
+  await declinedEnv.hook({ agent: declinedEnv.agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(declinedEnv.ctx.consentCalls.length, 1, '即使 confirmBeforeSend=false，audit 仍必须弹出确认卡')
+  assert.equal(declinedEnv.ctx.calls.length, 0, '用户拒绝后不得静默外发')
+  assert.equal(declinedEnv.auditState.statusOf(declinedEnv.session.id).terminal, 'declined')
+  assert.equal(declinedEnv.session.appended.length, 1, '拒绝后必须挂一条用户可见失败行')
+  assert.equal(declinedEnv.session.appended[0].message.source.outcome, 'failed')
+  assert.equal(declinedEnv.session.appended[0].message.source.channel, 'audit')
+  assert.ok(declinedEnv.session.appended[0].message.content[0].text.includes('ordinary turn-end review does not run as a fallback'))
+
+  // 2) 宿主无确认入口（userQuestions 缺失）→ 终态 not_confirmed，绝不静默外发。
+  const noUiEnv = setupWithEvents([...HISTORY, ...THIS_TURN], {
+    config: { confirmBeforeSend: false },
+    ctxOptions: { consent: null },
+  })
+  await noUiEnv.hook({ agent: noUiEnv.agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(noUiEnv.ctx.calls.length, 0, '无确认入口时绝不得回退为静默外发')
+  assert.equal(noUiEnv.auditState.statusOf(noUiEnv.session.id).terminal, 'not_confirmed')
+  assert.equal(noUiEnv.session.appended.length, 1)
+  assert.equal(noUiEnv.session.appended[0].message.source.outcome, 'failed')
+})
+
+test('P0-4 回归：三轮补充材料时仅首尾两条人工消息入包，遗漏计数在确认卡直接可见，且换主答不变包', async () => {
+  const events3Turns = [
+    userEvent('第1轮原始任务：评估抗凝方案', 'u-1'),
+    assistantEvent('第1轮主答'),
+    userEvent('第2轮补充材料：患者肌酐清除率 28 mL/min', 'u-2'),
+    assistantEvent('第2轮主答'),
+    userEvent('第3轮请求：按上述情况复核剂量', 'u-3'),
+    toolCallEvent('read', 'c-3', { path: '/labs/renal' }),
+    toolResultEvent('read', 'c-3', 'eGFR=28'),
+    assistantEvent('第3轮主答：正常给药'),
+  ]
+  const env = setupWithEvents(events3Turns, { config: { confirmBeforeSend: false } })
+  await env.hook({ agent: env.agent, turn: 3, signal: new AbortController().signal })
+
+  assert.equal(env.ctx.consentCalls.length, 1)
+  const cardQuestion = env.ctx.consentCalls[0].questions[0].question
+  assert.ok(cardQuestion.includes('首尾两条人工消息'), `确认卡应明示首尾两条人工消息范围，实际：${cardQuestion}`)
+  assert.ok(cardQuestion.includes('更早人工消息 1 条'), `确认卡应直接展示遗漏的中间人工消息计数，实际：${cardQuestion}`)
+
+  // 只换主答时入选证据与包版本保持不变。
+  const basePack = buildEvidencePack(buildConversation(events3Turns).messages, { privacyTier: 'full' })
+  const altEvents = [...events3Turns.slice(0, -1), assistantEvent('第3轮主答改写：减量一半')]
+  const altPack = buildEvidencePack(buildConversation(altEvents).messages, { privacyTier: 'full' })
+  assert.equal(altPack.version, basePack.version)
+  assert.equal(basePack.excluded.earlierUser, 1)
+})
+
+test('P1-3/P1-4 回归：理由为空或 refs 不在证据包内时不记 resolved 记未决；maintain/defer 暴露未决分歧数', async () => {
+  const riskIds = ['R1', 'R2', 'R3']
+  const evidenceIds = ['E1', 'E2', 'E3']
+  const parsed = parseMainDisposition([
+    '[audit-disposition] R1 accept | | refs=E2',
+    '[audit-disposition] R2 maintain | 指南支持维持 | refs=E99',
+    '[audit-disposition] R3 maintain | 基于 E2 维持原方案 | refs=E2 | check=复核表1',
+  ].join('\n'), { riskIds, evidenceIds })
+
+  assert.deepEqual(parsed.receipts.map(r => r.id), ['R3'], '空理由（R1）与包外引用（R2）均不得算有效回执')
+  assert.deepEqual(parsed.missing, ['R1', 'R2'])
+  assert.equal(parsed.unresolved, true)
+  assert.equal(parsed.openDisagreements, 1)
+  const rendered = renderDispositionText(parsed)
+  assert.ok(rendered.includes('R1 not addressed') && rendered.includes('empty reason'))
+  assert.ok(rendered.includes('R2 not addressed') && rendered.includes('outside the evidence pack'))
+  assert.ok(rendered.includes('Open disagreements (maintain/defer): 1 of 3'))
+
+  // 端到端：全部逐项给出有效回执但其中 R1 为 maintain、R2 为 defer → 摘要与 source 暴露 disagreed=2。
+  const env = setup()
+  await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+  env.observer(env.session, assistantEvent([
+    '[audit-disposition] R1 maintain | 结合 E2 临床上下文维持原结论 | refs=E2 | check=床旁复查',
+    '[audit-disposition] R2 defer | 待化验结果回传后再定 | refs=E3 | check=查肾功',
+  ].join('\n')))
+  env.observer(env.session, { type: 'turn/end', data: {} })
+
+  const dispMsg = env.session.appended[0].message
+  assert.equal(dispMsg.source.outcome, 'disposition')
+  assert.equal(dispMsg.source.unresolved, 0)
+  assert.equal(dispMsg.source.disagreed, 2)
+  assert.ok(dispMsg.source.summary.includes('disagreed=2'))
+  assert.equal(env.auditState.statusOf(env.session.id).terminal, 'resolved')
+  assert.equal(env.auditState.statusOf(env.session.id).openDisagreements, 2)
+})
+
+test('P1-5 回归：本轮曾咨询过顾问后即使又调新工具并改写回复，隔离口径仍须标 assisted_main', async () => {
+  const env = setupWithEvents([...HISTORY, ...THIS_TURN])
+  // 模拟主模型在本轮（THIS_TURN）先咨询了一次顾问并成功覆盖，随后又执行了一次新工具并改写主答。
+  env.runtime.noteConsultCovered(env.session)
+  env.runtime.recordSessionEvent(env.session, toolCallEvent('edit', 'c-after', { path: 'a.js' }), 100)
+  env.runtime.recordSessionEvent(env.session, toolResultEvent('edit', 'c-after', 'ok'), 100)
+  env.runtime.recordSessionEvent(env.session, assistantEvent('改写后的最新回复'), 100)
+  assert.equal(env.runtime.reviewWorkState(env.session).advisorSawAllWork, false, '有新工具与新答复后 advisorSawAllWork 已为 false')
+  assert.equal(env.runtime.reviewWorkState(env.session).consultedThisTurn, true, '但本轮确实咨询过顾问')
+
+  await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(env.agent.injected.length, 1)
+  const text = env.agent.injected[0].content[0].text
+  assert.ok(text.includes('Isolation: assisted_main.'), `隔离口径必须仍为 assisted_main，实际：${text}`)
 })

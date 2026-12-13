@@ -113,6 +113,7 @@ export function createAuditState(options = {}) {
       lastConsumedMessageId: undefined,
       packVersion: '',
       evidenceCount: 0,
+      evidenceIds: [],
       droppedEvidence: [],
       isolation: 'unknown',
       family: 'unknown',
@@ -121,6 +122,7 @@ export function createAuditState(options = {}) {
       opinion: undefined,
       riskIds: [],
       receipts: [],
+      invalidReceipts: [],
       deliveredAt: 0,
       turnEnded: false,
       finishedAt: 0,
@@ -204,6 +206,7 @@ export function createAuditState(options = {}) {
         evidenceCount: current.evidenceCount,
         riskCount: riskIds.length,
         unresolved: riskIds.filter(id => !addressed.has(id)).length,
+        openDisagreements: receipts.filter(r => r?.action === 'maintain' || r?.action === 'defer').length,
       }
     },
 
@@ -309,6 +312,7 @@ export function createAuditState(options = {}) {
       if (current === undefined) return
       if (typeof info?.packVersion === 'string') current.packVersion = info.packVersion
       if (Number.isFinite(info?.evidenceCount)) current.evidenceCount = Math.floor(info.evidenceCount)
+      if (Array.isArray(info?.evidenceIds)) current.evidenceIds = [...info.evidenceIds]
       if (Array.isArray(info?.droppedEvidence)) current.droppedEvidence = [...info.droppedEvidence]
       if (typeof info?.isolation === 'string') current.isolation = info.isolation
       if (typeof info?.family === 'string') current.family = info.family
@@ -317,7 +321,7 @@ export function createAuditState(options = {}) {
     /**
      * 意见已交付：把 A 存进本轮内存，并开始等主模型的逐项回执。
      * @param {string} sessionId 会话 id。
-     * @param {{opinion?: object, riskIds?: readonly string[], route?: string, decisionId?: string}} info 意见、风险 id、路由与决策 id。
+     * @param {{opinion?: object, riskIds?: readonly string[], evidenceIds?: readonly string[], route?: string, decisionId?: string}} info 意见、风险 id、证据号、路由与决策 id。
      */
     deliver(sessionId, info) {
       const current = records.get(keyOf(sessionId))
@@ -325,6 +329,7 @@ export function createAuditState(options = {}) {
       current.state = 'delivered'
       current.opinion = info?.opinion
       current.riskIds = Array.isArray(info?.riskIds) ? [...info.riskIds] : []
+      if (Array.isArray(info?.evidenceIds)) current.evidenceIds = [...info.evidenceIds]
       current.route = typeof info?.route === 'string' ? info.route : ''
       current.decisionId = typeof info?.decisionId === 'string' ? info.decisionId : ''
       current.deliveredAt = now()
@@ -333,10 +338,11 @@ export function createAuditState(options = {}) {
     /**
      * 累积主模型的处置回执（先到先得，同一 id 不被后来的回复覆盖）。
      * @param {string} sessionId 会话 id。
-     * @param {readonly object[]} receipts 回执。
-     * @returns {{complete: boolean}} 是否每条风险都已有回执。
+     * @param {readonly object[]} receipts 有效回执。
+     * @param {readonly object[]} [invalid] 无效回执（理由空或引用不在证据包内，供未决说明用）。
+     * @returns {{complete: boolean}} 是否每条风险都已有有效回执。
      */
-    noteReceipts(sessionId, receipts) {
+    noteReceipts(sessionId, receipts, invalid = []) {
       const current = records.get(keyOf(sessionId))
       if (current === undefined || current.state !== 'delivered') return { complete: false }
       const known = new Set(current.receipts.map(receipt => receipt.id))
@@ -345,6 +351,15 @@ export function createAuditState(options = {}) {
         if (typeof receipt.id !== 'string' || known.has(receipt.id)) continue
         known.add(receipt.id)
         current.receipts.push(receipt)
+      }
+      if (Array.isArray(invalid) && invalid.length > 0) {
+        const existingInvalid = new Map((current.invalidReceipts ?? []).map(item => [item.id, item]))
+        for (const item of invalid) {
+          if (item === null || typeof item !== 'object' || typeof item.id !== 'string') continue
+          if (known.has(item.id)) continue
+          if (!existingInvalid.has(item.id)) existingInvalid.set(item.id, item)
+        }
+        current.invalidReceipts = [...existingInvalid.values()].filter(item => !known.has(item.id))
       }
       return { complete: current.riskIds.every(id => known.has(id)) }
     },
