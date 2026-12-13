@@ -13,6 +13,19 @@ import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
 import { normalizeUsage } from './usage.js'
 import { estimateTokens } from './budget.js'
 
+function newTurnCounters() {
+  return {
+    calls: 0, dispatched: 0, delivered: 0, skipReason: 'none',
+    injected: 0, followed: 0, succeeded: 0, totalSteps: 0, solveSteps: [],
+  }
+}
+
+// 一次连续失败只提示一次。计数继续增长或附带工作量变化，不是新故障。
+function failureSignal(stuck) {
+  return stuck?.reasons?.filter(r => r.count >= 2 && (r.kind === 'consecutive_errors' || r.kind === 'test_failures'))
+    .map(r => r.kind).sort().join('|') || ''
+}
+
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
  * @param {string} phase 阶段名。
@@ -129,9 +142,9 @@ function newSessionState(now) {
     consultCoverage: null,
     reviewCoverage: null,
     // 实注 nudge 观测：仅在系统上下文实际返回非空提醒文本时置 active，避免靠 stuck 信号反推。
-    nudgeState: { task: '', injected: 0, followed: 0, active: false },
+    nudgeState: { active: false },
     // 本轮分母计数（含零调用回合），在 turn/end 落盘后清零。
-    turnCounters: { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' },
+    turnCounters: newTurnCounters(),
     // 失败提示去重：同一任务、同一原因只第一次算「首次可见」，其余合并成计数。
     // `task` 是人工输入代次——用户换了任务，冷却自然清零。
     failureNotice: { task: '', kind: '', count: 0 },
@@ -429,10 +442,11 @@ export function createRuntime(options = {}) {
         // 注意这里**不**动连续失败退避：非人工唤醒（schedule/webhook）不该重置退避。
         current.stepsSinceProactive = 0
         current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
-        current.turnCounters = { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' }
-        current.nudgeState = { task: taskKeyOf(current), injected: 0, followed: 0, active: false }
+        current.turnCounters = newTurnCounters()
+        current.nudgeState = { active: false }
       } else if (event.type === 'step/end') {
         current.stepsSinceProactive += 1
+        current.turnCounters.totalSteps += 1
       } else if (event.type === 'tool/call') {
         const rawCallArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
         const effective = unwrapToolCall(event.data?.name, rawCallArgs)
@@ -472,7 +486,7 @@ export function createRuntime(options = {}) {
           // 新任务：失败提示冷却、「用户不发」标记与实注 nudge 均归零。
           current.failureNotice = { task: '', kind: '', count: 0 }
           current.declined = { task: '', channel: '', reason: '' }
-          current.nudgeState = { task: taskKeyOf(current), injected: 0, followed: 0, active: false }
+          current.nudgeState = { active: false }
         } else if (kind === 'plugin:consult-advisor') {
           // 插件注入的 notice 不是人工输入，不重置工作计数（否则防环会失效）。
           current.stepsSinceProactive = 0
@@ -571,7 +585,9 @@ export function createRuntime(options = {}) {
      */
     stuckStateOf(session, config) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
-      return current?.stuck.evaluate(config) ?? null
+      const signal = current?.stuck.evaluate(config) ?? null
+      if (current?.nudgeState.signature && !failureSignal(signal)) current.nudgeState = { active: false }
+      return signal
     },
 
     /**
@@ -748,6 +764,7 @@ export function createRuntime(options = {}) {
         current.proactiveConsecutiveFailures = 0
         current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
         current.stuck.reset()
+        current.nudgeState = { active: false }
       }
       return current.strategyEpoch
     },
@@ -802,6 +819,7 @@ export function createRuntime(options = {}) {
       current.stepsSinceProactive = 0
       current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
       current.stuck.reset()
+      current.nudgeState = { active: false }
       // 恢复后清冷却：顾问真的答上来了，之前的失败提示不再压着同一原因的后续失败。
       current.failureNotice = { task: '', kind: '', count: 0 }
     },
@@ -810,7 +828,7 @@ export function createRuntime(options = {}) {
      * 记录一次系统上下文实际向主模型注入了卡住提醒（区别于仅命中检测器候选）。
      * @param {object} session 会话对象。
      */
-    noteStuckNudgeInjected(session) {
+    noteStuckNudgeInjected(session, stuck = undefined) {
       if (session === null || session === undefined || typeof session !== 'object') return
       let current = sessionLogs.get(session)
       if (!current) {
@@ -818,13 +836,11 @@ export function createRuntime(options = {}) {
         sessionLogs.set(session, current)
       }
       rememberSession(session.id, current)
-      const task = taskKeyOf(current)
-      if (!current.nudgeState || current.nudgeState.task !== task) {
-        current.nudgeState = { task, injected: 1, followed: 0, active: true }
-      } else {
-        current.nudgeState.injected += 1
-        current.nudgeState.active = true
-      }
+      const signature = failureSignal(stuck) || stuck
+      if (signature && signature === current.nudgeState.signature) return false
+      current.nudgeState = { signature, active: true }
+      current.turnCounters.injected += 1
+      return true
     },
 
     /**
@@ -835,7 +851,13 @@ export function createRuntime(options = {}) {
     wasStuckNudgeInjected(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       if (!current?.nudgeState) return false
-      return current.nudgeState.task === taskKeyOf(current) && current.nudgeState.active === true
+      return current.nudgeState.active === true
+    },
+
+    /** 仅在逻辑 solve 首次实际派发时取样，流式返回期间步数可能继续前进。 */
+    noteSolveDispatch(session) {
+      const counters = sessionLogs.get(session)?.turnCounters
+      if (counters && counters.solveSteps.length < 128) counters.solveSteps.push(counters.totalSteps)
     },
 
     /**
@@ -846,8 +868,8 @@ export function createRuntime(options = {}) {
     consumeStuckNudgeFollow(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       if (!current?.nudgeState) return false
-      if (current.nudgeState.task !== taskKeyOf(current) || current.nudgeState.active !== true) return false
-      current.nudgeState.followed += 1
+      if (!current.nudgeState.active) return false
+      current.turnCounters.followed += 1
       current.nudgeState.active = false
       return true
     },
@@ -866,7 +888,7 @@ export function createRuntime(options = {}) {
         sessionLogs.set(session, current)
       }
       rememberSession(session.id, current)
-      if (!current.turnCounters) current.turnCounters = { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' }
+      if (!current.turnCounters) current.turnCounters = newTurnCounters()
       if (current.turnCounters.calls === 0) current.turnCounters.skipReason = reason
     },
 
@@ -880,7 +902,9 @@ export function createRuntime(options = {}) {
       if (session === null || session === undefined || typeof session !== 'object') return false
       const current = sessionLogs.get(session)
       if (!current) return false
-      const counters = current.turnCounters ?? { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' }
+      const counters = current.turnCounters ?? newTurnCounters()
+      const strategy = meta.strategy || current.lastStrategy || undefined
+      const shadow = strategy === 'breakthrough' ? current.stuck.shadowSnapshot() : undefined
       const tools = current.turnTools ?? []
       const reply = current.turnReply ?? ''
       const deliveryClass = tools.length === 0 && reply === '' ? 'none' : classifyTurnDelivery(tools, reply)
@@ -891,14 +915,12 @@ export function createRuntime(options = {}) {
           : (counters.skipReason !== 'none'
             ? counters.skipReason
             : ((current.workTotal ?? 0) - (current.lastUserWork ?? 0) <= 0 ? 'no_work' : 'none')))
-      const nudge = current.nudgeState?.task === taskKeyOf(current)
-        ? current.nudgeState
-        : { injected: 0, followed: 0 }
+
       const ok = insights?.recordTurnSummary?.({
         sessionId: typeof session.id === 'string' ? session.id : '',
         turn: current.turn,
         humanGeneration: current.humanGeneration ?? 0,
-        strategy: meta.strategy || current.lastStrategy || undefined,
+        strategy,
         strategyEpoch: current.strategyEpoch ?? 0,
         calls: counters.calls,
         dispatched: counters.dispatched,
@@ -906,12 +928,24 @@ export function createRuntime(options = {}) {
         workTools: tools.length,
         mutatingTools: current.turnKinds?.mutating ?? 0,
         deliveryClass,
-        nudgeInjected: nudge.injected ?? 0,
-        nudgeFollowed: nudge.followed ?? 0,
+        nudgeInjected: counters.injected,
+        nudgeFollowed: counters.followed,
+        nudgeSucceeded: counters.succeeded,
+        totalSteps: counters.totalSteps,
+        firstSolveStep: counters.solveSteps[0],
+        solveSteps: counters.solveSteps,
+        ...(shadow && {
+          shadowScore: shadow.score,
+          shadowPeak: shadow.peak,
+          shadowSteps: shadow.steps,
+          shadowWeak: shadow.weak,
+          shadowStrong: shadow.strong,
+          shadowSignal: shadow.strong > 0 ? 'strong' : shadow.weak > 0 ? 'weak' : 'none',
+        }),
         declined: runtime.autoChannelDeclined(session),
         skipReason,
       }) ?? false
-      current.turnCounters = { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' }
+      current.turnCounters = newTurnCounters()
       return ok
     },
 
@@ -932,7 +966,7 @@ export function createRuntime(options = {}) {
         declined,
         declinedChannel: declined ? current.declined.channel : '',
         hasCoverage: current.consultCoverage !== null && current.consultCoverage.humanGeneration === (current.humanGeneration ?? 0),
-        nudgeInjected: current.nudgeState?.task === task ? (current.nudgeState.injected ?? 0) : 0,
+        nudgeInjected: current.turnCounters.injected,
       }
     },
 
@@ -1092,12 +1126,23 @@ export function createRuntime(options = {}) {
       if (typeof sessionId === 'string' && sessionId !== '') {
         const state = sessionById.get(sessionId)
         if (state) {
-          if (!state.turnCounters) state.turnCounters = { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' }
+          if (!state.turnCounters) state.turnCounters = newTurnCounters()
           if (!physicalOnly) state.turnCounters.calls += 1
           if (dispatched) state.turnCounters.dispatched += 1
           if (outcome === 'advice' || outcome === 'partial' || outcome === 'audit') state.turnCounters.delivered += 1
           const effectiveChannel = entry.channel
             ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool')
+          // 多批各块只计费用，时机与提醒跟进按逻辑会诊计一次。跨轮迟到的结果不认领本轮提醒。
+          const sameTurn = entry.turn === undefined || entry.turn === state.turn
+          const sameTask = entry.humanGeneration === undefined || entry.humanGeneration === state.humanGeneration
+          if (!physicalOnly && sameTurn && sameTask && effectiveChannel === 'tool' && dispatched) {
+            const counters = state.turnCounters
+            // 兼容直接记账的调用方；工具走首发回调，返回时不重复计步。
+            if (!entry.dispatchTracked && entry.protocol === 'solve' && counters.solveSteps.length < 128) {
+              counters.solveSteps.push(counters.totalSteps)
+            }
+            if (entry.nudgeFollowed === true && outcome === 'advice') counters.succeeded += 1
+          }
           if (!physicalOnly && dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
             state.lastConsultHumanGeneration = state.humanGeneration ?? 0
           }

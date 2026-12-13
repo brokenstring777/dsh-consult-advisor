@@ -156,12 +156,14 @@ test('信号1：工具调用数达阈值触发，且在同级锁存不每步刷�
   assert.ok(stuck16)
   assert.equal(stuck16.reasons.some(r => r.kind === 'tool_calls'), true)
   const text16 = stuckNudge(stuck16)
-  assert.ok(text16.includes('16 tool calls'))
+  assert.equal(stuck16.toolCalls, 16)
+  assert.equal(text16, '', '只有工作量时保留候选但静默')
 
   // 第 17 次仍返回同一个锁存引用/文本，避免 runtimeContext 每步重发
   tracker.observeEvent(callEvent(17, 'c17', 'read', { file_path: 'src/f17.js' }))
   tracker.observeEvent(resultEvent(17, 'c17', 'ok'))
   const stuck17 = tracker.evaluate(config)
+  assert.equal(stuck17, stuck16)
   assert.equal(stuckNudge(stuck17), text16)
 })
 
@@ -192,7 +194,8 @@ test('信号2：同一文件反复读写（含路径规范化与 apply_patch）�
   const churn = stuck.reasons.find(r => r.kind === 'file_churn')
   assert.ok(churn)
   assert.equal(churn.ops, 5)
-  assert.ok(stuckNudge(stuck).includes('src/build.js'))
+  assert.equal(churn.file, 'src/build.js')
+  assert.equal(stuckNudge(stuck), '', '只有文件反复读写时静默')
 })
 
 test('信号3：长时间未收敛（需同时满足步数）与连续无进展步数触发', () => {
@@ -327,7 +330,14 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
     onEvent(session, callEvent(i, `x${i}`, 'read', { file_path: `x${i}.js` }))
     onEvent(session, resultEvent(i, `x${i}`, 'ok'))
   }
-  assert.ok(nudgeCtx.text({ agent, modelSelection: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' } }).includes('consult_advisor'))
+  const context = { agent, modelSelection: { provider: 'workbuddy', model: 'deepseek-v4.1-flash' } }
+  assert.equal(nudgeCtx.text(context), '')
+  for (const step of [17, 18]) {
+    onEvent(session, callEvent(step, `v${step}`, 'pwsh', { command: 'npm test' }))
+    onEvent(session, resultEvent(step, `v${step}`, '1 failed'))
+    onEvent(session, stepEnd(step))
+  }
+  assert.ok(nudgeCtx.text(context).includes('consult_advisor'))
 })
 
 test('自测通过后未再改动代码时，收尾读取超阈值也不强制打断；再次改写后恢复检测', () => {  const clock = fakeClock()
@@ -460,4 +470,198 @@ test('B7 只读脚本非零退出不算验证失败；验证命令的非零退�
   runVerification(tracker, 4, 'v1', 'npm test', '[exit code: 1]')
   runVerification(tracker, 5, 'v2', 'npm test', '[exit code: 1]')
   assert.ok(tracker.evaluate(config)?.reasons.some(r => r.kind === 'test_failures'))
+})
+
+// --- Shadow S scoring ------------------------------------------------------
+
+test('影子验证结果：只接受实际验证器，明确终态才认可通过', async () => {
+  const { isShadowVerifier, verificationOutcome, explicitFailureCount } = await import('../src/stuck-detector.js')
+  assert.equal(typeof verificationOutcome, 'function')
+  for (const cmd of ['rg "npm test"', 'echo pytest', 'python report.py', 'node -e "console.log(1)"']) {
+    assert.equal(isShadowVerifier(cmd), false, cmd)
+  }
+  for (const cmd of ['npm test', 'node --test tests/q.test.js', 'python -m pytest', 'cargo check']) {
+    assert.equal(isShadowVerifier(cmd), true, cmd)
+  }
+  assert.equal(explicitFailureCount('Tests: 2 failed, 1 passed'), 2)
+  assert.equal(verificationOutcome(''), 'unknown')
+  assert.equal(verificationOutcome('still running'), 'unknown')
+  assert.equal(verificationOutcome('# pass 4\n# fail 0'), 'passed')
+  assert.equal(verificationOutcome('12 passed in 1.01s'), 'passed')
+  assert.equal(verificationOutcome('12 passed, 0 failed\n[exit code: 1]'), 'failed')
+  assert.equal(verificationOutcome('12 passed', true), 'failed')
+})
+
+function endShadowStep(tracker, step) {
+  tracker.observeEvent(stepEnd(step))
+  return tracker.shadowSnapshot()
+}
+
+test('影子评分公开纯数字快照，重复同一验证器失败给强信号 +4', () => {
+  const tracker = createSessionStuckTracker({ now: fakeClock().now })
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'sf1', 'npm test', '2 failed, 10 passed')
+  assert.deepEqual(endShadowStep(tracker, 1), { score: 0, peak: 0, weak: 0, strong: 0, steps: 1 })
+  runVerification(tracker, 2, 'sf2', 'npm test', '2 failed, 10 passed')
+  const snapshot = endShadowStep(tracker, 2)
+  assert.deepEqual(snapshot, { score: 4, peak: 4, weak: 0, strong: 1, steps: 2 })
+  for (const value of Object.values(snapshot)) assert.equal(typeof value, 'number')
+})
+
+test('影子评分弱负荷最多 +1，纯只读研究不会提醒', () => {
+  const tracker = createSessionStuckTracker({ now: fakeClock().now })
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  for (let step = 1; step <= 8; step += 1) {
+    tracker.observeEvent(callEvent(step, `read-${step}`, 'read', { file_path: `research/${step}.md` }))
+    tracker.observeEvent(resultEvent(step, `read-${step}`, 'source'))
+    const snapshot = endShadowStep(tracker, step)
+    assert.ok(snapshot.score <= 1)
+    assert.equal(snapshot.weak, 0)
+    assert.equal(snapshot.strong, 0)
+  }
+})
+
+test('影子评分负荷合计封顶 1；两个不同错误为 2，叠加负荷只计一次弱提醒', () => {
+  const clock = fakeClock()
+  const tracker = createSessionStuckTracker({ now: clock.now })
+  for (let step = 1; step <= 8; step += 1) {
+    clock.advance(30_000)
+    for (const id of ['q', 'r']) runVerification(tracker, step, id + step, 'rg "npm test"', '[exit code: 1]', true)
+    endShadowStep(tracker, step)
+  }
+  assert.deepEqual(tracker.shadowSnapshot(), { score: 1, peak: 1, weak: 0, strong: 0, steps: 8 })
+  runVerification(tracker, 9, 'first', 'npm test', 'FAIL one\n1 failed')
+  endShadowStep(tracker, 9)
+  runVerification(tracker, 10, 'other', 'npm test', 'FAIL two\n1 failed')
+  assert.deepEqual(endShadowStep(tracker, 10), { score: 3, peak: 3, weak: 1, strong: 0, steps: 10 })
+})
+
+test('影子评分：不同工作目录不合并验证器，冷却后新故障可再次弱提醒', () => {
+  const tracker = createSessionStuckTracker()
+  for (let i = 1; i <= 16; i++) tracker.observeEvent(callEvent(1, `q${i}`, 'grep', { pattern: 'test' }))
+  for (let i = 1; i <= 2; ++i) {
+    tracker.observeEvent(callEvent(i, `v${i}`, 'pwsh', { command: 'npm test', workdir: `dir${i}` }))
+    tracker.observeEvent(resultEvent(i, `v${i}`, 'FAIL first'))
+    endShadowStep(tracker, i)
+  }
+  assert.equal(tracker.shadowSnapshot().weak, 1)
+  assert.equal(tracker.shadowSnapshot().strong, 0)
+  for (let i = 3; i <= 7; ++i) assert.equal(endShadowStep(tracker, i).weak, 1)
+  runVerification(tracker, 8, 'other', 'pytest', 'FAIL other')
+  assert.equal(endShadowStep(tracker, 8).weak, 2)
+})
+
+test('影子评分：新来源打断盲重试，重复阅读最多加 1，不把检索错误当故障', () => {
+  const tracker = createSessionStuckTracker()
+  const read = step => {
+    tracker.observeEvent(callEvent(step, `r${step}`, 'read', { file_path: 'notes.md' }))
+    tracker.observeEvent(resultEvent(step, `r${step}`, 'new evidence'))
+    return endShadowStep(tracker, step)
+  }
+  runVerification(tracker, 1, 'first', 'npm test', '1 failed')
+  endShadowStep(tracker, 1)
+  read(2)
+  runVerification(tracker, 3, 'other', 'npm test', '1 failed')
+  assert.equal(endShadowStep(tracker, 3).score, 0)
+  for (let i = 4; i <= 11; ++i) read(i)
+  assert.deepEqual(tracker.shadowSnapshot(), { score: 1, peak: 1, weak: 0, strong: 0, steps: 11 })
+})
+
+test('影子评分：三步同目标修改为中信号，修改后失败集合扩大按强信号计一次', () => {
+  const tracker = createSessionStuckTracker()
+  runVerification(tracker, 1, 'v1', 'npm test', 'FAIL a\n1 failed')
+  endShadowStep(tracker, 1)
+  for (let i = 2; i <= 4; ++i) {
+    tracker.observeEvent(callEvent(i, `e${i}`, 'edit', { file_path: 'lib.js' }))
+    tracker.observeEvent(resultEvent(i, `e${i}`, 'done'))
+    endShadowStep(tracker, i)
+  }
+  assert.equal(tracker.shadowSnapshot().score, 2)
+  runVerification(tracker, 5, 'v2', 'npm test', 'FAIL a\nFAIL b\n2 failed')
+  assert.equal(endShadowStep(tracker, 5).score, 4)
+  runVerification(tracker, 6, 'v3', 'npm test', '12 passed, 0 failed')
+  assert.equal(endShadowStep(tracker, 6).score, 0)
+  assert.equal(endShadowStep(tracker, 7).score, 0)
+})
+
+test('同组失败指纹忽略耗时和顺序；缩减或通过只清自己，并对剩余故障扣 2 分', () => {
+  const tracker = createSessionStuckTracker()
+  const check = (step, command, text) => {
+    runVerification(tracker, step, `test-${step}`, command, text)
+    return endShadowStep(tracker, step).score
+  }
+  assert.equal(check(1, 'npm test', 'FAIL a\nFAIL b\n2 failed in 1s'), 0)
+  assert.equal(check(2, 'npm test', 'FAIL b\nFAIL a\n2 failed in 9s'), 4)
+  check(3, 'pytest', '1 failed in 1s')
+  assert.equal(check(4, 'pytest', '1 failed in 2s'), 8)
+  assert.equal(check(5, 'npm test', 'FAIL a\n1 failed'), 2)
+  assert.equal(check(6, 'npm test', '0 failed'), 2)
+  assert.equal(check(7, 'pytest', '1 failed in 3s'), 4)
+  assert.equal(check(8, 'pytest', '4 passed'), 0)
+})
+
+test('影子评分成功验证清除同指纹失败并扣除进展分', () => {
+  const tracker = createSessionStuckTracker({ now: fakeClock().now })
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'pf1', 'npm test', '1 failed, 11 passed')
+  endShadowStep(tracker, 1)
+  runVerification(tracker, 2, 'pf2', 'npm test', '1 failed, 11 passed')
+  assert.equal(endShadowStep(tracker, 2).score, 4)
+  runVerification(tracker, 3, 'pp3', 'npm test', '12 passed, 0 failed')
+  const snapshot = endShadowStep(tracker, 3)
+  assert.deepEqual(snapshot, { score: 0, peak: 4, weak: 0, strong: 1, steps: 3 })
+})
+
+test('影子评分：同一写入失败只按完成步累计，第九步淘汰最早证据，失败会诊不重置', () => {
+  const tracker = createSessionStuckTracker()
+  for (const step of [1, 2]) {
+    tracker.observeEvent({ type: 'step/start', data: { step } })
+    for (const id of ['a', 'b']) {
+      tracker.observeEvent(callEvent(step, id + step, 'edit', { file_path: 'src/missing.js' }))
+      tracker.observeEvent(resultEvent(step, id + step, 'old_string not found', true))
+    }
+    assert.equal(endShadowStep(tracker, step).score, step === 1 ? 0 : 4)
+  }
+  tracker.observeEvent(callEvent(3, 'bad', 'consult_advisor', {}))
+  tracker.observeEvent(resultEvent(3, 'bad', '[reason=provider_error]'))
+  for (let i = 3; i <= 8; i++) assert.equal(endShadowStep(tracker, i).score, 4)
+  assert.deepEqual(endShadowStep(tracker, 9), { score: 0, peak: 4, weak: 0, strong: 1, steps: 9 })
+})
+
+test('影子 reset 语义：成功会诊与 public reset 清窗口保留轮统计，真实用户消息清空轮统计', () => {
+  const tracker = createSessionStuckTracker()
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+  runVerification(tracker, 1, 'r1', 'npm test', '1 failed')
+  endShadowStep(tracker, 1)
+  runVerification(tracker, 2, 'r2', 'npm test', '1 failed')
+  assert.equal(endShadowStep(tracker, 2).strong, 1)
+  tracker.reset()
+  assert.deepEqual(tracker.shadowSnapshot(), { score: 0, peak: 4, weak: 0, strong: 1, steps: 2 })
+  runVerification(tracker, 3, 'r3', 'npm test', '1 failed')
+  endShadowStep(tracker, 3)
+  tracker.observeEvent({ type: 'user/message', data: { source: { kind: 'user' } } })
+  assert.deepEqual(tracker.shadowSnapshot(), { score: 0, peak: 0, weak: 0, strong: 0, steps: 0 })
+})
+
+test('影子评分五步冷却且每轮最多两次提醒；成功会诊清窗口但保留轮统计', () => {
+  const tracker = createSessionStuckTracker({ now: fakeClock().now })
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 1 } })
+
+  runVerification(tracker, 1, 'a1', 'npm test', '1 failed, 11 passed')
+  endShadowStep(tracker, 1)
+  runVerification(tracker, 2, 'a2', 'npm test', '1 failed, 11 passed')
+  assert.equal(endShadowStep(tracker, 2).strong, 1)
+
+  // 第二个故障源达到阈值也须等待五个已完成步。第三个故障源过了冷却也受预算约束。
+  for (let step = 3; step <= 13; step += 1) {
+    runVerification(tracker, step, `b${step}`, step < 9 ? 'npm run lint' : 'npm run check', '1 failed')
+    assert.equal(endShadowStep(tracker, step).strong, step < 7 ? 1 : 2)
+  }
+
+  tracker.observeEvent(callEvent(14, 'advisor', 'consult_advisor', { phase: 'stuck' }))
+  tracker.observeEvent(resultEvent(14, 'advisor', '[advisor — test]\nCheck X.'))
+  assert.deepEqual(tracker.shadowSnapshot(), { score: 0, peak: 8, weak: 0, strong: 2, steps: 13 })
+
+  tracker.observeEvent({ type: 'turn/start', data: { turn: 2 } })
+  assert.deepEqual(tracker.shadowSnapshot(), { score: 0, peak: 0, weak: 0, strong: 0, steps: 0 })
 })

@@ -13,6 +13,8 @@
  * 调用 `consult_advisor`、新人工消息或新一轮开始时清零重计。
  */
 
+import { createHash } from 'node:crypto'
+
 const FILE_READ_TOOLS = new Set(['read', 'read_file', 'read_image'])
 const FILE_WRITE_TOOLS = new Set(['write', 'edit', 'write_file', 'edit_file', 'apply_patch'])
 const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'shell', 'terminal', 'run_command'])
@@ -32,7 +34,7 @@ const TEST_FAIL_OUTPUT_RE = /^\s*(?:not ok \d+|FAIL\b|AssertionError\b|SyntaxErr
  * @param {string} text 工具输出文本。
  * @returns {number|undefined} 失败数；没有明确终态时返回 undefined。
  */
-function explicitFailureCount(text) {
+export function explicitFailureCount(text) {
   if (typeof text !== 'string' || text === '') return undefined
   let worst
   const take = raw => {
@@ -73,6 +75,134 @@ function verificationFailed(text, isError) {
 function verifierKeyOf(command) {
   const text = typeof command === 'string' ? command.replace(/\s+/g, ' ').trim().toLowerCase() : ''
   return text === '' ? 'verification:unknown' : `verification:${text}`
+}
+
+/** 影子评分和采纳追踪只认实际执行的验证器；查询命令和通用脚本不作证。 */
+export function isShadowVerifier(command) {
+  if (typeof command !== 'string' || /[;|&\r\n]/.test(command)) return false
+  const invocation = command.trim().replace(/^(?:npx|pnpm exec)\s+/i, '')
+  return invocation.search(VERIFICATION_CMD_RE) === 0
+}
+
+/** 区别于候选检测，空输出、后台排队、无终态的输出均不证明通过。 */
+export function verificationOutcome(text, isError = false) {
+  if (isError) return 'failed'
+  if (typeof text !== 'string') return 'unknown'
+  if (verificationFailed(text, false) || /^(?:✖|ℹ fail [1-9]|FAILED\b)/im.test(text)) return 'failed'
+  if (explicitFailureCount(text) === 0 || /\b[1-9]\d* passed\b|^\s*(?:\[exit code: 0\]|ℹ fail 0|# pass [1-9]\d*|0 problems|all tests passed)\s*$/im.test(text)) return 'passed'
+  return 'unknown'
+}
+
+function digest(value) {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+// 同数量也可能换了失败用例；以排序后的用例/错误标记为准，不把耗时和用例序号当变化。
+function failureSummary(text) {
+  const count = explicitFailureCount(text)
+  const markers = text.match(/^[ \t]*(?:not ok\b|FAIL(?:ED)?\b|✖|AssertionError\b|\w+Error:).*$/gim) ?? []
+  const names = markers.map(line => line.trim().replace(/^not ok \d+ - /i, '').replace(/\s*\([\d.]+m?s\)$/, '')).sort()
+  const fingerprint = digest(`${count}:${names.length ? names.join('\n') : count ?? text.trim()}`)
+  return { fingerprint, count }
+}
+
+// 影子窗口独立于 evaluate 的候选与锁存。只在 step/end 结算，按完成步而非宿主步号冷却。
+function createShadowScorer() {
+  const stats = { score: 0, peak: 0, weak: 0, strong: 0, steps: 0 }
+  const history = []
+  const reminded = new Set()
+  let lastReminder = -Infinity
+  const newStep = () => ({ outcomes: new Map(), sources: new Set(), writes: new Set(), fresh: false })
+  let pending = newStep()
+
+  function observeResult(meta, text, isError) {
+    for (const op of meta.fileOps) {
+      if (op.kind !== 'write') continue
+      const target = digest(op.signature)
+      if (isError) {
+        if (text.trim()) pending.outcomes.set(target, { fingerprint: digest(text.trim()) })
+      } else {
+        pending.writes.add(target)
+        if (pending.outcomes.has(target) || history.some(step => step.outcomes.get(target))) {
+          pending.outcomes.set(target, null)
+        }
+      }
+    }
+    if (meta.sourceKey && !isError) {
+      pending.sources.add(meta.sourceKey)
+      if (!history.some(step => step.sources.has(meta.sourceKey))) pending.fresh = true
+    }
+    if (!meta.shadowKey) return
+    const outcome = verificationOutcome(text, isError)
+    if (outcome === 'unknown') return
+    pending.outcomes.set(meta.shadowKey, outcome === 'passed' ? null : failureSummary(text))
+  }
+
+  function finish(toolCalls, elapsedMs) {
+    history.push(pending)
+    if (history.length > 8) history.shift()
+    pending = newStep()
+    stats.steps += 1
+    const previous = new Map()
+    const signals = new Map()
+    let lastError
+    let differentErrors = ''
+    let progress = false
+    let revision = 0
+    const writeCounts = new Map()
+    for (const step of history) {
+      if (step.writes.size) revision += 1
+      for (const key of step.writes) writeCounts.set(key, (writeCounts.get(key) ?? 0) + 1)
+      progress = step.fresh
+      if (step.fresh) {
+        previous.clear()
+        lastError = null
+        differentErrors = ''
+      }
+      for (const [key, failure] of step.outcomes) {
+        const prior = previous.get(key)
+        const improved = !failure || (failure.count > 0 && failure.count < prior?.count)
+        if (improved) {
+          progress = true
+          writeCounts.clear()
+        }
+        const expanded = failure && prior && revision > prior.revision && failure.count > prior.count
+        if (expanded || (failure && prior?.fingerprint === failure.fingerprint)) signals.set(key, failure.fingerprint)
+        else signals.delete(key)
+        const error = failure && `${key}:${failure.fingerprint}`
+        differentErrors = !improved && lastError && lastError !== error ? `${lastError}|${error}` : ''
+        lastError = error
+        previous.set(key, failure && { ...failure, revision })
+      }
+    }
+    const churn = [...writeCounts].find(([, count]) => count >= 3)?.[0]
+    const reading = history.filter(step => step.sources.size && !step.outcomes.size && !step.writes.size).length
+    const load = toolCalls >= 16 || reading >= 5 || (history.length === 8 && elapsedMs >= 180_000)
+    // 反复修改与复验失败可能同源；只取较高者。分别记住每个指纹，避免旧项出窗再提醒。
+    const medium = differentErrors || churn
+    const points = signals.size ? 4 * signals.size : medium ? 2 : 0
+    stats.score = Math.max(0, points + Number(load) - (progress ? 2 : 0))
+    stats.peak = Math.max(stats.peak, stats.score)
+    if (stats.score < 3 || stats.steps - lastReminder < 5 || stats.weak + stats.strong >= 2) return
+    const signatures = signals.size ? [...signals].map(([key, fingerprint]) => `${key}:${fingerprint}`) : [medium]
+    if (signatures.every(signature => reminded.has(signature))) return
+    for (const signature of signatures) reminded.add(signature)
+    lastReminder = stats.steps
+    if (stats.score === 3) stats.weak += 1
+    else stats.strong += 1
+  }
+
+  return {
+    observeResult,
+    finish,
+    snapshot: () => ({ ...stats }),
+    startStep() { pending = newStep() },
+    resetWindow() {
+      history.length = 0
+      pending = newStep()
+      stats.score = 0
+    },
+  }
 }
 
 /**
@@ -198,6 +328,8 @@ export function createSessionStuckTracker(options = {}) {
   let lastLatchedSignature = ''
   let lastLatchedResult = null
 
+  let shadow = createShadowScorer()
+
   function resetWindow(atMs = now()) {
     callMeta.clear()
     fileStats.clear()
@@ -213,6 +345,7 @@ export function createSessionStuckTracker(options = {}) {
     lastProgressAt = atMs
     lastLatchedSignature = ''
     lastLatchedResult = null
+    shadow.resetWindow()
   }
 
   function observeEvent(event) {
@@ -221,11 +354,13 @@ export function createSessionStuckTracker(options = {}) {
 
     if (event.type === 'turn/start') {
       currentStep = 0
+      shadow = createShadowScorer()
       resetWindow(atMs)
       return
     }
 
     if (event.type === 'user/message' && event.data?.source?.kind === 'user') {
+      shadow = createShadowScorer()
       resetWindow(atMs)
       return
     }
@@ -233,6 +368,7 @@ export function createSessionStuckTracker(options = {}) {
     if (event.type === 'step/start') {
       currentStep = typeof event.data?.step === 'number' ? event.data.step : (currentStep + 1)
       hasProgressInStep = false
+      shadow.startStep()
       return
     }
 
@@ -241,6 +377,7 @@ export function createSessionStuckTracker(options = {}) {
       if (hasProgressInStep) stepsSinceProgress = 0
       else stepsSinceProgress += 1
       hasProgressInStep = false
+      shadow.finish(toolCallsSinceReset, atMs - windowStartedAt)
       return
     }
 
@@ -306,6 +443,10 @@ export function createSessionStuckTracker(options = {}) {
           // 命令正文要留着：按验证器区分失败集合时要用（B7）。
           command,
           verifierKey: isVerification ? verifierKeyOf(command) : '',
+          sourceKey: fileOps.find(op => op.kind === 'read')?.signature ??
+            (['web_fetch', 'read_page'].includes(toolName) && typeof args.url === 'string' ? digest(args.url) : ''),
+          shadowKey: isCommand && isShadowVerifier(command)
+            ? digest(`${args.workdir ?? args.cwd ?? ''}\0${command.trim()}`) : '',
         })
       }
       return
@@ -332,8 +473,9 @@ export function createSessionStuckTracker(options = {}) {
         consecutiveErrors = 0
       }
 
+      const text = meta?.isVerification || (isError && meta?.fileOps.length) ? resultTextOf(message) : ''
+      if (meta) shadow.observeResult(meta, text, isError)
       if (meta?.isVerification) {
-        const text = resultTextOf(message)
         const key = meta.verifierKey !== undefined && meta.verifierKey !== ''
           ? meta.verifierKey
           : verifierKeyOf(meta.command)
@@ -468,6 +610,7 @@ export function createSessionStuckTracker(options = {}) {
   return {
     observeEvent,
     evaluate,
+    shadowSnapshot: () => shadow.snapshot(),
     consecutiveFailures: () => consecutiveErrors,
     reset: () => resetWindow(now()),
   }

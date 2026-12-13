@@ -22,6 +22,7 @@
 import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createBudgetGuard } from './budget.js'
 import { unwrapToolCall } from './conversation.js'
+import { isShadowVerifier, parseCallArgs, verificationOutcome } from './stuck-detector.js'
 import { PARTIAL_REASONS } from './advisor-protocol.js'
 import { createDecisionLog, dayKey, hashAdvice, isDispatchedDecision } from './decision-log.js'
 
@@ -36,10 +37,13 @@ const ALLOWED_NUDGE_EXPOSURE = new Set(['injected', 'candidate_only', 'none', 'u
 const ALLOWED_CONTEXT_MODES = new Set(['full', 'compact'])
 const ALLOWED_WORK_UNITS = new Set(['tools', 'activity'])
 
-function assistantHasText(event) {
+const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command', 'terminal', 'ops_bash'])
+
+function eventText(event) {
   const content = event?.data?.message?.content ?? event?.data?.content
-  if (!Array.isArray(content)) return undefined
-  return content.some(block => block?.type === 'text' && typeof block.text === 'string' && block.text.trim() !== '')
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
 }
 
 /**
@@ -306,9 +310,7 @@ export function createInsights(deps) {
   /**
    * 记录一次**用户主动忽略**某条顾问建议。
    *
-   * 语义与 `src/adoption.js` 的采纳结论对齐：用户点「忽略」= 这条建议**没有采纳**，
-   * 也就是采纳推断里的 `none` 结局（`RESPONSE.NONE`）——只不过来源不同：
-   * 推断是「没观察到采纳信号」，用户明说是「我不采纳」。后者是更强的事实。
+   * 用户点「忽略」是明确处置，汇总为 `ignored` 并优先于模型行为证据。
    *
    * 因此这里写一条**独立**的 `kind:'ignore'` 记录，而不是改写推断写出的 `response`：
    * 决策日志是**只追加**的，`response` 记录由采纳推断独占写入，用户动作另起一种
@@ -329,7 +331,7 @@ export function createInsights(deps) {
       id,
       decisionId,
       sessionId: typeof entry?.sessionId === 'string' ? entry.sessionId : '',
-      // 与采纳结论同一套词汇：用户明说没采纳 = none。
+      // 兼容历史 ignore 记录；报告按 kind 和 decisionId 单列 ignored。
       response: RESPONSE.NONE,
       ...entry?.route === undefined ? {} : { route: entry.route },
       day: dayKey(now()),
@@ -374,9 +376,9 @@ export function createInsights(deps) {
   }
 
   /**
-   * 记录一次采纳结论。
+   * 记录一次建议后的行为或明确处置。
    *
-   * @param {{id: string, response: string, sessionId?: string}} entry 结论。
+   * @param {{id: string, response: string, disposition?: string, sessionId?: string}} entry 结论。
    */
   const noteResponse = entry => {
     const config = readConfig() ?? {}
@@ -386,7 +388,8 @@ export function createInsights(deps) {
       kind: 'response',
       id: entry.id,
       ...entry?.sessionId === undefined ? {} : { sessionId: entry.sessionId },
-      response: entry?.response ?? RESPONSE.NONE,
+      response: entry?.response ?? RESPONSE.UNOBSERVED,
+      disposition: entry?.disposition,
     })
   }
 
@@ -413,6 +416,16 @@ export function createInsights(deps) {
       ...entry?.deliveryClass === undefined ? {} : { deliveryClass: entry.deliveryClass },
       nudgeInjected: entry?.nudgeInjected ?? 0,
       nudgeFollowed: entry?.nudgeFollowed ?? 0,
+      nudgeSucceeded: entry?.nudgeSucceeded,
+      totalSteps: entry?.totalSteps,
+      firstSolveStep: entry?.firstSolveStep,
+      solveSteps: entry?.solveSteps,
+      shadowScore: entry?.shadowScore,
+      shadowPeak: entry?.shadowPeak,
+      shadowSteps: entry?.shadowSteps,
+      shadowWeak: entry?.shadowWeak,
+      shadowStrong: entry?.shadowStrong,
+      shadowSignal: entry?.shadowSignal,
       declined: entry?.declined === true,
       skipReason: entry?.skipReason ?? 'none',
       day: dayKey(now()),
@@ -429,8 +442,7 @@ export function createInsights(deps) {
     const sessionId = typeof session?.id === 'string' ? session.id : undefined
     if (sessionId === undefined) return
     if (event?.type === 'user/message' && event.data?.source?.kind === 'user') {
-      // 用户发起新任务：上一任务未观察到采纳的建议立即结清为 none，
-      // 绝不把新任务里的写操作算成旧建议的采纳。
+      // 新任务开始前结清旧建议，并清空上一轮的验证基线。
       settleTurn(session)
       return
     }
@@ -438,16 +450,30 @@ export function createInsights(deps) {
       const rawArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
       const effective = unwrapToolCall(event.data?.name, rawArgs)
       if (effective.name === 'consult_advisor') return
-      for (const hit of adoption.observeToolCall(sessionId, effective.name, effective.args)) {
-        noteResponse({ id: hit.id, response: hit.response, sessionId })
+      const callId = event.data?.callId
+      const args = COMMAND_TOOLS.has(effective.name) ? parseCallArgs(effective.args) : undefined
+      const verifierKey = typeof callId === 'string' && isShadowVerifier(args?.command)
+        ? hashAdvice(JSON.stringify([effective.name, args.workdir, args.cwd, args.command.trim()])) : undefined
+      adoption.observeToolCall(sessionId, effective.name, effective.args, { callId, verifierKey })
+      return
+    }
+    if (event?.type === 'tool/result') {
+      const message = event.data?.message ?? event.data
+      const source = message?.source ?? event.data?.source
+      adoption.observeDisposition(sessionId, source)
+      const callId = source?.callId
+      if (adoption.hasCheck(sessionId, callId)) {
+        adoption.observeToolResult(sessionId, { callId, outcome: verificationOutcome(eventText(event), message.isError === true) })
       }
       return
     }
     if (event?.type === 'assistant/message') {
-      const hasText = assistantHasText(event)
-      for (const hit of adoption.observeAssistantMessage(sessionId, { hasText })) {
-        noteResponse({ id: hit.id, response: hit.response, sessionId })
-      }
+      const source = event.data?.message?.source ?? event.data?.source
+      adoption.observeAssistantMessage(sessionId, {
+        hasText: eventText(event).trim() !== '',
+        decisionId: source?.decisionId,
+        disposition: source?.disposition,
+      })
     }
   }
 
@@ -460,8 +486,7 @@ export function createInsights(deps) {
     const sessionId = typeof session?.id === 'string' ? session.id : undefined
     if (sessionId === undefined) return
     for (const record of adoption.settle(sessionId)) {
-      if (record.responded) continue
-      noteResponse({ id: record.id, response: RESPONSE.NONE, sessionId })
+      noteResponse({ id: record.id, response: record.response, disposition: record.disposition, sessionId })
     }
   }
 

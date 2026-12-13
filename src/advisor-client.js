@@ -179,6 +179,7 @@ export async function requestAdvisor(ctx, request) {
       onDispatch(text) {
         dispatched = true
         payloadBytes = Buffer.byteLength(text, 'utf8')
+        request.onPhysicalDispatch?.()
       },
       settleBeforeRetry(raw) {
         if (dispatched) {

@@ -82,7 +82,7 @@ test('P1-8 工具描述与参数 schema：不再写死 full(default) 或必看�
   assert.ok(!tool.description.includes('including tool results'), '描述不应与 summary 隐私档矛盾')
   assert.ok(tool.description.includes('privacy settings'))
   assert.ok(!tool.parameters.properties.context.description.includes('full (default)'), 'context 描述不应与 breakthrough 默认 compact 矛盾')
-  assert.ok(tool.parameters.properties.focus.description.includes('breakthrough'))
+  assert.match(tool.parameters.properties.focus.description, /breakthrough.*question.*tried.*expected.*evidence.*blind spot/i)
 })
 
 test('P1-8 旧桥接兼容与分阶段收紧：默认放行记 legacy_default，strictPhaseContract 零外发零扣额拦截', async () => {
@@ -295,6 +295,38 @@ test('P1-8 solve 不替代 audit：完成 solve 后已登记的 /advisor audit �
   assert.equal(auditState.statusOf(session.id).state, 'delivered')
 })
 
+test('未进入 stream 保留提醒；首次派发失败后手动重试成功不回填提醒，时机取派发点', async () => {
+  const cfg = normalizeConfig({ ...ROUTE, strategy: 'breakthrough', confirmBeforeSend: false, decisionLogEnabled: false }).config
+  const rows = []
+  const runtime = createRuntime({ insights: { recordTurnSummary: row => rows.push(row) } })
+  const session = { id: 'follow-dispatch', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
+  const agent = { session, model: { current: () => MAIN } }
+  const emit = event => runtime.recordSessionEvent(session, event, 100)
+  emit({ type: 'turn/start', data: { turn: 1 } })
+  emit(userMsg('Fix build'))
+  runtime.noteStuckNudgeInjected(session)
+  const ctx = makeLlmCtx()
+  const prepare = ctx.llm.prepareCall
+  const tool = createTool(ctx, () => cfg, runtime)
+  const ask = () => tool.execute({ phase: 'stuck', focus: 'Build fails twice' }, { agent, modelSelection: MAIN, signal: new AbortController().signal })
+  ctx.llm.prepareCall = async () => { throw new Error('offline') }
+  await ask()
+  assert.equal(runtime.wasStuckNudgeInjected(session), true, '准备路由失败未派发')
+  ctx.llm.prepareCall = async config => ({ config, async *stream() {
+    emit({ type: 'step/end', data: {} })
+    throw new Error('interrupted')
+  } })
+  await ask()
+  assert.equal(runtime.wasStuckNudgeInjected(session), false)
+  ctx.llm.prepareCall = prepare
+  await ask()
+  assert.equal(ctx.calls.length, 1)
+  runtime.flushTurnSummary(session)
+  assert.equal(rows[0].nudgeFollowed, 1)
+  assert.equal(rows[0].nudgeSucceeded, 0)
+  assert.deepEqual(rows[0].solveSteps, [0, 1])
+})
+
 test('P1-8 实注 nudge 与仅候选分离、采纳跨任务隔离、巡检 notice 明示非用户指令', async () => {
   const dir = makeDir()
   try {
@@ -340,8 +372,13 @@ test('P1-8 实注 nudge 与仅候选分离、采纳跨任务隔离、巡检 noti
     records = insights.decisionLog.readAll().filter(r => r.kind === 'decision')
     assert.equal(records[1].trigger, 'stuck_nudge')
     assert.equal(records[1].nudgeExposure, 'injected')
+    runtime.flushTurnSummary(session)
+    const observed = insights.decisionLog.readAll().find(r => r.kind === 'turn')
+    assert.equal(observed.nudgeFollowed, 1)
+    assert.equal(observed.nudgeSucceeded, 1)
+    assert.deepEqual(observed.solveSteps, [0, 0])
 
-    // 采纳隔离：空正文工具调用 assistant 消息不算 rewrite；新人工消息立刻把旧任务未回应建议结为 none。
+    // 采纳隔离：空正文工具调用不算回复；新人工消息立即把旧任务无信号建议结为 unobserved。
     const idFinal = insights.record({ sessionId: 's-adopt', channel: CHANNEL.FINAL_REVIEW, status: 'ok', outcome: 'advice', advice: 'Fix typo' })
     insights.observeEvent({ id: 's-adopt' }, assistantMsg(''))
     assert.equal(insights.decisionLog.readAll().filter(r => r.kind === 'response' && r.id === idFinal).length, 0, '无正文工具调用消息不算改写')
@@ -349,14 +386,15 @@ test('P1-8 实注 nudge 与仅候选分离、采纳跨任务隔离、巡检 noti
     insights.observeEvent({ id: 's-adopt' }, { type: 'tool/call', data: { name: 'agy_tool', arguments: { tool: 'write_file', path: 'unrelated.js' } } })
     const resp = insights.decisionLog.readAll().filter(r => r.kind === 'response' && r.id === idFinal)
     assert.equal(resp.length, 1)
-    assert.equal(resp[0].response, RESPONSE.NONE, '新任务里的写操作不得误算成旧建议采纳')
+    assert.equal(resp[0].response, RESPONSE.UNOBSERVED, '新任务里的写操作不得误算成旧建议采纳')
 
-    // agy_tool 包裹的写类调用在同任务内应正确识别为 write。
+    // agy_tool 包裹的写类调用在同任务内应正确识别为仅修改。
     const idTool = insights.record({ sessionId: 's-adopt', channel: CHANNEL.TOOL, status: 'ok', outcome: 'advice', advice: 'Patch bug' })
     insights.observeEvent({ id: 's-adopt' }, { type: 'tool/call', data: { name: 'agy_tool', arguments: { tool: 'edit_file', path: 'bug.js' } } })
+    insights.settleTurn({ id: 's-adopt' })
     const resp2 = insights.decisionLog.readAll().filter(r => r.kind === 'response' && r.id === idTool)
     assert.equal(resp2.length, 1)
-    assert.equal(resp2[0].response, RESPONSE.WRITE)
+    assert.equal(resp2[0].response, RESPONSE.MUTATED_UNVERIFIED)
 
     // 巡检 notice 正文明示非用户指令。
     const notice = buildProactiveNoticeMessage({ route: 'p/m', everySteps: 10, step: 10, advice: 'Check leak' })
