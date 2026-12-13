@@ -23,7 +23,7 @@ The direction of this plugin: **give any model combination an independent adviso
 - **Privacy tiers and image gates** (0.9.0): `privacyTier=summary` sends only user and assistant text turns; images have a master switch, a count cap and a per-image size cap.
 - **Truncation visibility** (0.9.0): per-message / tool-arg / anchor clipping, whole-message omission and edited-payload truncation are all declared in the payload or the result instead of happening silently.
 - **Explicit independent audit & reliability convergence** (0.10.0): adds `/advisor audit` explicit blind review (deterministic first/last + current-turn evidence pack, mandatory whole-pack confirmation preview, open disagreement visibility, and strict disposition receipt validation), unified dispatched-call budget accounting (single-process scope), and hardened evaluation metrics.
-- **Dynamic context budget, evidence coverage & output truncation handling** (0.11.0, unreleased): replaces fixed per-message clipping with request-scoped capacity budgeting, frozen evidence inventory & water-filling allocation, controlled opt-in multi-batch chunking, and configurable output truncation visibility.
+- **Dynamic context budget, evidence coverage & output truncation handling** (0.11.0): replaces fixed per-message clipping with request-scoped capacity budgeting, frozen evidence inventory & water-filling allocation, controlled opt-in multi-batch chunking, and configurable output truncation visibility.
 - Zero-dependency modular frontend and a full offline unit-test suite.
 
 ## Explicitly deferred (not in 0.11.0)

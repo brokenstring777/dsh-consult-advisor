@@ -99,7 +99,7 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 - **Config** (not exposed in the settings page yet — the defaults and a profile patch are the only ways to change it): `auditPolicy` (`off`|`explicit`, default `explicit`), `auditDepth` (fixed `blind` in the first version), `auditTemplate` (fixed `general` in the first version), `auditFamilyPolicy` (`require_verified_different`|`prefer_different`, default `prefer_different`; `require_verified_different` does not send when the lineage cannot be verified locally and closes as `family_unverified`), `auditTimeoutMs` (default `100000`) and `auditMarkTtlMs` (default `1800000`).
 - **Not in the first version**: the A2 verification request, cross-lineage constraints, domain templates and automatic queueing by risk.
 
-Status: 0.11.0 release candidate prepared on `main` (0.10.0 adds explicit blind audit and reliability/contract fixes; 0.11.0 adds dynamic context budget, evidence coverage, controlled multi-batch review and output truncation handling — unreleased).
+Status: 0.11.0 ready (0.10.0 adds explicit blind audit and reliability/contract fixes; 0.11.0 adds dynamic context budget, evidence coverage, controlled multi-batch review and output truncation handling).
 
 ## Three collaboration strategies
 
@@ -135,7 +135,7 @@ follow up or rewrite its reply; if the advisor finds nothing that must be fixed 
 
 Multi-batch evidence review is scoped to the active `tool` channel only. Set `multiBatchEnabled=true` to allow the planner to split required evidence when the single-payload budget cannot fit it; `maxBatchesPerReview` limits evidence batches to 1–16 (default `6`) and `maxChunkRetries` limits retries per failed evidence batch to 0–3 (default `1`). A synthesis call follows the evidence batches, so the plan preview reports both logical calls and worst-case physical dispatches, including configured fallback routes.
 
-A feasible multi-batch plan always requires one whole-plan confirmation, even when `confirmBeforeSend=false`. The preview binds the exact batch payloads, synthesis plan, route, clipping/omission metadata, retry limits and scope fingerprint; changed content, batch boundaries, count, route or relevant settings invalidate the approval. Decline, no answer, timeout or a missing confirmation surface produces a visible terminal result and zero dispatches. Ordinary single-payload tool calls retain the configured silent/confirmed behavior. Automatic turn-end and proactive reviews never inherit this switch: they remain single-payload and use their existing clipping/coverage reporting. If a batch fails or synthesis is truncated, coverage remains partial and the baseline does not advance.
+A feasible multi-batch plan always requires one whole-plan confirmation, even when `confirmBeforeSend=false`. The preview binds the exact batch payloads and boundaries, `planVersion`, planned call/retry/worst-case dispatch limits, image/truncation flags, and the route/scope guard; changed content, batch boundaries, count, route or relevant settings invalidate the approval. Decline, no answer, timeout or a missing confirmation surface produces a visible terminal result and zero dispatches. Ordinary single-payload tool calls retain the configured silent/confirmed behavior. Automatic turn-end and proactive reviews never inherit this switch: they remain single-payload and use their existing clipping/coverage reporting. If a batch fails or synthesis is truncated, coverage remains partial and the baseline does not advance.
 
 ## Core features
 

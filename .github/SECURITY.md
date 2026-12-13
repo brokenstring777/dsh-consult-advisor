@@ -6,6 +6,7 @@
 
 | Version | Supported |
 |---|---|
+| 0.11.x | ✅ |
 | 0.10.x | ✅ |
 | < 0.10 | ❌ |
 
@@ -42,7 +43,7 @@ The advisor model has **no tools, no read access, and no execution rights**; it 
 
 ### Multi-batch dispatch and confirmation
 
-Multi-batch planning is enabled only for the active `tool` channel. A feasible plan means one or more evidence-batch dispatches followed by a synthesis dispatch; `maxBatchesPerReview` and `maxChunkRetries` bound the plan, while configured fallback routes can multiply the physical dispatch count. Because the same evidence may leave the machine more than once, a feasible plan always requires one whole-plan confirmation even when ordinary confirmation is disabled. The confirmation fingerprint covers batch payloads and boundaries, synthesis inputs, route, clipping/omission metadata, retry limits and dispatch scope; a changed plan requires a fresh confirmation.
+Multi-batch planning is enabled only for the active `tool` channel. A feasible plan means one or more evidence-batch dispatches followed by a synthesis dispatch; `maxBatchesPerReview` and `maxChunkRetries` bound the plan, while configured fallback routes can multiply the physical dispatch count. Because the same evidence may leave the machine more than once, a feasible plan always requires one whole-plan confirmation even when ordinary confirmation is disabled. The confirmation hash covers the single-payload body, `planVersion` (binding the inventory version and chunk byte ranges/hashes), each batch's index/count and rendered payload, planned batch/call counts, retry and worst-case physical dispatch bounds, and image/truncation flags (`images`, `imagesDropped`, `imagesMissing`, `payloadTruncated`), while the dispatch guard verifies the active route, task version, and dispatch scope; any change to those payloads, plan bounds, or scope requires a fresh confirmation.
 
 Turn-end and proactive reviews are separate automatic channels and never inherit `multiBatchEnabled`; they remain single-payload and report clipped or partial coverage. A declined, unanswered, timed-out or unavailable confirmation surface produces a visible terminal result with zero dispatches. A single-payload tool request keeps the ordinary `confirmBeforeSend` behavior, and independent audit keeps its mandatory whole-pack confirmation.
 
