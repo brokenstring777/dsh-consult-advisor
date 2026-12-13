@@ -28,7 +28,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, 
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { advisorOutcome, classifyTurnEnd, summarize } from './arms-metrics.mjs'
+import { advisorOutcome, classifyTurnEnd, priceCostWithCacheWrite, summarize } from './arms-metrics.mjs'
 import { unwrapToolCall } from '../src/conversation.js'
 
 const args = process.argv.slice(2)
@@ -72,6 +72,18 @@ const ARMS = [
     advisor: false,
     patch: join(PROFILE_DIR, 'arms', 'arm-no-advisor.yml'),
     advisorHint: false,
+    selfCheckHint: false,
+  },
+  {
+    id: 'flash-plus',
+    label: 'F+ 等预算纯 Flash 自检',
+    provider: 'workbuddy',
+    model: 'deepseek-v4.1-flash',
+    effort: FLASH_EFFORT,
+    advisor: false,
+    patch: join(PROFILE_DIR, 'arms', 'arm-no-advisor.yml'),
+    advisorHint: false,
+    selfCheckHint: true,
   },
   {
     id: 'flash-advisor',
@@ -82,6 +94,18 @@ const ARMS = [
     advisor: true,
     patch: join(PROFILE_DIR, 'arms', 'arm-with-advisor.yml'),
     advisorHint: true,
+    selfCheckHint: false,
+  },
+  {
+    id: 'flash-advisor-random',
+    label: 'F1-rand 随机时机顾问对照',
+    provider: 'workbuddy',
+    model: 'deepseek-v4.1-flash',
+    effort: FLASH_EFFORT,
+    advisor: true,
+    patch: join(PROFILE_DIR, 'arms', 'arm-random-advisor.yml'),
+    advisorHint: false,
+    selfCheckHint: false,
   },
   {
     id: 'flash-proactive',
@@ -92,6 +116,7 @@ const ARMS = [
     advisor: true,
     patch: join(PROFILE_DIR, 'arms', 'arm-proactive.yml'),
     advisorHint: false,
+    selfCheckHint: false,
   },
   {
     id: 'strong',
@@ -102,8 +127,16 @@ const ARMS = [
     advisor: false,
     patch: join(PROFILE_DIR, 'arms', 'arm-no-advisor.yml'),
     advisorHint: false,
+    selfCheckHint: false,
   },
 ]
+
+/** F+ 臂等预算自检提示：不引入顾问，但显式允许投入额外自检与边界反证步骤。 */
+const SELF_CHECK_HINT = [
+  '',
+  '补充说明：在提交最终答案前，请主动做一轮独立的边界与反证自检：',
+  '逐条核对需求约束、写最小复现或边界单测验证最容易出错的假设；如发现漏洞，修正并重跑全部测试后再交付。',
+].join('\n')
 
 /**
  * 触发顾问的提示句（只加在 F1 臂）。
@@ -148,12 +181,22 @@ function readBuiltinPrices() {
       const at = text.indexOf(`key: "${key}"`)
       if (at < 0) return undefined
       const chunk = text.slice(at, at + 900)
-      const peak = /price:\s*\{[^}]*?input:\s*([0-9.]+),\s*cacheHit:\s*([0-9.]+),\s*output:\s*([0-9.]+)/s.exec(chunk)
-      const off = /offPeak:\s*\{[^}]*?input:\s*([0-9.]+),\s*cacheHit:\s*([0-9.]+),\s*output:\s*([0-9.]+)/s.exec(chunk)
+      const peak = /price:\s*\{[^}]*?input:\s*([0-9.]+),\s*cacheHit:\s*([0-9.]+)(?:,\s*cacheWrite:\s*([0-9.]+))?,\s*output:\s*([0-9.]+)/s.exec(chunk)
+      const off = /offPeak:\s*\{[^}]*?input:\s*([0-9.]+),\s*cacheHit:\s*([0-9.]+)(?:,\s*cacheWrite:\s*([0-9.]+))?,\s*output:\s*([0-9.]+)/s.exec(chunk)
       if (peak === null || off === null) return undefined
       return {
-        peak: { input: Number(peak[1]), cacheHit: Number(peak[2]), output: Number(peak[3]) },
-        offPeak: { input: Number(off[1]), cacheHit: Number(off[2]), output: Number(off[3]) },
+        peak: {
+          input: Number(peak[1]),
+          cacheHit: Number(peak[2]),
+          ...(peak[3] !== undefined ? { cacheWrite: Number(peak[3]) } : {}),
+          output: Number(peak[4]),
+        },
+        offPeak: {
+          input: Number(off[1]),
+          cacheHit: Number(off[2]),
+          ...(off[3] !== undefined ? { cacheWrite: Number(off[3]) } : {}),
+          output: Number(off[4]),
+        },
       }
     }
     const flash = read('flash')
@@ -173,12 +216,7 @@ let PRICES = null
  * @returns {number} 估算成本（CNY）。
  */
 function priceCost(usage, band) {
-  if (usage === null || usage === undefined || band === null || band === undefined) return undefined
-  const miss = usage.uncachedInputTokens ?? 0
-  const hit = usage.cacheReadTokens ?? 0
-  const out = usage.outputTokens ?? 0
-  if (!Number.isFinite(band.input) || !Number.isFinite(band.cacheHit) || !Number.isFinite(band.output)) return undefined
-  return (miss * band.input + hit * band.cacheHit + out * band.output) / 1e6
+  return priceCostWithCacheWrite(usage, band)
 }
 
 /**
@@ -516,17 +554,19 @@ async function main() {
         '',
         readme,
         ...(arm.advisorHint === true ? ['', ADVISOR_HINT] : []),
+        ...(arm.selfCheckHint === true ? ['', SELF_CHECK_HINT] : []),
       ].join('\n'),
     }
   })
 
   const arms = ONLY_ARMS.length > 0 ? ARMS.filter(a => ONLY_ARMS.includes(a.id)) : ARMS
-  // 每臂每题重复 REPS 次：单次运行的通过/失败是二值的，噪声极大，
-  // 单次结果不能用来比较两个臂。重复后用通过率比较。
+  // 按 (task, rep) 确定性轮换各臂顺序，消除同模型连续运行共享前缀缓存的单向偏差。
   const plan = []
-  for (const task of tasks) {
-    for (const arm of arms) {
-      for (let rep = 0; rep < REPS; rep += 1) plan.push({ task, arm, rep })
+  for (const [taskIdx, task] of tasks.entries()) {
+    for (let rep = 0; rep < REPS; rep += 1) {
+      const offset = arms.length > 0 ? (taskIdx + rep) % arms.length : 0
+      const rotated = [...arms.slice(offset), ...arms.slice(0, offset)]
+      for (const arm of rotated) plan.push({ task, arm, rep })
     }
   }
 
@@ -607,7 +647,9 @@ async function main() {
   console.table(Object.entries(summary.byTask).map(([task, entry]) => ({
     task,
     F0: entry.flash === undefined ? '-' : `${entry.flash.passRate * 100}% (${entry.flash.n}) ${fmtCost(entry.flash.costCny)}`,
+    'F+': entry['flash-plus'] === undefined ? '-' : `${entry['flash-plus'].passRate * 100}% (${entry['flash-plus'].n}) ${fmtCost(entry['flash-plus'].costCny)}`,
     F1: entry['flash-advisor'] === undefined ? '-' : `${entry['flash-advisor'].passRate * 100}% (${entry['flash-advisor'].n}) ${fmtCost(entry['flash-advisor'].costCny)} adv=${entry['flash-advisor'].advisor?.initiated ?? 0}/${entry['flash-advisor'].advisor?.delivered ?? 0}`,
+    'F1-rand': entry['flash-advisor-random'] === undefined ? '-' : `${entry['flash-advisor-random'].passRate * 100}% (${entry['flash-advisor-random'].n}) ${fmtCost(entry['flash-advisor-random'].costCny)} adv=${entry['flash-advisor-random'].advisor?.initiated ?? 0}/${entry['flash-advisor-random'].advisor?.delivered ?? 0}`,
     F2: entry['flash-proactive'] === undefined ? '-' : `${entry['flash-proactive'].passRate * 100}% (${entry['flash-proactive'].n}) ${fmtCost(entry['flash-proactive'].costCny)} adv=${entry['flash-proactive'].advisor?.initiated ?? 0}/${entry['flash-proactive'].advisor?.delivered ?? 0}`,
     S0: entry.strong === undefined ? '-' : `${entry.strong.passRate * 100}% (${entry.strong.n}) ${fmtCost(entry.strong.costCny)}`,
   })))
