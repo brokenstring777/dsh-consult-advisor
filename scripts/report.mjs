@@ -141,6 +141,10 @@ export function summarize(records) {
   let succeeded = 0
   let dispatchedCalls = 0
   let earlyExits = 0
+  let focusTooLongCount = 0
+  let focusTooLongToolCount = 0
+  let focusTooLongMaxActual = 0
+  let focusTooLongMaxExcess = 0
   let legacyDefault = 0
   let nudgeInjectedDecisions = 0
   let nudgeCandidateOnlyDecisions = 0
@@ -193,6 +197,16 @@ export function summarize(records) {
     }
     if (decision.dispatched === false) earlyExits += 1
     else dispatchedCalls += 1
+    if (decision.reason === 'focus_too_long') {
+      focusTooLongCount += 1
+      if (channel === 'tool') focusTooLongToolCount += 1
+      if (Number.isFinite(decision.focusLimit?.actualCodePoints)) {
+        focusTooLongMaxActual = Math.max(focusTooLongMaxActual, decision.focusLimit.actualCodePoints)
+      }
+      if (Number.isFinite(decision.focusLimit?.excessCodePoints)) {
+        focusTooLongMaxExcess = Math.max(focusTooLongMaxExcess, decision.focusLimit.excessCodePoints)
+      }
+    }
     if (decision.compat === 'legacy_default') legacyDefault += 1
     if (decision.nudgeExposure === 'injected') nudgeInjectedDecisions += 1
     else if (decision.nudgeExposure === 'candidate_only') nudgeCandidateOnlyDecisions += 1
@@ -410,6 +424,8 @@ export function summarize(records) {
     nudgeFollowed: 0,
     bySkipReason: {},
   }
+  const nudgeMaxBySession = new Map()
+  let nudgeFallbackTotal = 0
   for (const record of turnRecords) {
     turns.total += 1
     const calls = Number.isFinite(record?.calls) ? record.calls : 0
@@ -417,12 +433,23 @@ export function summarize(records) {
     if (calls <= 0) turns.zeroCall += 1
     else turns.withCalls += 1
     if (deliv > 0) turns.withDelivered += 1
-    if (Number.isFinite(record?.nudgeInjected)) turns.nudgeInjected += record.nudgeInjected
+    if (Number.isFinite(record?.nudgeInjected) && record.nudgeInjected >= 0) {
+      if (typeof record?.sessionId === 'string' && record.sessionId !== '') {
+        nudgeMaxBySession.set(
+          record.sessionId,
+          Math.max(nudgeMaxBySession.get(record.sessionId) ?? 0, record.nudgeInjected),
+        )
+      } else {
+        nudgeFallbackTotal += record.nudgeInjected
+      }
+    }
     if (Number.isFinite(record?.nudgeFollowed)) turns.nudgeFollowed += record.nudgeFollowed
     if (calls <= 0 && typeof record?.skipReason === 'string' && record.skipReason !== '' && record.skipReason !== 'none') {
       turns.bySkipReason[record.skipReason] = (turns.bySkipReason[record.skipReason] ?? 0) + 1
     }
   }
+  for (const maxVal of nudgeMaxBySession.values()) turns.nudgeInjected += maxVal
+  turns.nudgeInjected += nudgeFallbackTotal
 
   const finalReview = channels.finalReview ?? null
   return {
@@ -432,6 +459,13 @@ export function summarize(records) {
     succeeded,
     failed: decisions.length - succeeded,
     earlyExits,
+    focusTooLong: {
+      count: focusTooLongCount,
+      rate: decisions.length === 0 ? null : focusTooLongCount / decisions.length,
+      toolRate: (channels.tool?.calls ?? 0) === 0 ? null : focusTooLongToolCount / channels.tool.calls,
+      maxActualCodePoints: focusTooLongMaxActual,
+      maxExcessCodePoints: focusTooLongMaxExcess,
+    },
     compat: { legacyDefault },
     nudge: { injected: nudgeInjectedDecisions, candidateOnly: nudgeCandidateOnlyDecisions },
     turns,
@@ -511,6 +545,7 @@ export function renderMarkdown(data, file) {
     '|---|---|---|',
     `| 成功咨询 | ${data.succeeded} | status=ok |`,
     `| 失败咨询 | ${data.failed} | 其余全部 |`,
+    `| focus_too_long 早退 | ${data.focusTooLong?.count ?? 0}（${pct(data.focusTooLong?.rate ?? null)}） | focus 超限未派发早退次数 / 总记录决策数（占 tool 通道 ${pct(data.focusTooLong?.toolRate ?? null)}；最大实际 ${data.focusTooLong?.maxActualCodePoints ?? 0} / 超出 ${data.focusTooLong?.maxExcessCodePoints ?? 0} 码点） |`,
     `| NO_CONCERNS 率 | ${pct(data.noConcernsRate)} | 静默次数 / 成功次数 |`,
     `| 原始 advice 率 | ${pct(data.rawAdviceRate)} | 顾问自己给出建议的次数 / 成功次数（门限不影响这个口径） |`,
     `| 送达率（有效打回） | ${pct(data.deliveryRate)} | 真正交回主模型且未发生 delivery=failed / 已发起调用次数（${data.dispatchedCalls ?? data.decisions}） |`,

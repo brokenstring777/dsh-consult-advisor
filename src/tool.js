@@ -258,13 +258,34 @@ export function createTool(
         const actualCodePoints = countCodePoints(focusText)
         if (actualCodePoints > maxFocusCodePoints) {
           const excessCodePoints = actualCodePoints - maxFocusCodePoints
+          const focusLimit = {
+            actualCodePoints,
+            maxCodePoints: maxFocusCodePoints,
+            excessCodePoints,
+          }
+          const versionNow = agent?.session ? runtime.versionOf?.(agent.session) : undefined
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'not_applicable',
+            reason: 'focus_too_long',
+            focusLimit,
+            route,
+            proactive: false,
+            channel: 'tool',
+            dispatched: false,
+            strategy: config.strategy,
+            protocol,
+            phase,
+            ...(compat === undefined ? {} : { compat }),
+            contextMode,
+            ...(versionNow === undefined ? {} : {
+              humanGeneration: versionNow.humanGeneration,
+              strategyEpoch: versionNow.strategyEpoch,
+              ...(versionNow.turn === undefined ? {} : { turn: versionNow.turn }),
+            }),
+          })
           return buildResult('not_applicable', {
             reason: 'focus_too_long',
-            focusLimit: {
-              actualCodePoints,
-              maxCodePoints: maxFocusCodePoints,
-              excessCodePoints,
-            },
+            focusLimit,
             failureText: `focus 共 ${actualCodePoints} 个 Unicode 码点，超过上限 ${maxFocusCodePoints}（超出 ${excessCodePoints} 个），未发送给顾问，本轮没有给出意见。顾问已可直接读取会话转录，无需在 focus 中粘贴长段原文；请只保留核心问题、约束与定位指针，压缩至 ${maxFocusCodePoints} 码点以内后重发。`,
             route,
           })

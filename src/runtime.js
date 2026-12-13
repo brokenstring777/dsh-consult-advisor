@@ -1114,6 +1114,8 @@ export function createRuntime(options = {}) {
         channel: entry.channel
           ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool'),
         status: entry.status,
+        ...(entry.reason === undefined ? {} : { reason: entry.reason }),
+        ...(entry.focusLimit === undefined ? {} : { focusLimit: entry.focusLimit }),
         route: entry.route,
         verdict: entry.verdict,
         outcome,

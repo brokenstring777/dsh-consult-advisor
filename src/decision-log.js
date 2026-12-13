@@ -165,6 +165,7 @@ const LOG_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
 const LOG_PHASES = new Set(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide', 'review'])
 const LOG_TRIGGERS = new Set(['manual', 'stuck_nudge', 'periodic', 'final', 'proactive_fallback', 'explicit_audit'])
 const LOG_COMPAT = new Set(['legacy_default'])
+const LOG_DECISION_REASONS = new Set(['focus_too_long'])
 const LOG_NUDGE_EXPOSURE = new Set(['injected', 'candidate_only', 'none', 'unknown'])
 const LOG_CONTEXT_MODES = new Set(['full', 'compact'])
 const LOG_WORK_UNITS = new Set(['tools', 'activity'])
@@ -233,6 +234,16 @@ function normalizeInputTruncation(value) {
     if (bytes !== undefined) out[key] = bytes
   }
   return out
+}
+
+function normalizeFocusLimit(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out = {}
+  for (const key of ['actualCodePoints', 'maxCodePoints', 'excessCodePoints']) {
+    const count = nonNegInt(value[key])
+    if (count !== undefined) out[key] = count
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 const COVERAGE_STATUS_SET = new Set(COVERAGE_STATUSES)
@@ -305,6 +316,10 @@ export function sanitizeLogEntry(entry, ts) {
     if (channel !== undefined) out.channel = channel
     const status = enumOf(entry.status, LOG_STATUSES)
     if (status !== undefined) out.status = status
+    const reason = enumOf(entry.reason, LOG_DECISION_REASONS)
+    if (reason !== undefined) out.reason = reason
+    const focusLimit = normalizeFocusLimit(entry.focusLimit)
+    if (focusLimit !== undefined) out.focusLimit = focusLimit
     const outcome = enumOf(entry.outcome, LOG_OUTCOMES)
     if (outcome !== undefined) out.outcome = outcome
     if (Array.isArray(entry.partialReasons)) {
