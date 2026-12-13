@@ -137,6 +137,8 @@ function createCatalogBrowserHelpers(h) {
     var listItems = []
     if (catalog.status === 'loading' || (!remoteReady && catalog.status === 'idle')) {
       listItems.push(h('div', { key: '__loading__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.loading))
+    } else if (catalog.status === 'error' && catalog.error === 'no_remote') {
+      listItems.push(h('div', { key: '__not_ready__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuNotReady || t.menuEmpty))
     } else if (catalog.status === 'error') {
       listItems.push(h('div', { key: '__failed__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuFailed))
     } else if (catalog.status === 'ready' && models.length === 0) {

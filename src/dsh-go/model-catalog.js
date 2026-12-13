@@ -1,7 +1,9 @@
 /**
  * 宿主模型目录读取（引擎侧）。
  *
- * 桌面端的模型选择器读的是 `remote.session.modelCatalog()`（浏览器侧通道）；
+ * 桌面端的模型选择器读的是 `remote.models.catalog()`（浏览器侧通道；
+ * DSH 0.3.0-rc.1 起，模型目录由 `models` Remote 命名空间提供，旧的
+ * `remote.session.modelCatalog()` 已从 session 命名空间移除）；
  * 手机端 dsh-go 的原生表单只能画 schema 里声明的控件，拿不到浏览器通道，
  * 所以这里在**引擎侧**读同一份目录：宿主 `ctx.llm` 暴露了
  * `listProviders()`（同步）与 `listModels(provider)`（异步）。

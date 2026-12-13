@@ -165,17 +165,69 @@ function postReviewAction(payload) {
   })
 }
 
-function loadCatalogFromRemote(remote) {
-  if (remote === null || remote === undefined || remote.session === null || remote.session === undefined || typeof remote.session.modelCatalog !== 'function') {
+/**
+ * 找出承载模型目录方法的命名空间服务。
+ *
+ * 两种取法都试：`models` 命名空间既可能作为独立服务键（`ctx['remote.models']`）
+ * 注入，也可能挂在 `remote` 聚合服务下（`ctx.remote.models`）。谁先带
+ * `catalog` 方法就用谁。
+ *
+ * @param {object|undefined} remote `remote` 聚合服务。
+ * @param {object|undefined} namespace 独立注入的命名空间服务。
+ * @returns {object|undefined} 带 `catalog` 方法的命名空间，没有则 undefined。
+ */
+function resolveCatalogNamespace(remote, namespace) {
+  var candidates = []
+  if (namespace !== null && namespace !== undefined) candidates.push(namespace)
+  if (remote !== null && remote !== undefined) candidates.push(remote.models)
+  for (var index = 0; index < candidates.length; index += 1) {
+    var candidate = candidates[index]
+    if (candidate !== null && candidate !== undefined && typeof candidate.catalog === 'function') return candidate
+  }
+  return undefined
+}
+
+/**
+ * 读取宿主模型目录。
+ *
+ * DSH 0.3.0-rc.1 起，模型目录改由 `models` Remote 命名空间提供：
+ * `remote.models.catalog()` 取代已从 session 命名空间移除的
+ * `remote.session.modelCatalog()`。旧接口不存在时目录读取会**静默降级**
+ * 为空目录（插件自带 guard，不崩），所以这里必须把四种状态分开：
+ *
+ * - **有数据**：`{ groups: 非空, error: undefined }`
+ * - **真实空目录**：`{ groups: [], error: undefined }`——目录确实没有可用模型
+ * - **服务未就绪**：`{ groups: [], error: 'no_remote' }`——`models` 命名空间
+ *   还没挂上（或没有 `catalog` 方法），这是**可重试**的瞬态，不是失败
+ * - **调用异常失败**：`{ groups: [], error: 'catalog_failed' }`——宿主返回
+ *   `ok: false`、调用抛错、载荷结构非法，或所有 provider 都读取失败
+ *
+ * 0.3 的目录把「逐 provider 的读取失败」单列在 `failures` 里：
+ * 全部 provider 都失败时**不是**空目录，而是读取失败；部分 provider 失败
+ * 但仍有可用模型时**仍**按有数据处理（一个坏 provider 不该拖垮选择器）。
+ *
+ * @param {object} remote 客户端的 `remote` 聚合服务。
+ * @param {object} [namespace] 独立注入的 `models` 命名空间服务。
+ * @returns {Promise<{groups: object[], error: string|undefined}>} 目录与状态。
+ */
+function loadCatalogFromRemote(remote, namespace) {
+  var source = resolveCatalogNamespace(remote, namespace)
+  if (source === undefined) {
     return Promise.resolve({ groups: [], error: 'no_remote' })
   }
-  return remote.session.modelCatalog().then(function (response) {
+  return source.catalog().then(function (response) {
     if (response !== undefined && response !== null && response.ok === false) {
       return { groups: [], error: 'catalog_failed' }
     }
     var value = response !== undefined && response !== null && response.ok === true ? response.value : response
-    var groups = value !== undefined && value !== null && Array.isArray(value.groups) ? value.groups : []
-    return { groups: groups, error: undefined }
+    if (value === undefined || value === null || !Array.isArray(value.groups)) {
+      return { groups: [], error: 'catalog_failed' }
+    }
+    var failures = Array.isArray(value.failures) ? value.failures : []
+    if (value.groups.length === 0 && failures.length > 0) {
+      return { groups: [], error: 'catalog_failed' }
+    }
+    return { groups: value.groups, error: undefined }
   }, function () {
     return { groups: [], error: 'catalog_failed' }
   })
