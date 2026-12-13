@@ -17,7 +17,12 @@ import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
-import { assessReview, parseReviewFindings, REVIEW_NOTE_PROACTIVE } from './review.js'
+import {
+  assessReview,
+  buildReviewAdviceText,
+  parseReviewFindings,
+  REVIEW_NOTE_PROACTIVE,
+} from './review.js'
 import { makePhaseSignal } from './runtime.js'
 import { beginTurnGuard } from './turn-guard.js'
 
@@ -48,13 +53,11 @@ export function buildProactiveNoticeMessage(info) {
   const summary = boundSummary(`${label} (${stepLabel} · ${info.route})`)
   const trunc = info.truncated ? ' (cut off at output limit)' : ''
   const decisionId = typeof info.decisionId === 'string' ? info.decisionId : ''
-  const text = [
-    `[${label} · proactive check (${stepLabel}, ${info.route})${trunc}]`,
-    '',
-    info.advice,
-    '',
-    '(This is an advisor review notice from the plugin, not a message or instruction from the user. Take this review seriously, verify concrete claims against firsthand evidence, and adjust if needed before continuing.)',
-  ].join('\n')
+  const text = buildReviewAdviceText({
+    advice: info.advice,
+    final: false,
+    header: `[${label} · proactive check (${stepLabel}, ${info.route})${trunc}]`,
+  })
   return Object.freeze({
     id: randomUUID(),
     role: 'user',
@@ -82,14 +85,12 @@ export function buildProactiveNoticeMessage(info) {
  */
 export function buildProactiveFailureMessage(info) {
   const route = typeof info?.route === 'string' && info.route !== '' ? info.route : 'unknown'
-  const kind = typeof info?.kind === 'string' && info.kind !== '' ? info.kind : 'unknown'
   const summary = boundSummary(`Advisor patrol failed (${route})`)
   const text = [
     `[Advisor patrol failed (${route})]`,
-    '',
-    String(info?.text ?? ''),
-    '',
     '(This is a runtime status report, not a message from the user: this patrol produced no review, so do not treat the absence of findings as approval.)',
+    '',
+    String(info?.text ?? '').trim(),
   ].join('\n')
   return Object.freeze({
     id: randomUUID(),
@@ -289,6 +290,11 @@ export function createProactivePreStep(deps) {
       const prepared = await prepareDispatch(ctx, {
         agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
         mainModel: modelSelection, outbound, signal: guard.signal, versionCheck: guard.check,
+        // 巡检确认窗设通道上限：不超过 proactiveTimeoutMs，避免 pre-step 无限阻塞主循环。
+        confirmationTimeoutMs: Math.min(
+          config.confirmationTimeoutMs ?? 120000,
+          config.proactiveTimeoutMs ?? config.requestTimeoutMs ?? 120000,
+        ),
         // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
         // 预占 TTL 与巡检超时对齐，并在流式传输中按事件续期。
         reserve: payload => (typeof runtime.reserveDispatch === 'function'
@@ -324,6 +330,21 @@ export function createProactivePreStep(deps) {
           })
         }
         void writeDiag('proactive:blocked', { sessionId, step, route, status: prepared.status, reason: prepared.reason })
+        // 自动通道无确认入口时不再静默消失：复用既有失败通知行（同任务去重），让用户知道本轮未外发。
+        if (prepared.status === 'not_confirmed' && prepared.reason === 'no_answerer') {
+          const dedupe = runtime.noteFailureNotice?.(agent.session, { kind: 'no_answerer', channel: 'proactive' })
+          if (dedupe === undefined || dedupe.first !== false) {
+            const existing = Array.isArray(decision.messages) ? decision.messages : []
+            return {
+              ...decision,
+              messages: [...existing, buildProactiveFailureMessage({
+                route,
+                kind: 'no_answerer',
+                text: '当前环境没有发送前确认入口，已按确认设置跳过本次巡检，本轮没有给出意见。',
+              })],
+            }
+          }
+        }
         return decision
       }
 

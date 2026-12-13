@@ -30,6 +30,8 @@ export const REVIEW_ACTION_ROUTE_PATH = '/plugins/consult-advisor/review-action'
 
 /** 决策 id 的形状：`d-<base36 时间>-<base36 序号>`。 */
 const DECISION_ID_PATTERN = /^d-[0-9a-z]+-[0-9a-z]+$/
+const SESSION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
+const ROUTE_PATTERN = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._:@-]{1,128}$/
 
 /**
  * 校验一个决策 id。
@@ -41,6 +43,32 @@ export function normalizeDecisionId(value) {
   const trimmed = value.trim()
   if (trimmed === '' || trimmed.length > 64) return ''
   return DECISION_ID_PATTERN.test(trimmed) ? trimmed : ''
+}
+
+/**
+ * 校验 sessionId（允许空串，非空必须符合字符集与长度上限）。
+ * @param {unknown} value 原始值。
+ * @returns {{ok: boolean, value: string}} 校验结果。
+ */
+export function validateSessionId(value) {
+  if (value === undefined || value === null || value === '') return { ok: true, value: '' }
+  if (typeof value !== 'string') return { ok: false, value: '' }
+  const trimmed = value.trim()
+  if (trimmed === '') return { ok: true, value: '' }
+  return SESSION_ID_PATTERN.test(trimmed) ? { ok: true, value: trimmed } : { ok: false, value: '' }
+}
+
+/**
+ * 校验 route（允许空串，非空必须符合 `provider/model` 形状）。
+ * @param {unknown} value 原始值。
+ * @returns {{ok: boolean, value: string}} 校验结果。
+ */
+export function validateRouteShape(value) {
+  if (value === undefined || value === null || value === '') return { ok: true, value: '' }
+  if (typeof value !== 'string') return { ok: false, value: '' }
+  const trimmed = value.trim()
+  if (trimmed === '') return { ok: true, value: '' }
+  return ROUTE_PATTERN.test(trimmed) ? { ok: true, value: trimmed } : { ok: false, value: '' }
 }
 
 /**
@@ -61,8 +89,16 @@ export function handleReviewAction(deps, body) {
   if (decisionId === '') {
     return { ok: false, status: 'bad_request', reason: 'invalid_decision_id' }
   }
-  const sessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : ''
-  const route = typeof body?.route === 'string' ? body.route.trim() : ''
+  const sessionCheck = validateSessionId(body?.sessionId)
+  if (!sessionCheck.ok) {
+    return { ok: false, status: 'bad_request', reason: 'invalid_session_id' }
+  }
+  const routeCheck = validateRouteShape(body?.route)
+  if (!routeCheck.ok) {
+    return { ok: false, status: 'bad_request', reason: 'invalid_route' }
+  }
+  const sessionId = sessionCheck.value
+  const route = routeCheck.value
   const result = deps?.insights?.recordIgnore?.({
     sessionId,
     decisionId,

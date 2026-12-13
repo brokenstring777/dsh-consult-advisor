@@ -512,6 +512,13 @@ export function createFinalReviewHook(deps) {
           if (isUserDeclined(prepared.status, prepared.reason)) {
             runtime.noteUserDeclined?.(agent.session, { channel: 'finalReview', reason: prepared.reason })
             runtime.noteTurnSkipReason?.(agent.session, 'declined')
+          } else if (prepared.status === 'not_confirmed' && prepared.reason === 'no_answerer') {
+            // 无确认入口时复用既有失败通知行（已有同任务去重），避免用户把未外发误读成「无异议」。
+            noticeReviewFailure(runtime, agent, {
+              route,
+              kind: 'no_answerer',
+              text: '当前环境没有发送前确认入口，已按确认设置取消本次收尾复核，本轮没有给出意见。',
+            })
           }
           void writeDiag('final-review:blocked', { sessionId, turn, status: prepared.status, reason: prepared.reason })
           return

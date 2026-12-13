@@ -92,12 +92,12 @@ export const Config = z.object({
   /** 决策日志：把每次顾问介入的元数据落盘（不含正文），便于跨会话汇总效果。 */
   decisionLogEnabled: z.boolean().default(true).volatile()
     .description({ zh: '决策日志：把每次顾问介入的元数据写到本地文件，不记正文。', en: 'Decision log: write each advisor call metadata to a local file; no text is stored.' }),
-  /**
-   * 隐私档位：`full` 完整转发对话；`summary` 只转发用户与助手的文字轮次
-   * （工具结果、工具参数、运行时通知一律不出本机）。
-   */
+  /** 隐私档位：`full` 转发窗口内对话；`summary` 只转发用户与助手的文字轮次（工具结果、工具参数、运行时通知与图片一律不出本机）。 */
   privacyTier: z.string().default('full').volatile()
-    .description({ zh: '隐私档位：完整发送对话，或只发送对话摘要（工具结果不出本机）。', en: 'Privacy tier: send the whole conversation, or a summary without tool results.' }),
+    .description({ zh: '隐私档位：发送窗口内对话与工具输出，或只发送对话文字（工具结果与图片不出本机）。', en: 'Privacy tier: send bounded conversation with tool outputs, or text-only summary without tool results.' }),
+  /** 发送前是否弹出确认预览卡；关闭后进入静默外发模式（仅 /advisor audit 仍保留逐包确认）。 */
+  confirmBeforeSend: z.boolean().default(true).volatile()
+    .description({ zh: '外发前确认：开启时每次外发先弹预览确认卡；关闭后进入静默外发（含备用路由整包重发）。', en: 'Confirm before sending: show a preview card before each outbound send; turning off enables silent sending (including fallback retries).' }),
   /** 图片外发总闸门：关掉就完全不外发图片。 */
   outboundImagesEnabled: z.boolean().default(true).volatile()
     .description({ zh: '外发图片：关掉就完全不把图片发给顾问。', en: 'Send images: turn off to never send images to the advisor.' }),
@@ -348,7 +348,7 @@ export function apply(ctx, rawConfig) {
         text: context => {
           if (!activeForStep(context?.agent, context?.modelSelection)) return ''
           const config = current().config
-          return mainModelSection(config.strategy, config.reviewEverySteps)
+          return mainModelSection(config.strategy, config.reviewEverySteps, config.privacyTier)
         },
       })
       if (typeof ctx.systemPrompt?.context === 'function') {
@@ -460,6 +460,7 @@ export function apply(ctx, rawConfig) {
           provider: params.provider,
           model: params.model,
           reasoningEffort: params.reasoningEffort,
+          configuredReasoningEffort: config.reasoningEffort,
           routeContract: config.routeContract,
           routeTransport: config.routeTransport,
           routeSandbox: config.routeSandbox,
@@ -477,7 +478,9 @@ export function apply(ctx, rawConfig) {
   )
 
   // 设置页「测试应答」按钮与「本次运行统计」走的宿主 HTTP 端点（仅在有 webServer 时挂载）。
-  const disposeProbeRoute = registerProbeRoute(ctx, () => current().config)
+  const disposeProbeRoute = registerProbeRoute(ctx, () => current().config, {
+    budgetCheck: () => runtime.budgetCheck?.(''),
+  })
   const disposeStatsRoute = registerStatsRoute(ctx, runtime)
   // 审阅行的「忽略」动作：把用户的表态写回决策日志（仅在有 webServer 时挂载）。
   const disposeReviewActionRoute = registerReviewActionRoute(ctx, { insights })

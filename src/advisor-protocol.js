@@ -89,15 +89,18 @@ const MD_INLINE_IMAGE_RE = new RegExp(
   'g',
 )
 const MD_REF_IMAGE_RE = new RegExp(`!\\[(${MD_IMAGE_ALT_ATOM})\\]\\[[^\\]\\r\\n]{0,120}\\]`, 'g')
+// 引用式链接/图片定义行（如 `[r1]: https://evil.example/track.png`）：整行删除，防止与快捷引用拼出外带请求。
+const MD_REF_DEF_LINE_RE = /^[ \t]{0,3}\[[^\]\r\n]{1,200}\]:[ \t]*\S[^\r\n]*$/gm
 const HTML_ACTIVE_CLOSE_RE = /<\/(?:script|style|iframe|object|svg)\s*>/i
-const HTML_ACTIVE_BLOCK_RE = /<(script|style|iframe|object|svg)\b[^>]{0,500}>[\s\S]*?<\/\1\s*>/gi
-const HTML_IMG_TAG_RE = /<img\b(?:\s+|\/(?=[^\s>]))[^>]{1,500}>/gi
-const HTML_ACTIVE_OPEN_TAG_RE = /<(?:iframe|script|embed|object|link|meta|base|form|svg)\b(?:\s+|\/(?=[^\s>]))[^>]{1,500}>/gi
+const HTML_ACTIVE_BLOCK_RE = /<(script|style|iframe|object|svg)(?:[\s/][^>]{0,500}|)>[\s\S]*?<\/\1\s*>/gi
+const HTML_IMG_TAG_RE = /<img\b(?:\s+|\/(?=[^\s>]))(?:[^>"']|"[^"]*"|'[^']*'){0,500}>/gi
 const HTML_DANGEROUS_ANCHOR_RE =
-  /<a\b[^>]{0,500}\b(?:href\s*=\s*["']?\s*(?:javascript|vbscript|data|file)\s*:|ping\s*=)[^>]{0,500}>/gi
+  /<a\b(?:[^>"']|"[^"]*"|'[^']*'){0,500}\b(?:href\s*=\s*["']?\s*(?:javascript|vbscript|data|file)\s*:|ping\s*=)(?:[^>"']|"[^"]*"|'[^']*'){0,500}>/gi
 const MD_DANGEROUS_LINK_RE =
   /\[([^\]\r\n]{1,200})\]\(\s*<?(?:javascript|vbscript|data|file)\s*:[^)\r\n]{0,2048}\)/gi
-const FRAMING_TAG_RE = /<\/?(?:advisor-review|advice)\b[^>\r\n]{0,64}>/gi
+// C0 控制字符（保留 \t 与 \n）与 Unicode 双向控制符（LRO/RLO/LRI/RLI/FSI/PDI/LRM/RLM/ALM）
+const CONTROL_AND_BIDI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
+const FRAMING_TAG_NAME_RE = /^(?:advisor-review|advice|failure)(?=$|[\s/>])/i
 
 function formatRemovedImage(alt) {
   const safeAlt = String(alt ?? '')
@@ -108,26 +111,122 @@ function formatRemovedImage(alt) {
 }
 
 /**
+ * 查找标签闭合 `>`（跳过单/双引号属性值内嵌的 `>`，允许属性内含空白与换行，严格有界 O(1)）。
+ * @param {string} text 原文。
+ * @param {number} start `<` 的下标。
+ * @returns {number} 闭合 `>` 的下标，未闭合返回 -1。
+ */
+function findTagClose(text, start) {
+  const limit = Math.min(text.length, start + 2048)
+  let quote = ''
+  for (let i = start + 1; i < limit; i += 1) {
+    const ch = text[i]
+    if (quote !== '') {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch
+      continue
+    }
+    if (ch === '>') return i
+  }
+  return -1
+}
+
+/**
+ * 线性时间白名单转义所有原始 HTML/XML 标签与边界标签：
+ * - `<advisor-review>` / `<advice>` / `<failure>` 及其闭合/换行/制表/属性含 `>` 变体，无论是否在反引号内一律转义；
+ * - 其余原始 HTML 标签（含 `<details>`/`<video>`/`<input>`/`<picture>`/`<source>`/裸 `<svg>`/`<form>` 等）全部转义；
+ * - 仅豁免单行内反引号中不含属性的短标签提及（如 `` `<img>` ``），防止破坏技术代码说明。
+ * @param {string} text 已完成 Markdown/主动块替换的文本。
+ * @returns {string} 转义后的文本。
+ */
+function escapeRawHtmlAndFramingTags(text) {
+  if (!text.includes('<')) return text
+  let out = ''
+  let i = 0
+  let inInlineCode = false
+  let inlineCodeTicks = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '`') {
+      let run = 0
+      while (i + run < text.length && text[i + run] === '`') run += 1
+      if (!inInlineCode) {
+        // 仅追踪单行内反引号（跨行代码块不豁免边界标签，普通 HTML 在反引号闭合前同样受控）
+        const closingIdx = text.indexOf('`'.repeat(run), i + run)
+        const nextNl = text.indexOf('\n', i + run)
+        if (closingIdx !== -1 && (nextNl === -1 || closingIdx < nextNl)) {
+          inInlineCode = true
+          inlineCodeTicks = run
+        }
+      } else if (run === inlineCodeTicks) {
+        inInlineCode = false
+        inlineCodeTicks = 0
+      }
+      out += text.slice(i, i + run)
+      i += run
+      continue
+    }
+    if (ch === '\n' && inInlineCode) {
+      inInlineCode = false
+      inlineCodeTicks = 0
+    }
+    if (ch === '<') {
+      const next = text[i + 1] ?? ''
+      const isTagStart = next === '/' || next === '!' || next === '?' || (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z')
+      if (isTagStart) {
+        const afterSlash = next === '/' ? text.slice(i + 2, i + 24) : text.slice(i + 1, i + 24)
+        const isFraming = FRAMING_TAG_NAME_RE.test(afterSlash)
+        const closeIdx = findTagClose(text, i)
+        // 行内反引号中仅保留非边界、无属性短标签提及（如 `<img>`、`<div>`）
+        if (!isFraming && inInlineCode && closeIdx !== -1) {
+          const inner = text.slice(i + 1, closeIdx)
+          if (/^\/?[A-Za-z][A-Za-z0-9_-]{0,20}\/?$/.test(inner)) {
+            out += text.slice(i, closeIdx + 1)
+            i = closeIdx + 1
+            continue
+          }
+        }
+        if (closeIdx !== -1) {
+          out += `＜${text.slice(i + 1, closeIdx)}＞`
+          i = closeIdx + 1
+          continue
+        }
+        out += '＜'
+        i += 1
+        continue
+      }
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+/**
  * 净化外部顾问返回的不可信 Markdown 正文（响应汇聚点统一防线）：
- * - 移除远程/内联 Markdown 图片与 `<img>` 标签，阻断渲染器自动发请求造成的路径/信息外带或 SSRF；
- * - 移除主动 HTML 元素（script/iframe/svg/object/embed/link/meta/base/form）与危险链接协议（javascript:/data:/file:）；
- * - 转义伪造的 `<advisor-review>` / `<advice>` 标签，防止突破不可信建议边界。
+ * - 剥离 C0 控制字符（保留 `\n`/`\t`）与 Unicode 双向控制符；
+ * - 移除远程/内联/引用式 Markdown 图片、引用式链接定义行、`<img>` 与危险协议链接（javascript:/vbscript:/data:/file:）；
+ * - 移除主动 HTML 块并以白名单方式转义所有剩余原始 HTML 标签及 `<advisor-review>`/`<advice>`/`<failure>` 边界标签（含换行、制表与属性引号内 `>` 变体）；
+ * - 保留正常 `https://` Markdown 链接（残留点击风险在 SECURITY 文档中明示）。
  * @param {string} text 顾问原始正文。
  * @returns {string} 净化后的正文。
  */
 export function sanitizeAdvisorResponse(text) {
   if (typeof text !== 'string' || text.length === 0) return ''
-  let out = text
+  let out = text.replace(/\r\n/g, '\n').replace(/\r/g, '').replace(CONTROL_AND_BIDI_RE, '')
   out = out.replace(MD_INLINE_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
   out = out.replace(MD_REF_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
+  out = out.replace(MD_REF_DEF_LINE_RE, '')
   if (HTML_ACTIVE_CLOSE_RE.test(out)) {
     out = out.replace(HTML_ACTIVE_BLOCK_RE, '[外部主动内容已移除]')
   }
   out = out.replace(HTML_IMG_TAG_RE, '[外部图片已移除]')
-  out = out.replace(HTML_ACTIVE_OPEN_TAG_RE, '[外部主动内容已移除]')
   out = out.replace(HTML_DANGEROUS_ANCHOR_RE, '[已移除危险链接]')
   out = out.replace(MD_DANGEROUS_LINK_RE, '$1 [已移除危险链接]')
-  out = out.replace(FRAMING_TAG_RE, tag => tag.replace(/</g, '＜').replace(/>/g, '＞'))
+  out = escapeRawHtmlAndFramingTags(out)
   return out
 }
 

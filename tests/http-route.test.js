@@ -7,6 +7,8 @@ import {
   WRITE_RATE_MAX_REQUESTS,
   WRITE_RATE_WINDOW_MS,
   createRateLimiter,
+  isLoopbackAddress,
+  rejectIfUntrusted,
   sendRateLimited,
 } from '../src/http-route.js'
 import { PROBE_ROUTE_PATH, STATS_ROUTE_PATH, registerProbeRoute, registerStatsRoute } from '../src/probe.js'
@@ -142,7 +144,8 @@ test('registerReviewActionRoute：超限返回 429 且不写决策日志，窗�
     }
     const req = {
       method: 'POST',
-      headers: { origin: 'http://127.0.0.1:3000' },
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
       on(event, handler) {
         if (event === 'data') handler(Buffer.from(JSON.stringify({ action: 'ignore', decisionId: 'd-a-1' })))
         if (event === 'end') handler()
@@ -216,6 +219,7 @@ test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活
   }
   const req = {
     method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
     headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
     on(event, fn) {
       if (event === 'data') fn(Buffer.from('{}'))
@@ -278,6 +282,7 @@ test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After�
     }
     const req = {
       method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
       headers,
       on(event, fn) {
         if (trackBodyRead) bodyRead = true
@@ -308,6 +313,171 @@ test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After�
   assert.equal(limited.body.reason, 'rate_limited')
   assert.equal(limited.bodyRead, false, '超限必须在读 body 之前拦截')
   assert.ok(Number(limited.headers['Retry-After']) >= 1, '429 必须附带有效的 Retry-After 头')
+
+  dispose()
+})
+
+test('安全审查回归 #6：HTTP 回退校验强制对端回环、缺失 Host 拒绝、app:// scheme 收窄', () => {
+  // 对端回环地址校验：127/8、::1、::ffff:127.* 放行；公网/内网非回环一律拒绝
+  assert.equal(isLoopbackAddress('127.0.0.1'), true)
+  assert.equal(isLoopbackAddress('127.42.1.9'), true)
+  assert.equal(isLoopbackAddress('::1'), true)
+  assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), true)
+  assert.equal(isLoopbackAddress('10.0.0.5'), false)
+  assert.equal(isLoopbackAddress('192.168.1.2'), false)
+  assert.equal(isLoopbackAddress('::ffff:192.168.1.2'), false)
+
+  // 非回环对端地址即使伪造回环 Host/Origin 也必须 403
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '10.0.0.9' },
+    headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+  }), 403)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'GET',
+    socket: { remoteAddress: '192.168.1.10' },
+    headers: { host: '127.0.0.1:3000' },
+  }), 403)
+
+  // 取不到对端地址时拒绝写端点（fail-closed）
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+  }), 403)
+
+  // Host 缺失必须拒绝
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'GET',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: {},
+  }), 403)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { origin: 'http://127.0.0.1:3000' },
+  }), 403)
+
+  // app:// scheme 收窄：拒绝任意外域 app://evil.example，放行合法本地应用 origin
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000', origin: 'app://evil.example' },
+  }), 403)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '::ffff:127.0.0.1' },
+    headers: { host: 'localhost:3000', origin: 'dsh-app://localhost' },
+  }), undefined)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '::1' },
+    headers: { host: '[::1]:3000', origin: 'app://dsh' },
+  }), undefined)
+})
+
+test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与限长校验、inFlight 同步占位防并发读体', async () => {
+  let registeredRoute
+  let clock = 1_700_000_000_000
+  let prepareCalls = 0
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      async prepareCall() {
+        prepareCalls += 1
+        return {
+          config: {},
+          stream: async function* () {
+            yield { type: 'text-delta', index: 0, text: 'OK' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('webServer')) {
+        cb({ webServer: { register(route) { registeredRoute = route; return () => {} } } })
+      }
+    },
+  }
+  const dispose = registerProbeRoute(ctx, () => ({
+    provider: 'custom-gpt',
+    model: 'gpt-6.2-sol',
+    reasoningEffort: 'medium',
+    fallbackRoute: '',
+    routeContract: 'allow-unverified',
+    routeTransport: '',
+    routeSandbox: false,
+  }), { now: () => clock, rateMax: 10, rateWindowMs: 60_000, dailyMax: 2 })
+
+  const post = async bodyObj => {
+    let statusCode = 0
+    let raw = ''
+    const res = {
+      writableEnded: false,
+      on() {},
+      off() {},
+      writeHead(code) { statusCode = code },
+      end(chunk) { raw = chunk ?? ''; this.writableEnded = true },
+    }
+    const req = {
+      method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+      on(event, fn) {
+        if (event === 'data') fn(Buffer.from(JSON.stringify(bodyObj)))
+        if (event === 'end') fn()
+      },
+    }
+    await registeredRoute.handler(req, res)
+    return { statusCode, body: JSON.parse(raw) }
+  }
+
+  // 1) 非法/超长 reasoningEffort 必须拒绝且不消耗上游调用
+  const badEffort = await post({ reasoningEffort: 'arbitrary-injected-effort' })
+  assert.equal(badEffort.statusCode, 400)
+  assert.equal(badEffort.body.reason, 'invalid_reasoning_effort')
+  const longEffort = await post({ reasoningEffort: 'x'.repeat(64) })
+  assert.equal(longEffort.statusCode, 400)
+  assert.equal(prepareCalls, 0)
+
+  // 2) inFlight 同步占位：第一发尚未发完 body 时，第二发并发进来必须立刻返回 429 probe_in_progress
+  let releaseFirstBody
+  let firstStatus = 0
+  let firstRaw = ''
+  const slowReq = {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+    on(event, fn) {
+      if (event === 'end') releaseFirstBody = fn
+      if (event === 'data') {
+        setTimeout(() => fn(Buffer.from('{"reasoningEffort":"high"}')), 0)
+      }
+    },
+  }
+  const slowRes = {
+    writableEnded: false,
+    on() {},
+    off() {},
+    writeHead(code) { firstStatus = code },
+    end(chunk) { firstRaw = chunk ?? ''; this.writableEnded = true },
+  }
+  const p1 = registeredRoute.handler(slowReq, slowRes)
+  const concurrent = await post({ reasoningEffort: 'high' })
+  assert.equal(concurrent.statusCode, 429)
+  assert.equal(concurrent.body.reason, 'probe_in_progress')
+  await new Promise(resolve => setTimeout(resolve, 10))
+  releaseFirstBody()
+  await p1
+  assert.equal(firstStatus, 200)
+  assert.equal(JSON.parse(firstRaw).ok, true)
+
+  // 3) 独立日上限（dailyMax=2）：再成功 1 次后第 3 次返回 429 probe_daily_limit
+  const ok2 = await post({ reasoningEffort: 'low' })
+  assert.equal(ok2.statusCode, 200)
+  const dailyBlocked = await post({ reasoningEffort: 'low' })
+  assert.equal(dailyBlocked.statusCode, 429)
+  assert.equal(dailyBlocked.body.reason, 'probe_daily_limit')
 
   dispose()
 })

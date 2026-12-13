@@ -32,18 +32,32 @@ function isAdvisorReviewMessageEvent(event) {
 
 function extractAdviceBody(text) {
   if (typeof text !== 'string') return ''
-  var openAdvice = text.indexOf('<advice>')
-  var closeAdvice = text.lastIndexOf('</advice>')
-  if (openAdvice !== -1 && closeAdvice > openAdvice) {
-    return text.slice(openAdvice + 8, closeAdvice).trim()
+  // 与服务端边界净化保持同一口径：匹配首个开标签与最后一个闭合标签（允许闭合标签含空白/换行）。
+  var openMatch = /<advice(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/i.exec(text)
+  if (openMatch) {
+    var bodyStart = openMatch.index + openMatch[0].length
+    var closeRe = /<\/advice\s*>/gi
+    var lastClose = -1
+    var m
+    while ((m = closeRe.exec(text)) !== null) {
+      if (m.index >= bodyStart) lastClose = m.index
+    }
+    if (lastClose >= bodyStart) {
+      return text.slice(bodyStart, lastClose).trim()
+    }
   }
   var trimmed = text.trim()
   if (trimmed.indexOf(ADVISOR_REVIEW_OPENING_TAG) === 0) {
     trimmed = trimmed.slice(ADVISOR_REVIEW_OPENING_TAG.length)
   }
-  var closeReview = trimmed.lastIndexOf(ADVISOR_REVIEW_CLOSING_TAG)
-  if (closeReview !== -1) {
-    trimmed = trimmed.slice(0, closeReview)
+  var closeReviewRe = /<\/advisor-review\s*>/gi
+  var lastReviewClose = -1
+  var rm
+  while ((rm = closeReviewRe.exec(trimmed)) !== null) {
+    lastReviewClose = rm.index
+  }
+  if (lastReviewClose !== -1) {
+    trimmed = trimmed.slice(0, lastReviewClose)
   }
   return trimmed.trim()
 }

@@ -129,7 +129,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 ## 核心特性
 
-- **对话上下文 + 工具调用参数（可裁剪与压缩）**：重建用户消息、助手正文、工具调用参数与结果、未 offload 图片块，受 `maxConversationBytes` 与单条上限裁剪；`compact` 模式压缩早期只读输出但保留参数摘要。
+- **有界对话上下文 + 工具调用参数（可裁剪与压缩）**：重建用户消息、助手正文、工具调用参数与结果、未 offload 图片块及 10 类运行时通知（`schedule` / `webhook` / `tool-jobs` / `team-message` / `agent-teams` / `subagent-settled` / `agent-message` / `goal` / `tool-goal` / `user-question-reply`；排除宿主时间/记忆/目录等系统快照与 `outcome=failed` 失败提示），转录部分受 `maxConversationBytes` 转录字节预算与单条上限裁剪；`compact` 模式压缩早期只读输出但保留参数摘要。
 - **收尾复核（初答可能已显示）**（对应上游 0.8.5）：回合收尾时宿主确定性地请顾问复核一次，有建议就交回主模型补充或改写回复；无必改硬伤（`NO_CONCERNS`）时默认静默，同一轮有次数上限防自激循环。
 - **覆盖水位与策略 epoch**：只有顾问**真正成功返回**才推进覆盖基线（工具通道、收尾复核各自一条水位），失败、超时与未确认一律不推进——否则会把没看过的工作记成「顾问已看过」。中途切换策略会递增 `strategyEpoch`，在途派发随之作废、零送达，但**已经花掉的调用配额不退还**。
 - **审阅专用提示词族**：审阅与工具询问刻意分成两套提示词——审阅族静默优先、只报「现在必须改或必须查」的事；中途审阅与收尾复核共用同一段逐字不变的 system prompt，阶段说明写在转录之后（保住 provider 前缀缓存）。
@@ -148,7 +148,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 - **失败提示首次可见、同因合并**：同一任务里同一个失败原因只挂第一条可见提示，其余合并成计数（诊断日志里留 `*-failure-notice-merged`）；换任务、换原因或任一通道成功后冷却清零。
 - **用户不发即不再追问**：用户在确认卡上明确选「不发送」或改用手输后，**同一任务**里的自动通道（定时巡检、收尾复核）不再追问，也不跨通道重弹同一请求；用户发新消息即新任务，自动恢复。卡片没被回答（`no_answer`）或宿主没有确认入口（`no_answerer`）不算用户决定。
 - **巡检请求时限**：定时巡检单次请求 120s（`proactiveTimeoutMs`，可 patch）；超时按 `timeout` 归类并 fail-open，不阻塞主循环。
-- **降级路由**：配置 `fallbackRoute` 后，主路由限流 / 5xx / 不可用时换那条路由重试一次（超时、输出无法解析、取消不换路；可观测路由不换，避免绕过单次派发契约）。
+- **降级路由**：配置 `fallbackRoute` 后，主路由限流 / 5xx / 不可用时换那条路由重试一次（4xx 除 429、无状态码通用错误、超时、输出无法解析、取消不换路；可观测路由不换，避免绕过单次派发契约；静默模式下会直接向备用路由整包重试，不再弹确认）。
 - **审阅行动作**：审阅行可「引用到输入框」或「忽略」；「忽略」把用户的明确表态写进决策日志（只记元数据），汇总时显式忽略优先于推断。
 - **隐私档位与图片闸门**：`privacyTier=summary` 只外发用户与助手的文字轮次；`full` 档的图片过总开关 / 张数 / 单图体积三道闸门。
 - **截断可见**：单条消息、工具参数、锚点压预算、整条省略、用户改稿被截，都会在载荷或结果里明说，不再静默切掉尾部。
@@ -184,8 +184,8 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 |---|---|---|
 | `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱、长编号 |
 | `secretPolicy` | `mask` | 命中高置信凭据时打码；`block` 则整次拦截 |
-| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次外发前都要你确认预览。新装按补丁对常规通道走静默外发；**显式独立复核（`/advisor audit`）不受静默补丁影响，派发前始终强制展示整包预览并需确认**；改配置或升级后请以实际 profile 为准 |
-| `maxConversationBytes` | `120000` | 单次外发字节上限 |
+| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次外发前都要你确认预览。新装按补丁对常规通道走静默外发（含备用路由整包重试，不再逐次确认），设置页显示静默外发状态行与开关；**显式独立复核（`/advisor audit`）不受静默补丁影响，派发前始终强制展示整包预览并需确认**；改配置或升级后请以实际 profile 为准 |
+| `maxConversationBytes` | `120000` | 单次外发的转录字节预算（不含系统策略、附注、槽位与图片块） |
 
 细节见 [安全策略](docs/SECURITY.zh.md)（[English](.github/SECURITY.md)）。
 
@@ -203,15 +203,15 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `finalReviewProactiveFallback` | 原生表单（DSH Go）/ patch | proactive 早停兜底，默认 `true`：回合在巡检步数内就收尾、本轮巡检又没覆盖过时补一次收尾复核；Web 设置页暂未暴露 |
 | `scope` / `mainModels` | 是 | `all` 或 `selected`（仅指定主模型） |
 | `decisionLogEnabled` | 是 | 决策日志开关，默认 `true`（只记元数据，不记正文） |
-| `privacyTier` | 是 | `full` 完整转发本轮对话；`summary` 只转发用户与助手的文字轮次（工具结果、工具参数与运行时通知不出本机） |
-| `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes` | 是 | 图片闸门：总开关、张数上限（`0` = 不限）与单图体积上限 |
-| `redactBeforeSend` / `secretPolicy` | 是 | 脱敏开关与凭据策略（`mask` 打码继续 / `block` 整包拦截） |
+| `privacyTier` | 是 | `full` 发送有界对话上下文（含工具结果/参数与 10 类任务相关运行时通知，排除宿主系统快照与失败状态行）；`summary` 只转发用户与助手的文字轮次（工具结果、工具参数与运行时通知不出本机）；非法值失败关闭回落 `summary` |
+| `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes` | 是 | 图片闸门：总开关、张数上限（`0` = 不限）与单图体积上限（图片块仅保留白名单元数据，原图数据本身不做 OCR 原样转发） |
+| `redactBeforeSend` / `secretPolicy` | 是 | 脱敏开关与凭据策略（`mask` 打码继续 / `block` 整包拦截；非法值失败关闭回落 `block`） |
 | `fallbackRoute` | 是 | `provider/model`，主路由限流 / 5xx / 不可用时重试一次；留空表示不降级 |
 | `budgetMaxCallsPerSession` / `budgetMaxCallsPerDay` | 是 | 会话内 / 每日的顾问调用次数上限，`0` = 不限（单进程范围；已真实派发的失败也计入） |
 | `pilotPreset` | 否（patch） | 试点 preset；空串表示不筛选 |
-| `maxConversationBytes` / `maxEvents` | 否（patch） | 对话字节预算 / 本地事件窗口上限 |
+| `maxConversationBytes` / `maxEvents` | 否（patch） | 转录字节预算 / 本地事件窗口上限 |
 | `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security`。**实际来源**：安装补丁不写死 `contextMode`；工具通道与收尾复核按 `args.context` → 显式配置的 `contextMode` → `breakthrough` 策略下 `compact` → 否则 `full`；定时巡检在未显式配置时固定 `compact` |
-| `confirmBeforeSend` | 否（patch） | 常规通道逐次确认预览。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
+| `confirmBeforeSend` | 是 | 常规通道逐次确认预览（关闭时设置页展示静默外发与备用路由整包重发提示）。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
 | `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 否（patch） | 会话内 / 每日的顾问 token 上限，`0` = 不限（单进程范围；已真实派发的已知 token 计入） |

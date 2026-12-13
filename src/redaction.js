@@ -39,7 +39,9 @@ function insideUuid(text, start, end) {
 // 目录段允许含空格（每段最多 6 个空格，避免回溯与误吞普通散文）；尾段不含空格。
 const WIN_DIR_SEG = '[^\\\\/\\s:*?"<>|\\r\\n]+(?: [^-\\\\/\\s:*?"<>|\\r\\n;&|,"\'`)}\\]][^\\\\/\\s:*?"<>|\\r\\n]*){0,6}'
 const WIN_TAIL_SEG = '[^\\\\/\\s:*?"<>|\\r\\n]*'
-const POSIX_HOME_ROOTS = '(?:home|Users|root|var|tmp|opt|mnt|private)'
+const POSIX_HOME_ROOTS = '(?:home|Users|root|var|tmp|opt|mnt|private|data|srv|Volumes|media|storage)'
+const ENV_PATH_PREFIX_RE = /^(?:%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP)%(?:\\\\|\\|\/)|\$(?:HOME|\{HOME\})(?:\/|\\\\|\\))/i
+const URI_PATH_PREFIX_RE = /^(?:smb:\/\/[^\s"'`<>|\r\n]+|file:\/\/[^\s"'`<>|\r\n]+)/i
 // POSIX 未加引号路径支持反斜杠转义空格（如 `/Users/Alice\ Smith/app`）与目录段有界空格（每段最多 6 个），
 // 同时排除 `and/or` 与 `(/` 等散文或括号分隔形态，避免误吞后续自然语言或多路径。
 const POSIX_DIR_ATOM = '(?:\\\\ |[^\\s/"\'`),}\\]\\\\])'
@@ -73,6 +75,16 @@ function isStandaloneScrubbablePath(text) {
     const lastSep = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'))
     return lastSep >= 1 && lastSep < text.length - 1 && !/\s/.test(text.slice(lastSep + 1))
   }
+  // 环境变量路径（`%USERPROFILE%\...`、`$HOME/...`、`${HOME}/...`）
+  if (ENV_PATH_PREFIX_RE.test(text)) {
+    const lastSep = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'))
+    return lastSep >= 4 && lastSep < text.length - 1 && !/\s/.test(text.slice(lastSep + 1))
+  }
+  // `smb://` 共享路径（整段视为可脱敏路径；`file://` 由专用规则保留协议头）
+  if (/^smb:\/\/[^/\s"'`<>|\r\n]+\/[^/\r\n]+/i.test(text)) {
+    const lastSep = text.lastIndexOf('/')
+    return lastSep > 5 && lastSep < text.length - 1 && !/\s/.test(text.slice(lastSep + 1))
+  }
   // POSIX 常见敏感根路径：要求存在目录段且最后一段不含空白，避免误吞 `/home/user/proj is ready`
   if (new RegExp(`^\\/${POSIX_HOME_ROOTS}\\/`).test(text)) {
     const lastSlash = text.lastIndexOf('/')
@@ -81,8 +93,13 @@ function isStandaloneScrubbablePath(text) {
   return false
 }
 
-function isEmailLocalChar(code) {
-  return (
+const UNICODE_LETTER_NUM_RE = /[\p{L}\p{N}]/u
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/
+const ASCII_ALNUM_RE = /[A-Za-z0-9]/
+
+function isEmailLocalChar(ch) {
+  const code = ch.charCodeAt(0)
+  if (
     (code >= 48 && code <= 57)
     || (code >= 65 && code <= 90)
     || (code >= 97 && code <= 122)
@@ -91,17 +108,24 @@ function isEmailLocalChar(code) {
     || code === 37
     || code === 43
     || code === 45
-  )
+  ) {
+    return true
+  }
+  return code > 127 && UNICODE_LETTER_NUM_RE.test(ch)
 }
 
-function isEmailDomainChar(code) {
-  return (
+function isEmailDomainChar(ch) {
+  const code = ch.charCodeAt(0)
+  if (
     (code >= 48 && code <= 57)
     || (code >= 65 && code <= 90)
     || (code >= 97 && code <= 122)
     || code === 46
     || code === 45
-  )
+  ) {
+    return true
+  }
+  return code > 127 && UNICODE_LETTER_NUM_RE.test(ch)
 }
 
 function isWordChar(code) {
@@ -113,45 +137,78 @@ function isWordChar(code) {
   )
 }
 
-const EMAIL_DOMAIN_RE = /^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/
+const EMAIL_DOMAIN_RE = /^(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,}$/u
+
+function findNextAtIndex(text, from) {
+  const ascii = text.indexOf('@', from)
+  const full = text.indexOf('\uff20', from)
+  if (ascii === -1) return full
+  if (full === -1) return ascii
+  return Math.min(ascii, full)
+}
 
 /**
- * 线性时间邮箱脱敏：先定位 `@` 再向左右扩展，无本地部分 128 字符上限且零回溯。
+ * 线性时间邮箱脱敏：先定位 `@` / `＠` 再向左右扩展，支持国际化本地名与 IDN 域名，无回溯。
  * @param {string} text 原文本。
  * @returns {string} 脱敏后的文本。
  */
 function scrubEmails(text) {
-  let at = text.indexOf('@')
+  let at = findNextAtIndex(text, 0)
   if (at === -1) return text
   let out = ''
   let cursor = 0
   let lastScanStop = 0
   while (at !== -1) {
     let localStart = at
-    while (localStart > lastScanStop && isEmailLocalChar(text.charCodeAt(localStart - 1))) {
+    let localHasAscii = false
+    while (localStart > lastScanStop) {
+      const ch = text[localStart - 1]
+      if (!isEmailLocalChar(ch)) break
+      if (CJK_CHAR_RE.test(ch)) {
+        if (localHasAscii) break
+      } else if (ASCII_ALNUM_RE.test(ch)) {
+        localHasAscii = true
+      }
       localStart -= 1
     }
     if (localStart < at) {
       let domainEnd = at + 1
       const domainLimit = Math.min(text.length, at + 1 + 255)
-      while (domainEnd < domainLimit && isEmailDomainChar(text.charCodeAt(domainEnd))) {
+      let labelHasAscii = false
+      let labelHasCjk = false
+      while (domainEnd < domainLimit) {
+        const ch = text[domainEnd]
+        if (!isEmailDomainChar(ch)) break
+        if (ch === '.') {
+          labelHasAscii = false
+          labelHasCjk = false
+        } else if (CJK_CHAR_RE.test(ch)) {
+          // 避免把紧跟在 ASCII 域名后的中文正文（如 `alice@example.com吧`）吞入 TLD。
+          if (labelHasAscii) break
+          labelHasCjk = true
+        } else if (ASCII_ALNUM_RE.test(ch)) {
+          if (labelHasCjk) break
+          labelHasAscii = true
+        }
         domainEnd += 1
       }
       while (domainEnd > at + 1 && (text.charCodeAt(domainEnd - 1) === 46 || text.charCodeAt(domainEnd - 1) === 45)) {
         domainEnd -= 1
       }
-      const boundaryOk = domainEnd === text.length || !isWordChar(text.charCodeAt(domainEnd))
+      const nextCh = domainEnd < text.length ? text[domainEnd] : ''
+      const boundaryOk = domainEnd === text.length
+        || (!isWordChar(text.charCodeAt(domainEnd)) && (!labelHasCjk || !UNICODE_LETTER_NUM_RE.test(nextCh)))
       const domain = text.slice(at + 1, domainEnd)
       if (boundaryOk && domain.length <= 255 && EMAIL_DOMAIN_RE.test(domain)) {
         out += `${text.slice(cursor, localStart)}[邮箱已省略]`
         cursor = domainEnd
         lastScanStop = domainEnd
-        at = text.indexOf('@', domainEnd)
+        at = findNextAtIndex(text, domainEnd)
         continue
       }
     }
     lastScanStop = at + 1
-    at = text.indexOf('@', at + 1)
+    at = findNextAtIndex(text, at + 1)
   }
   if (cursor === 0) return text
   return out + text.slice(cursor)
@@ -208,14 +265,48 @@ function isJsonBareNumberContext(full, numStart, numEnd, containers) {
   return false
 }
 
-const LONG_NUMBER_RE = /(-?)(\b(?:\d{17}[0-9Xx]|\d{11,})\b)/g
+const D = '[0-9\\uff10-\\uff19]'
+const DX = '[0-9Xx\\uff10-\\uff19\\uff38\\uff58]'
+const LONG_NUMBER_RE = new RegExp(
+  `(-?)(?<![0-9\\uff10-\\uff19A-Za-z_])(?:${D}{17}${DX}|${D}{11,})(?![0-9\\uff10-\\uff19A-Za-z_])`,
+  'g',
+)
+
+// 分组编号（半角或全角数字，使用统一分隔符空格或连字符；排除 `.` `/` `:` 避免误伤日期/版本号/剂量）：
+// - 3-4-4 手机号（1[3-9]x xxxx xxxx）
+// - 6-8-4 / 6-4-4-4 身份证号（18 位，含校验位 X）
+// - 4-4-4-4(/3~4) 银行卡号（15-19 位）
+const GROUPED_NUMBER_RE = new RegExp(
+  `(?<![0-9\\uff10-\\uff19A-Za-z_.:/-])(`
+  + `[1\\uff11][3-9\\uff13-\\uff19]${D}([ \\u3000\\-\\uff0d])${D}{4}\\2${D}{4}`
+  + `|${D}{6}([ \\u3000\\-\\uff0d])(?:[1\\uff11][9\\uff19]|[2\\uff12][0\\uff10])${D}{6}\\3${D}{3}${DX}`
+  + `|${D}{6}([ \\u3000\\-\\uff0d])(?:[1\\uff11][9\\uff19]|[2\\uff12][0\\uff10])${D}{2}\\4${D}{4}\\4${D}{3}${DX}`
+  + `|${D}{4}([ \\u3000\\-\\uff0d])${D}{4}\\5${D}{4}\\5${D}{3,4}(?:\\5${D}{1,4})?`
+  + `)(?![0-9\\uff10-\\uff19A-Za-z_.:/-])`,
+  'g',
+)
+
+function normalizeFullwidthDigits(str) {
+  let out = ''
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code >= 0xff10 && code <= 0xff19) out += String.fromCharCode(code - 0xfee0)
+    else if (code === 0xff38) out += 'X'
+    else if (code === 0xff58) out += 'x'
+    else out += str[i]
+  }
+  return out
+}
 
 function scrubLongNumbers(text) {
   let scanPos = 0
   let inDoubleQuote = false
   /** @type {Array<{kind: '['|'{', isJsonArray: boolean, poisoned: boolean}>} */
   const containers = []
-  return text.replace(LONG_NUMBER_RE, (fullMatch, sign, digits, offset, full) => {
+  const afterContiguous = text.replace(LONG_NUMBER_RE, (fullMatch, sign, offset, full) => {
+    const digits = fullMatch.slice(sign.length)
+    const asciiDigits = normalizeFullwidthDigits(digits)
+    const isAsciiOnly = asciiDigits === digits
     const digitsStart = offset + sign.length
     const digitsEnd = digitsStart + digits.length
     // 避开浮点数小数部分（如 `3.141592653589793`）。
@@ -223,7 +314,7 @@ function scrubLongNumbers(text) {
       const prevCode = full.charCodeAt(digitsStart - 2)
       if (prevCode >= 48 && prevCode <= 57) return fullMatch
     }
-    if (EPOCH_MS_PATTERN.test(digits)) return fullMatch
+    if (EPOCH_MS_PATTERN.test(asciiDigits)) return fullMatch
     if (insideUuid(full, digitsStart, digitsEnd)) return fullMatch
     while (scanPos < offset) {
       const ch = full[scanPos]
@@ -254,10 +345,18 @@ function scrubLongNumbers(text) {
       }
       scanPos += 1
     }
-    if (!inDoubleQuote && isJsonBareNumberContext(full, offset, digitsEnd, containers)) {
+    if (isAsciiOnly && !inDoubleQuote && isJsonBareNumberContext(full, offset, digitsEnd, containers)) {
       return '"[编号已省略]"'
     }
     return `${sign}[编号已省略]`
+  })
+  return afterContiguous.replace(GROUPED_NUMBER_RE, (fullMatch, _group, _s1, _s2, _s3, _s4, offset, full) => {
+    const start = offset
+    const end = offset + fullMatch.length
+    if (insideUuid(full, start, end)) return fullMatch
+    const asciiDigits = normalizeFullwidthDigits(fullMatch).replace(/[ \u3000\-\uff0d]/g, '')
+    if (asciiDigits.length < 11 || asciiDigits.length > 19) return fullMatch
+    return '[编号已省略]'
   })
 }
 
@@ -371,6 +470,57 @@ const SCRUBBERS = [
       `(?<=^|[\\s("'\`=,:])~(?:\\/(?:(?:${POSIX_SPACE_DIR_SEG}\\/+)+${POSIX_UNQUOTED_TAIL_OPT}|${POSIX_UNQUOTED_TAIL_REQ})|\\\\(?![\\\\"])(?:${WIN_DIR_SEG}(?:\\\\(?![\\\\"])|\\/))*(?:[^\\\\/\\s:*?"<>|\\r\\n]+))`,
       'g',
     ),
+    replacement: '[路径已省略]',
+  },
+  {
+    // 带主机的 `file://host/path` URI（如 `file://fileserver/share/a.txt`、`file://localhost/Users/alice/a.txt`），
+    // 保留 `file://` 协议前缀；`file:///Users/...` 与 `file:///C:/...` 仍由下方规则处理保持精确兼容。
+    id: 'file-host-uri-path',
+    pattern: /(?<=file:\/\/)[A-Za-z0-9._-]+(?:\/[^\s"'`),}\]]+)+/gi,
+    replacement: '[路径已省略]',
+  },
+  {
+    // `smb://` 共享 URI（引号与裸形态）
+    id: 'smb-uri-quoted-path',
+    pattern: /(?<!\\)(["'`])(smb:\/\/[^"'`\\\r\n]+)(?<!\\)\1/gi,
+    replacement: '$1[路径已省略]$1',
+  },
+  {
+    id: 'smb-uri-path',
+    pattern: /(?<=^|[\s("'`=,:([{])smb:\/\/[^\s"'`),}\]]+/gi,
+    replacement: '[路径已省略]',
+  },
+  {
+    // 环境变量路径（`%USERPROFILE%\...`、`$HOME/...`、`${HOME}/...` 等，引号与裸形态）
+    id: 'env-quoted-path',
+    pattern: /(?<!\\)(["'`])((?:%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP)%(?:\\\\|\\|\/)|\$(?:HOME|\{HOME\})(?:\/|\\\\|\\))(?:[^"'`\\\r\n]|\\\\|\\(?![\\"nrt]))+)(?<!\\)\1/gi,
+    replacement: '$1[路径已省略]$1',
+  },
+  {
+    id: 'env-json-path',
+    pattern: new RegExp(
+      `%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP)%\\\\\\\\(?:${WIN_DIR_SEG}(?:\\\\\\\\|\\/))*(?:[^\\\\/\\s:*?"<>|\\r\\n]+)`,
+      'gi',
+    ),
+    replacement: '[路径已省略]',
+  },
+  {
+    id: 'env-path',
+    pattern: new RegExp(
+      `(?:%(?:USERPROFILE|APPDATA|LOCALAPPDATA|HOMEPATH|TEMP|TMP)%(?:\\\\(?![\\\\"])(?:${WIN_DIR_SEG}(?:\\\\(?![\\\\"])|\\/))*(?:[^\\\\/\\s:*?"<>|\\r\\n]+)|\\/(?:${POSIX_SPACE_DIR_SEG}\\/+)*${POSIX_UNQUOTED_TAIL_REQ})|\\$(?:HOME|\\{HOME\\})(?:\\/(?:(?:${POSIX_SPACE_DIR_SEG}\\/+)+${POSIX_UNQUOTED_TAIL_OPT}|${POSIX_UNQUOTED_TAIL_REQ})|\\\\(?![\\\\"])(?:${WIN_DIR_SEG}(?:\\\\(?![\\\\"])|\\/))*(?:[^\\\\/\\s:*?"<>|\\r\\n]+)))`,
+      'gi',
+    ),
+    replacement: '[路径已省略]',
+  },
+  {
+    // 文本侧相对路径：仅在明确前缀（`./`、`../`、`.\`、`..\`）下脱敏，避免误伤 `a/b`、版本号或散文。
+    id: 'explicit-relative-quoted-path',
+    pattern: /(?<!\\)(["'`])(\.\.?(?:\/[^"'`\\\r\n]+|\\(?![\\"])(?:[^"'`\\\r\n]|\\(?![\\"nrt]))+))(?<!\\)\1/g,
+    replacement: '$1[路径已省略]$1',
+  },
+  {
+    id: 'explicit-relative-path',
+    pattern: /(?<=^|[\s("'`=,:([{])\.\.?(?:\/[^\s"'`),}\]]+|\\(?![\\"])[^\s"'`),}\]]+)/g,
     replacement: '[路径已省略]',
   },
   {
@@ -521,9 +671,119 @@ function isBenignPlaceholderValue(raw) {
   return false
 }
 
+/** 凭据扩展键（pass/auth/credential/sessionId）上的常见非秘密配置/状态词（小写）。 */
+const BENIGN_LONG_KEY_VALUES = new Set([
+  'oauth',
+  'oauth2',
+  'oauth2.0',
+  'oauth2-pkce',
+  'oidc',
+  'saml',
+  'saml2',
+  'basic',
+  'bearer',
+  'digest',
+  'jwt',
+  'ntlm',
+  'kerberos',
+  'mtls',
+  'tls',
+  'ssl',
+  'sso',
+  'ldap',
+  'ldaps',
+  'apikey',
+  'api_key',
+  'api-key',
+  'token',
+  'password',
+  'anonymous',
+  'public',
+  'private',
+  'local',
+  'default',
+  'custom',
+  'auto',
+  'manual',
+  'required',
+  'optional',
+  'strict',
+  'readonly',
+  'readwrite',
+  'passed',
+  'failed',
+  'skipped',
+  'pending',
+  'ok',
+  'yes',
+  'no',
+  'pass',
+  'fail',
+  'auth',
+  'scram-sha-256',
+  'md5',
+  'trust',
+  'peer',
+  'ident',
+  'cert',
+  'aws-iam',
+  'iam',
+  'sigv4',
+  'pkce',
+])
+
 const KEY_VERSION_SUFFIX = '(?:[_-]?(?:v\\d{1,3}|\\d{1,3}|new|old|prod|dev|test|staging|local|backup|primary|secondary))?'
 const CN_KEY_VERSION_SUFFIX = '(?:[_-]?(?:v\\d{1,3}|\\d{1,3}))?'
 const PWD_KEY_RE = new RegExp(`(?:^|[_.-])pwd${KEY_VERSION_SUFFIX}$`, 'i')
+const PASS_KEY_RE = new RegExp(`(?:^|[_.-])pass${KEY_VERSION_SUFFIX}$`, 'i')
+
+const STRONG_CREDENTIAL_KEY_RE = new RegExp(
+  `(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|pwd|secrets?|tokens?|api[_-]?keys?|api[_-]?tokens?|api[_-]?secrets?|secret[_-]?keys?|secret[_-]?tokens?|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?keys?|access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)${KEY_VERSION_SUFFIX}$|(?:密码|口令|密钥)${CN_KEY_VERSION_SUFFIX}$`,
+  'i',
+)
+
+const LONG_VALUE_CREDENTIAL_KEY_RE = new RegExp(
+  `(?:^|[_.-])(?:pass|auth|credentials?|session[_-]?ids?|sessionids?)${KEY_VERSION_SUFFIX}$`,
+  'i',
+)
+
+function normalizeArgKey(key) {
+  return key
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .toLowerCase()
+}
+
+function classifyCredentialKey(keyName) {
+  if (typeof keyName !== 'string' || keyName.trim() === '') return null
+  if (isNonSensitiveKeyName(keyName)) return null
+  const norm = normalizeArgKey(keyName)
+  if (STRONG_CREDENTIAL_KEY_RE.test(norm)) return 'strong'
+  if (LONG_VALUE_CREDENTIAL_KEY_RE.test(norm)) return 'long-value'
+  return null
+}
+
+function isPassKey(keyName) {
+  if (typeof keyName !== 'string') return false
+  return PASS_KEY_RE.test(normalizeArgKey(keyName))
+}
+
+function isSensitiveLongKeyValue(keyName, value) {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return false
+  if (isBenignPlaceholderValue(trimmed)) return false
+  if (BENIGN_LONG_KEY_VALUES.has(trimmed.toLowerCase())) return false
+  const minLen = isPassKey(keyName) ? 8 : 12
+  return trimmed.length >= minLen
+}
+
+function isChineseProseHint(value) {
+  if (typeof value !== 'string') return false
+  if (!/^[\u4e00-\u9fff]+$/.test(value)) return false
+  return /(?:请|不要|不能|不可|勿|应该|需要|建议|通过|硬编码|源码|联系|管理员|重置|配置|设置|说明|注意|避免|为空|未设置)/.test(value)
+}
 
 function isPwdKey(keyName) {
   if (typeof keyName !== 'string') return false
@@ -546,35 +806,40 @@ function looksLikeFilePath(raw) {
   return /^[A-Za-z]:[\\/]/.test(trimmed)
 }
 
-/** 通用高置信凭据键名片段（中英文，含复数、pwd 与有界版本/环境后缀；排除裸 `key`，非凭据键与路径型 `*pwd` 由共享谓词过滤）。 */
+/** 通用高置信凭据键名片段（与结构化共用键表；排除裸 `key`，非凭据键、路径型 `*pwd` 与长值键良性枚举由共享谓词过滤）。 */
 const CREDENTIAL_KEY_CORE =
-  `(?:(?:api[_-]?(?:keys?|tokens?|secrets?)|secret[_-]?(?:keys?|tokens?)|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?(?:keys?|tokens?)|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|passphrases?|passwd|passwords?|secrets?|tokens?|pwd)${KEY_VERSION_SUFFIX}|(?:密码|口令|密钥)${CN_KEY_VERSION_SUFFIX})`
+  `(?:(?:api[_-]?(?:keys?|tokens?|secrets?)|secret[_-]?(?:keys?|tokens?)|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?(?:keys?|tokens?)|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|passphrases?|passwd|passwords?|pgpassword|secrets?|tokens?|pwd|pass|auth|credentials?|session[_-]?ids?|sessionids?)${KEY_VERSION_SUFFIX}|(?:密码|口令|密钥)${CN_KEY_VERSION_SUFFIX})`
 
 const ASSIGNED_KEY_PREFIX =
-  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=]\\s*)`
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)`
 
-/** 双引号内 JSON/ASCII 凭据值原子（支持完整 JSON 转义序列 `\\`、`\"`、`\uXXXX` 等，各分支首字符互斥、零回溯）。 */
+/** 双引号内凭据值原子（允许空格、重音、中文、emoji 及 JSON 转义序列；排除闭合双引号、未转义反斜杠与控制字符；零回溯）。 */
 const DOUBLE_QUOTED_CRED_VALUE =
-  '(?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[!#$%&\'()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~]){8,}'
+  '(?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[^"\\\\\\x00-\\x1f]){8,}'
 
-/** 单引号内凭据值原子（支持 `\'` / `\\` 转义与双引号字符）。 */
+/** 单引号内凭据值原子（允许空格与非 ASCII，排除闭合单引号、未转义反斜杠与控制字符；零回溯）。 */
 const SINGLE_QUOTED_CRED_VALUE =
-  '(?:\\\\[^\\r\\n]|[!#$%&()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~"]){8,}'
+  '(?:\\\\[^\\r\\n]|[^\'\\\\\\x00-\\x1f]){8,}'
+
+/** 反引号内凭据值原子（允许空格与非 ASCII，排除闭合反引号、未转义反斜杠与控制字符；零回溯）。 */
+const BACKTICK_QUOTED_CRED_VALUE =
+  '(?:\\\\[^\\r\\n]|[^`\\\\\\x00-\\x1f]){8,}'
 
 /**
  * 二次转义 JSON 引号（`\"...\"` / `\'...\'`）内凭据值原子：
  * - `\\\\\\\\`（4 反斜杠）代表内层字面反斜杠；
  * - `\\\\\\["']`（3 反斜杠 + 引号）代表内层转义引号；
  * - `\\\\[^"'\\\\\\r\\n]`（2 反斜杠 + 字符）代表内层 `\n`/`\t`/`\uXXXX` 等；
- * 单个 `\"`（或 `5` 个反斜杠里的尾 `\"`）留给闭合定界符，避免吃穿后续字段。
+ * 单个 `\"` 留给闭合定界符，允许空格与非 ASCII，避免吃穿后续字段。
  */
 const ESCAPED_QUOTED_CRED_VALUE =
-  '(?:\\\\\\\\\\\\\\\\|\\\\\\\\\\\\["\']|\\\\\\\\[^"\'\\\\\\r\\n]|[!#$%&()*+,\\-./0-9:;<=>?@A-Z[\\]^_`a-z{|}~]){8,}'
+  '(?:\\\\\\\\\\\\\\\\|\\\\\\\\\\\\["\']|\\\\\\\\[^"\'\\\\\\r\\n]|[^"\'\\\\\\x00-\\x1f]){8,}'
 
-/** 未加引号的凭据值（允许常见口令特殊字符，停在空白/引号/逗号/括号前）。 */
-const BARE_CRED_VALUE = '[A-Za-z0-9_\\-./+=!@#$%^&*~?]{8,}'
+/** 未加引号的凭据值（允许非 ASCII、重音、emoji 与常见口令特殊字符，停在空白、引号、括号与中英文分隔标点前）。 */
+const BARE_CRED_VALUE =
+  '[^\\s\\x00-\\x1f\\x7f"\'`,;:()\\[\\]{}<>\\\\|\\u3000-\\u303f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff40\\uff5b-\\uff65]{8,}'
 
-// 键名前缀带左边界与 64 字符上限，避免长无分隔串触发 O(n^2) 回溯；拆分为双引号/单引号/二次转义/裸值四条无歧义规则。
+// 键名前缀带左边界与 64 字符上限，避免长无分隔串触发 O(n^2) 回溯；拆分为双引号/单引号/反引号/二次转义/裸值五条无歧义规则。
 const ASSIGNED_DOUBLE_QUOTED_RE = new RegExp(
   `${ASSIGNED_KEY_PREFIX}(?<!\\\\)(")(?!\\[凭据已脱敏\\])(${DOUBLE_QUOTED_CRED_VALUE})"`,
   'gi',
@@ -585,15 +850,59 @@ const ASSIGNED_SINGLE_QUOTED_RE = new RegExp(
   'gi',
 )
 
+const ASSIGNED_BACKTICK_QUOTED_RE = new RegExp(
+  `${ASSIGNED_KEY_PREFIX}(?<!\\\\)(\`)(?!\\[凭据已脱敏\\])(${BACKTICK_QUOTED_CRED_VALUE})\``,
+  'gi',
+)
+
 const ASSIGNED_ESCAPED_QUOTED_RE = new RegExp(
   `${ASSIGNED_KEY_PREFIX}(\\\\)(["'])(?!\\[凭据已脱敏\\])(${ESCAPED_QUOTED_CRED_VALUE})\\3\\4`,
   'gi',
 )
 
 const ASSIGNED_BARE_RE = new RegExp(
-  `${ASSIGNED_KEY_PREFIX}(?!\\\\?["'])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
+  `${ASSIGNED_KEY_PREFIX}(?!\\\\?["'\`])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
   'gi',
 )
+
+// Unicode 转义键名（如 `{"pass\u0077ord":"..."}` 或二次转义 `\"pass\\u0077ord\":\"...\"`），仅在文本含 `\u` 时触发。
+const UNICODE_KEY_PREFIX =
+  '((?:\\\\?["\'])((?:[^"\'\\\\\\r\\n]|\\\\{1,2}u[0-9a-fA-F]{4}){1,96})(?:\\\\?["\'])\\s*[:=\\uff1a\\uff1d]\\s*)'
+
+const UNICODE_KEY_DOUBLE_QUOTED_RE = new RegExp(
+  `${UNICODE_KEY_PREFIX}(?<!\\\\)(")(?!\\[凭据已脱敏\\])(${DOUBLE_QUOTED_CRED_VALUE})"`,
+  'gi',
+)
+
+const UNICODE_KEY_SINGLE_QUOTED_RE = new RegExp(
+  `${UNICODE_KEY_PREFIX}(?<!\\\\)(')(?!\\[凭据已脱敏\\])(${SINGLE_QUOTED_CRED_VALUE})'`,
+  'gi',
+)
+
+const UNICODE_KEY_BACKTICK_QUOTED_RE = new RegExp(
+  `${UNICODE_KEY_PREFIX}(?<!\\\\)(\`)(?!\\[凭据已脱敏\\])(${BACKTICK_QUOTED_CRED_VALUE})\``,
+  'gi',
+)
+
+const UNICODE_KEY_ESCAPED_QUOTED_RE = new RegExp(
+  `${UNICODE_KEY_PREFIX}(\\\\)(["'])(?!\\[凭据已脱敏\\])(${ESCAPED_QUOTED_CRED_VALUE})\\3\\4`,
+  'gi',
+)
+
+const UNICODE_KEY_BARE_RE = new RegExp(
+  `${UNICODE_KEY_PREFIX}(?!\\\\?["'\`])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
+  'gi',
+)
+
+function decodeUnicodeEscapedKey(rawKey) {
+  if (typeof rawKey !== 'string' || !rawKey.includes('\\u')) return null
+  let changed = false
+  const decoded = rawKey.replace(/\\{1,2}u([0-9a-fA-F]{4})/g, (_m, hex) => {
+    changed = true
+    return String.fromCharCode(parseInt(hex, 16))
+  })
+  return changed ? decoded : null
+}
 
 const DOTTED_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z_$][A-Za-z0-9_$]*)+$/
 const PURE_IDENTIFIER_RE = /^[A-Za-z_]+$/
@@ -672,10 +981,17 @@ function isBareCodeExpression(keyName, value, bareCtx) {
 }
 
 function isSensitiveAssignedPair(keyName, value, bareCtx) {
-  if (isNonSensitiveKeyName(keyName)) return false
+  const kind = classifyCredentialKey(keyName)
+  if (!kind) return false
   if (isPwdKey(keyName) && looksLikeFilePath(value)) return false
   if (isBenignPlaceholderValue(value)) return false
-  if (bareCtx && isBareCodeExpression(keyName, value, bareCtx)) return false
+  if (kind === 'long-value' && !isSensitiveLongKeyValue(keyName, value)) return false
+  if (bareCtx) {
+    if (typeof bareCtx.prefix === 'string' && bareCtx.prefix.includes('\uff1a') && isChineseProseHint(value)) {
+      return false
+    }
+    if (isBareCodeExpression(keyName, value, bareCtx)) return false
+  }
   return true
 }
 
@@ -683,6 +999,7 @@ function hasAssignedCredential(text) {
   for (const [re, valueGroup, isBare] of [
     [ASSIGNED_DOUBLE_QUOTED_RE, 4, false],
     [ASSIGNED_SINGLE_QUOTED_RE, 4, false],
+    [ASSIGNED_BACKTICK_QUOTED_RE, 4, false],
     [ASSIGNED_ESCAPED_QUOTED_RE, 5, false],
     [ASSIGNED_BARE_RE, 3, true],
   ]) {
@@ -695,27 +1012,81 @@ function hasAssignedCredential(text) {
       if (isSensitiveAssignedPair(match[2], match[valueGroup], bareCtx)) return true
     }
   }
+  if (text.includes('\\u')) {
+    for (const [re, valueGroup, isBare] of [
+      [UNICODE_KEY_DOUBLE_QUOTED_RE, 4, false],
+      [UNICODE_KEY_SINGLE_QUOTED_RE, 4, false],
+      [UNICODE_KEY_BACKTICK_QUOTED_RE, 4, false],
+      [UNICODE_KEY_ESCAPED_QUOTED_RE, 5, false],
+      [UNICODE_KEY_BARE_RE, 3, true],
+    ]) {
+      re.lastIndex = 0
+      let match
+      while ((match = re.exec(text)) !== null) {
+        const decodedKey = decodeUnicodeEscapedKey(match[2])
+        if (!decodedKey) continue
+        const bareCtx = isBare
+          ? { text, matchStart: match.index, prefix: match[1], endIndex: match.index + match[0].length }
+          : undefined
+        if (isSensitiveAssignedPair(decodedKey, match[valueGroup], bareCtx)) return true
+      }
+    }
+  }
   return false
 }
 
 function maskAssignedCredentials(text) {
-  const afterDouble = text.replace(ASSIGNED_DOUBLE_QUOTED_RE, (full, prefix, keyName, quote, val) => {
+  let out = text.replace(ASSIGNED_DOUBLE_QUOTED_RE, (full, prefix, keyName, quote, val) => {
     if (!isSensitiveAssignedPair(keyName, val)) return full
     return `${prefix}${quote}[凭据已脱敏]${quote}`
   })
-  const afterSingle = afterDouble.replace(ASSIGNED_SINGLE_QUOTED_RE, (full, prefix, keyName, quote, val) => {
+  out = out.replace(ASSIGNED_SINGLE_QUOTED_RE, (full, prefix, keyName, quote, val) => {
     if (!isSensitiveAssignedPair(keyName, val)) return full
     return `${prefix}${quote}[凭据已脱敏]${quote}`
   })
-  const afterEscaped = afterSingle.replace(ASSIGNED_ESCAPED_QUOTED_RE, (full, prefix, keyName, esc, quote, val) => {
+  out = out.replace(ASSIGNED_BACKTICK_QUOTED_RE, (full, prefix, keyName, quote, val) => {
+    if (!isSensitiveAssignedPair(keyName, val)) return full
+    return `${prefix}${quote}[凭据已脱敏]${quote}`
+  })
+  out = out.replace(ASSIGNED_ESCAPED_QUOTED_RE, (full, prefix, keyName, esc, quote, val) => {
     if (!isSensitiveAssignedPair(keyName, val)) return full
     return `${prefix}${esc}${quote}[凭据已脱敏]${esc}${quote}`
   })
-  return afterEscaped.replace(ASSIGNED_BARE_RE, (full, prefix, keyName, val, offset, whole) => {
+  out = out.replace(ASSIGNED_BARE_RE, (full, prefix, keyName, val, offset, whole) => {
     const bareCtx = { text: whole, matchStart: offset, prefix, endIndex: offset + full.length }
     if (!isSensitiveAssignedPair(keyName, val, bareCtx)) return full
     return `${prefix}[凭据已脱敏]`
   })
+  if (out.includes('\\u')) {
+    out = out.replace(UNICODE_KEY_DOUBLE_QUOTED_RE, (full, prefix, rawKey, quote, val) => {
+      const decodedKey = decodeUnicodeEscapedKey(rawKey)
+      if (!decodedKey || !isSensitiveAssignedPair(decodedKey, val)) return full
+      return `${prefix}${quote}[凭据已脱敏]${quote}`
+    })
+    out = out.replace(UNICODE_KEY_SINGLE_QUOTED_RE, (full, prefix, rawKey, quote, val) => {
+      const decodedKey = decodeUnicodeEscapedKey(rawKey)
+      if (!decodedKey || !isSensitiveAssignedPair(decodedKey, val)) return full
+      return `${prefix}${quote}[凭据已脱敏]${quote}`
+    })
+    out = out.replace(UNICODE_KEY_BACKTICK_QUOTED_RE, (full, prefix, rawKey, quote, val) => {
+      const decodedKey = decodeUnicodeEscapedKey(rawKey)
+      if (!decodedKey || !isSensitiveAssignedPair(decodedKey, val)) return full
+      return `${prefix}${quote}[凭据已脱敏]${quote}`
+    })
+    out = out.replace(UNICODE_KEY_ESCAPED_QUOTED_RE, (full, prefix, rawKey, esc, quote, val) => {
+      const decodedKey = decodeUnicodeEscapedKey(rawKey)
+      if (!decodedKey || !isSensitiveAssignedPair(decodedKey, val)) return full
+      return `${prefix}${esc}${quote}[凭据已脱敏]${esc}${quote}`
+    })
+    out = out.replace(UNICODE_KEY_BARE_RE, (full, prefix, rawKey, val, offset, whole) => {
+      const decodedKey = decodeUnicodeEscapedKey(rawKey)
+      if (!decodedKey) return full
+      const bareCtx = { text: whole, matchStart: offset, prefix, endIndex: offset + full.length }
+      if (!isSensitiveAssignedPair(decodedKey, val, bareCtx)) return full
+      return `${prefix}[凭据已脱敏]`
+    })
+  }
+  return out
 }
 
 const PRIVATE_KEY_HEADER = '-----BEGIN (?:(?:[A-Z ]+ )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----'
@@ -1129,8 +1500,8 @@ function maskPrivateKeysInner(text, depth = 0) {
   return maskTruncatedPrivateKeys(afterFull, depth)
 }
 
-const DSN_SCHEME_RE =
-  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql|sqlserver|clickhouse|s?ftp|https?):\/\//gi
+const DSN_SCHEME_RE = /(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,31}):\/\//g
+const NON_AUTHORITY_SCHEMES = new Set(['mailto', 'data', 'javascript', 'urn', 'tel', 'about', 'blob', 'cid'])
 
 function isDsnHardStopChar(ch) {
   return (
@@ -1153,6 +1524,7 @@ function findDsnPasswordRanges(text) {
   let findEnclosing = null
   let match
   while ((match = DSN_SCHEME_RE.exec(text)) !== null) {
+    if (NON_AUTHORITY_SCHEMES.has(match[1].toLowerCase())) continue
     if (findEnclosing === null) findEnclosing = createLineEnvelopeLexer(text)
     const envelope = findEnclosing(match.index)
     const inJsonEnvelope = envelope !== null && (envelope.kind === 'double' || envelope.kind === 'escaped-double')
@@ -1192,7 +1564,7 @@ function findDsnPasswordRanges(text) {
       if (hostPart.length > 0 && /^[A-Za-z0-9_[-]/i.test(hostPart)) {
         const userinfo = segment.slice(0, lastAt)
         const firstColon = userinfo.indexOf(':')
-        if (firstColon > 0) {
+        if (firstColon >= 0) {
           const password = userinfo.slice(firstColon + 1)
           if (password.length >= 4 && password !== '[凭据已脱敏]' && !isBenignPlaceholderValue(password)) {
             ranges.push([authStart + firstColon + 1, authStart + lastAt])
@@ -1324,12 +1696,68 @@ const SECRET_RULES = [
     ),
   },
   {
+    id: 'auth-token-header',
+    confidence: 'high',
+    scan: text => {
+      const re = /\bAuthorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:Token|Api-?Key)\s+(?!\[凭据已脱敏\])([^\s"'\\,\r\n}]+)/gi
+      let match
+      while ((match = re.exec(text)) !== null) {
+        const val = match[1]
+        if (val.length >= 8 && !isBenignPlaceholderValue(val)) return true
+      }
+      return false
+    },
+    mask: text => text.replace(
+      /\b(Authorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:Token|Api-?Key)\s+)(?!\[凭据已脱敏\])([^\s"'\\,\r\n}]+)/gi,
+      (full, prefix, val) => (val.length >= 8 && !isBenignPlaceholderValue(val) ? `${prefix}[凭据已脱敏]` : full),
+    ),
+  },
+  {
     id: 'cookie-header',
     confidence: 'high',
-    scan: /\b(?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?!\[凭据已脱敏\])[^\r\n"'=\\]{1,64}=[^\r\n"'\\]{8,}/i,
+    scan: text => {
+      const re = /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi
+      let match
+      while ((match = re.exec(text)) !== null) {
+        const rawVal = match[2].trim()
+        if (rawVal.length < 8) continue
+        if (rawVal.includes('=')) {
+          const eq = rawVal.indexOf('=')
+          if (eq >= 1 && eq <= 64 && rawVal.length - eq - 1 >= 8 && !isBenignPlaceholderValue(rawVal.slice(eq + 1))) {
+            return true
+          }
+          continue
+        }
+        const token = rawVal.split(/[\s,;)}]/)[0]
+        if (token.length >= 8 && !isBenignPlaceholderValue(token) && !/[([{]/.test(token)) {
+          const bareCtx = { text, matchStart: match.index, prefix: match[1], endIndex: match.index + match[1].length + token.length }
+          if (!isBareCodeExpression('cookie', token, bareCtx)) return true
+        }
+      }
+      return false
+    },
     mask: text => text.replace(
-      /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])[^\r\n"'=\\]{1,64}=[^\r\n"'\\]{8,}/gi,
-      '$1[凭据已脱敏]',
+      /\b((?:Set-)?Cookie(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?)(?!\[凭据已脱敏\])([^\r\n"'\\]+)/gi,
+      (full, prefix, rawVal, offset, whole) => {
+        const trimmed = rawVal.trim()
+        if (trimmed.length < 8) return full
+        if (trimmed.includes('=')) {
+          const eq = trimmed.indexOf('=')
+          if (eq >= 1 && eq <= 64 && trimmed.length - eq - 1 >= 8 && !isBenignPlaceholderValue(trimmed.slice(eq + 1))) {
+            return `${prefix}[凭据已脱敏]`
+          }
+          return full
+        }
+        const tokenMatch = /^([^\s,;)}]+)/.exec(rawVal)
+        const token = tokenMatch ? tokenMatch[1] : ''
+        if (token.length >= 8 && !isBenignPlaceholderValue(token) && !/[([{]/.test(token)) {
+          const bareCtx = { text: whole, matchStart: offset, prefix, endIndex: offset + prefix.length + token.length }
+          if (!isBareCodeExpression('cookie', token, bareCtx)) {
+            return `${prefix}[凭据已脱敏]${rawVal.slice(token.length)}`
+          }
+        }
+        return full
+      },
     ),
   },
   {
@@ -1352,31 +1780,22 @@ const SECRET_RULES = [
 
 const HIGH_CONFIDENCE_RULES = SECRET_RULES.filter(rule => rule.confidence === 'high')
 
-function normalizeArgKey(key) {
-  return key
-    .trim()
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
-    .toLowerCase()
-}
-
-const SENSITIVE_ARG_KEY_RE = new RegExp(
-  `(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|pwd|secrets?|tokens?|api[_-]?keys?|secret[_-]?keys?|private[_-]?keys?|access[_-]?keys?|encryption[_-]?keys?|master[_-]?keys?|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)${KEY_VERSION_SUFFIX}$|(?:密码|口令|密钥)${CN_KEY_VERSION_SUFFIX}$`,
-  'i',
-)
-
 /**
- * 判断结构化 JSON 参数的键名是否代表凭据字段（兼容 camelCase、snake_case、kebab-case 与复数形态）。
- * 裸 `pwd` 仅在值不像文件系统路径时视为凭据键。
+ * 判断结构化 JSON 参数的键名是否代表凭据字段（与文本通道共用同一键表与长值键过滤逻辑）。
+ * 裸 `pwd` 仅在值不像文件系统路径时视为凭据键；`pass`/`auth`/`credential`/`sessionId` 传入值时按长值与良性枚举判定。
  * @param {string} key 对象键名。
- * @param {unknown} [value] 可选的对应键值（用于区分路径型 `pwd` 与口令型 `pwd`）。
+ * @param {unknown} [value] 可选的对应键值。
  * @returns {boolean} 是否敏感键名。
  */
 export function isSensitiveArgKey(key, value) {
-  if (typeof key !== 'string' || key.trim() === '') return false
-  if (isNonSensitiveKeyName(key)) return false
+  const kind = classifyCredentialKey(key)
+  if (!kind) return false
   if (isPwdKey(key) && typeof value === 'string' && looksLikeFilePath(value)) return false
-  return SENSITIVE_ARG_KEY_RE.test(normalizeArgKey(key))
+  if (kind === 'long-value' && value !== undefined) {
+    if (typeof value === 'string') return isSensitiveLongKeyValue(key, value)
+    if (typeof value === 'number' || typeof value === 'bigint' || typeof value === 'boolean') return false
+  }
+  return true
 }
 
 const PATH_ARG_KEY_RE =
@@ -1394,8 +1813,40 @@ function isScrubbableAbsolutePath(raw) {
     /^[A-Za-z]:(?:\\\\|\\|\/(?!\/))/.test(raw)
     || /^(?:\\\\\\\\[^\\/\s:*?"<>|]+\\\\\\\\|\\\\[^\\/\s:*?"<>|]+\\|\/\/[A-Za-z0-9][A-Za-z0-9._-]*\/[^/\r\n]+\/)/.test(raw)
     || /^~(?:\/|\\\\|\\)/.test(raw)
+    || ENV_PATH_PREFIX_RE.test(raw)
+    || URI_PATH_PREFIX_RE.test(raw)
     || new RegExp(`^\\/${POSIX_HOME_ROOTS}\\/`).test(raw)
   )
+}
+
+function scrubStructuredRelativeOrFilename(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed === '.' || trimmed === '..' || /[\r\n]/.test(trimmed)) return null
+  if (trimmed.startsWith('/') || trimmed.startsWith('[')) return null
+  if (/(?:\s&&\s|\s\|\|\s|\s[;|]\s)/.test(trimmed)) return null
+  const hasSep = trimmed.includes('/') || trimmed.includes('\\')
+  const extMatch = /(\.[A-Za-z0-9]{1,10})$/.exec(trimmed)
+  if (!hasSep && !extMatch) return null
+  return extMatch ? `[路径已省略]${extMatch[1]}` : '[路径已省略]'
+}
+
+function resolveUniqueSanitizedKey(obj, baseKey) {
+  if (!Object.prototype.hasOwnProperty.call(obj, baseKey)) return baseKey
+  let idx = 2
+  while (Object.prototype.hasOwnProperty.call(obj, `${baseKey}#${idx}`)) idx += 1
+  return `${baseKey}#${idx}`
+}
+
+function mergeSensitivity(parentKind, key, node) {
+  if (parentKind === 'strong') return 'strong'
+  const own = classifyCredentialKey(key)
+  if (own === 'strong') {
+    if (isPwdKey(key) && typeof node === 'string' && looksLikeFilePath(node)) return parentKind
+    return 'strong'
+  }
+  if (own === 'long-value') return 'long-value'
+  return parentKind
 }
 
 /**
@@ -1611,10 +2062,10 @@ export function scanStructuredSecrets(value) {
   let scannedChars = 0
   let budgetExceeded = false
 
-  const walk = (node, key, depth, inSensitive) => {
+  const walk = (node, key, depth, parentSensitive) => {
     if (budgetExceeded || node === null || node === undefined) return
     if (depth > MAX_STRUCTURED_DEPTH) return
-    const sensitiveHere = inSensitive || isSensitiveArgKey(key, node)
+    const sensitiveKind = mergeSensitivity(parentSensitive, key, node)
     if (typeof node === 'string') {
       visitedLeaves += 1
       if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
@@ -1623,7 +2074,10 @@ export function scanStructuredSecrets(value) {
       }
       scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
       if (node.trim().length === 0) return
-      if (sensitiveHere && !isBenignPlaceholderValue(node)) {
+      const isSecretLeaf = sensitiveKind === 'strong'
+        ? !isBenignPlaceholderValue(node)
+        : (sensitiveKind === 'long-value' && isSensitiveLongKeyValue(key || 'auth', node))
+      if (isSecretLeaf) {
         hits.add(PRIVATE_KEY_SCAN_RE.test(node) ? 'private-key' : 'assigned-credential')
       }
       for (const id of scanHighConfidenceSecrets(node)) hits.add(id)
@@ -1635,7 +2089,7 @@ export function scanStructuredSecrets(value) {
         budgetExceeded = true
         return
       }
-      if (sensitiveHere) hits.add('assigned-credential')
+      if (sensitiveKind === 'strong') hits.add('assigned-credential')
       return
     }
     if (typeof node === 'function' || typeof node === 'symbol') {
@@ -1664,26 +2118,27 @@ export function scanStructuredSecrets(value) {
       if (Array.isArray(node)) {
         for (const item of node) {
           if (budgetExceeded) break
-          walk(item, '', depth + 1, sensitiveHere)
+          walk(item, '', depth + 1, sensitiveKind)
         }
         return
       }
       for (const [childKey, childVal] of Object.entries(node)) {
         if (typeof childVal === 'function' || typeof childVal === 'symbol') continue
         if (budgetExceeded) break
-        walk(childVal, childKey, depth + 1, sensitiveHere)
+        for (const id of scanHighConfidenceSecrets(childKey)) hits.add(id)
+        walk(childVal, childKey, depth + 1, sensitiveKind)
       }
     } finally {
       ancestors.delete(node)
     }
   }
 
-  walk(value, '', 0, false)
+  walk(value, '', 0, 'none')
   return [...hits]
 }
 
 /**
- * 递归净化结构化工具参数（不修改原对象）：在序列化为 JSON 前直接处理未转义字符串、敏感键子树与数值凭据。
+ * 递归净化结构化工具参数（不修改原对象）：在序列化为 JSON 前直接处理未转义字符串、敏感键子树、对象键名与数值凭据。
  * 与 `scanStructuredSecrets` 保持同序、同上限遍历，超出预算的分支统一降级为省略占位符。
  * @param {unknown} value 结构化参数值。
  * @param {{mask?: boolean, scrub?: boolean, maxStringBytes?: number}} [options] 处理选项。
@@ -1701,11 +2156,11 @@ export function sanitizeStructuredValue(value, options = {}) {
   let scannedChars = 0
   let budgetExceeded = false
 
-  const walk = (node, key, depth, inSensitive) => {
+  const walk = (node, key, depth, parentSensitive) => {
     if (node === null || node === undefined) return node
     if (budgetExceeded) return '[结构过大已省略]'
     if (depth > MAX_STRUCTURED_DEPTH) return '[结构过深已省略]'
-    const sensitiveHere = inSensitive || isSensitiveArgKey(key, node)
+    const sensitiveKind = mergeSensitivity(parentSensitive, key, node)
     if (typeof node === 'string') {
       visitedLeaves += 1
       if (visitedLeaves > MAX_STRUCTURED_LEAVES || scannedChars >= MAX_STRUCTURED_TOTAL_CHARS) {
@@ -1713,13 +2168,23 @@ export function sanitizeStructuredValue(value, options = {}) {
         return '[结构过大已省略]'
       }
       scannedChars += Math.min(node.length, PER_LEAF_CHAR_CHARGE_CAP)
-      if (mask && sensitiveHere && !isBenignPlaceholderValue(node)) {
+      const isSecretLeaf = sensitiveKind === 'strong'
+        ? !isBenignPlaceholderValue(node)
+        : (sensitiveKind === 'long-value' && isSensitiveLongKeyValue(key || 'auth', node))
+      if (mask && isSecretLeaf) {
         return PRIVATE_KEY_SCAN_RE.test(node) ? '[私钥已脱敏]' : '[凭据已脱敏]'
       }
-      if (scrub && isPathLikeArgKey(key) && isScrubbableAbsolutePath(node)) {
+      if (scrub && isPathLikeArgKey(key)) {
         const maskedNode = mask ? maskSecrets(node) : node
-        if (maskedNode === node) return '[路径已省略]'
-        return scrubText(maskedNode)
+        if (isScrubbableAbsolutePath(node)) {
+          if (maskedNode === node) return '[路径已省略]'
+          return scrubText(maskedNode)
+        }
+        const relScrubbed = scrubStructuredRelativeOrFilename(node)
+        if (relScrubbed !== null) {
+          if (maskedNode === node) return relScrubbed
+          return scrubText(maskedNode)
+        }
       }
       // 先对完整字符串执行线性脱敏，再按 maxStringBytes 截断，彻底消除超长引号凭据跨窗口泄漏前缀的风险。
       const cleaned = sanitizeText(node, { mask, scrub })
@@ -1735,7 +2200,7 @@ export function sanitizeStructuredValue(value, options = {}) {
         budgetExceeded = true
         return '[结构过大已省略]'
       }
-      if (mask && sensitiveHere) return '[凭据已脱敏]'
+      if (mask && sensitiveKind === 'strong') return '[凭据已脱敏]'
       if (scrub && (typeof node === 'bigint' || Number.isInteger(node))) {
         const rawDigits = String(node)
         const absDigits = rawDigits.startsWith('-') ? rawDigits.slice(1) : rawDigits
@@ -1792,7 +2257,7 @@ export function sanitizeStructuredValue(value, options = {}) {
             out.push(null)
             continue
           }
-          const next = walk(item, '', depth + 1, sensitiveHere)
+          const next = walk(item, '', depth + 1, sensitiveKind)
           out.push(next)
           if (budgetExceeded) break
         }
@@ -1811,16 +2276,18 @@ export function sanitizeStructuredValue(value, options = {}) {
           })
           break
         }
-        const cleanedVal = walk(childVal, childKey, depth + 1, sensitiveHere)
-        if (childKey === '__proto__') {
-          Object.defineProperty(out, childKey, {
+        const cleanedVal = walk(childVal, childKey, depth + 1, sensitiveKind)
+        const baseKey = childKey === '__proto__' ? childKey : sanitizeText(childKey, { mask, scrub })
+        const targetKey = baseKey === '__proto__' ? '__proto__' : resolveUniqueSanitizedKey(out, baseKey)
+        if (targetKey === '__proto__') {
+          Object.defineProperty(out, targetKey, {
             value: cleanedVal,
             enumerable: true,
             writable: true,
             configurable: true,
           })
         } else {
-          out[childKey] = cleanedVal
+          out[targetKey] = cleanedVal
         }
         if (budgetExceeded) break
       }
@@ -1830,7 +2297,7 @@ export function sanitizeStructuredValue(value, options = {}) {
     }
   }
 
-  return walk(value, '', 0, false)
+  return walk(value, '', 0, 'none')
 }
 
 /**

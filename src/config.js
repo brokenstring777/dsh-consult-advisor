@@ -276,9 +276,26 @@ export function normalizeConfig(raw) {
   config.requireOwnerSource = bool(read('requireOwnerSource', DEFAULTS.requireOwnerSource), DEFAULTS.requireOwnerSource)
   config.confirmBeforeSend = bool(read('confirmBeforeSend', DEFAULTS.confirmBeforeSend), DEFAULTS.confirmBeforeSend)
   config.redactBeforeSend = bool(read('redactBeforeSend', DEFAULTS.redactBeforeSend), DEFAULTS.redactBeforeSend)
-  config.secretPolicy = read('secretPolicy', DEFAULTS.secretPolicy) === 'block' ? 'block' : 'mask'
-  // 隐私档位：写坏了就当 'full'（不因为配置坏了就悄悄少发内容——那会让人误判外发范围）。
-  config.privacyTier = read('privacyTier', DEFAULTS.privacyTier) === 'summary' ? 'summary' : 'full'
+  const rawSecretPolicy = read('secretPolicy', undefined)
+  if (rawSecretPolicy === undefined || rawSecretPolicy === '') {
+    config.secretPolicy = DEFAULTS.secretPolicy
+  } else if (rawSecretPolicy === 'mask' || rawSecretPolicy === 'block') {
+    config.secretPolicy = rawSecretPolicy
+  } else {
+    // 隐私字段 fail-closed：非法凭据策略回落为最严格的 block 并显式报错，绝不静默降级为宽松模式。
+    config.secretPolicy = 'block'
+    problems.push(`secretPolicy 配置非法（${String(rawSecretPolicy)}），已按安全优先回落为 block`)
+  }
+  const rawPrivacyTier = read('privacyTier', undefined)
+  if (rawPrivacyTier === undefined || rawPrivacyTier === '') {
+    config.privacyTier = DEFAULTS.privacyTier
+  } else if (rawPrivacyTier === 'full' || rawPrivacyTier === 'summary') {
+    config.privacyTier = rawPrivacyTier
+  } else {
+    // 隐私字段 fail-closed：非法隐私档位回落为最小外发 summary 并显式报错，避免拼写错误静默退回 full。
+    config.privacyTier = 'summary'
+    problems.push(`privacyTier 配置非法（${String(rawPrivacyTier)}），已按安全优先回落为 summary`)
+  }
   config.outboundImagesEnabled = bool(read('outboundImagesEnabled', DEFAULTS.outboundImagesEnabled), DEFAULTS.outboundImagesEnabled)
   config.maxOutboundImages = nonNegativeInt(read('maxOutboundImages', DEFAULTS.maxOutboundImages), DEFAULTS.maxOutboundImages)
   config.maxOutboundImageBytes = positiveIntLoose(read('maxOutboundImageBytes', DEFAULTS.maxOutboundImageBytes), DEFAULTS.maxOutboundImageBytes)

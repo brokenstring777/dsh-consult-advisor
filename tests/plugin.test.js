@@ -2,6 +2,9 @@ import './helpers/tmp-home.js'
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { Config, apply, inject, name } from '../index.js'
 import { isPilotPreset, normalizeConfig } from '../src/config.js'
@@ -71,12 +74,11 @@ test('插件导出名字与依赖', () => {
 
 test('设置表单暴露活配置字段且不含运行限额', () => {
   const json = JSON.stringify(Config.toJSON())
-  for (const field of ['enabled', 'provider', 'model', 'reasoningEffort', 'strategy', 'scope', 'mainModels']) {
+  for (const field of ['enabled', 'provider', 'model', 'reasoningEffort', 'strategy', 'scope', 'mainModels', 'confirmBeforeSend']) {
     assert.ok(json.includes(`"${field}"`), `缺少字段 ${field}`)
   }
   // 运行限额不进表单：它们由 profile patch 调，不走 UI 保存路径。
   assert.ok(!json.includes('maxEvents'))
-  assert.ok(!json.includes('confirmBeforeSend'))
 })
 
 test('关闭时不注册提示词，工具仍注册但 when 拒绝', () => {
@@ -281,4 +283,34 @@ test('难题突破模式：提示词切到全场景文案，且连续工具失�
   // 成功一次后清零
   onEvent(session, { type: 'tool/result', data: { message: { source: { kind: 'tool', callId: 'c3' }, isError: false } } })
   assert.equal(nudgeCtx.text({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), '')
+})
+
+test('安全回归 #24：锁文件完整性、package.json 描述与发布/兼容工作流供应链门禁', () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
+  const lock = JSON.parse(readFileSync(resolve(root, 'package-lock.json'), 'utf8'))
+  assert.match(pkg.description, /bounded conversation context/i)
+  assert.doesNotMatch(pkg.description, /whole conversation/i)
+
+  const missing = Object.entries(lock.packages ?? {})
+    .filter(([key]) => key !== '')
+    .filter(([, meta]) => !meta || typeof meta.resolved !== 'string' || meta.resolved === '' || typeof meta.integrity !== 'string' || meta.integrity === '')
+    .map(([key]) => key)
+  assert.deepEqual(missing, [], `package-lock.json 存在缺失 resolved/integrity 的条目: ${missing.join(', ')}`)
+
+  const ciYml = readFileSync(resolve(root, '.github/workflows/ci.yml'), 'utf8')
+  const publishYml = readFileSync(resolve(root, '.github/workflows/publish.yml'), 'utf8')
+  const compatYml = readFileSync(resolve(root, '.github/workflows/compat-check.yml'), 'utf8')
+  const marketYml = readFileSync(resolve(root, '.github/workflows/market-sync.yml'), 'utf8')
+
+  assert.match(ciYml, /package-lock\.json.*resolved.*integrity/is)
+  assert.match(publishYml, /osv-scanner-action/)
+  assert.match(publishYml, /needs:\s*\[pack,\s*secrets,\s*dependencies\]/)
+  assert.doesNotMatch(publishYml, /secrets\.NPM_TOKEN/)
+  assert.match(compatYml, /persist-credentials:\s*false/)
+  assert.match(compatYml, /npm ci --ignore-scripts/)
+  assert.doesNotMatch(compatYml, /npm install\b/)
+  assert.match(marketYml, /persist-credentials:\s*false/)
+  assert.match(marketYml, /npm ci --ignore-scripts/)
+  assert.doesNotMatch(marketYml, /npm install\b/)
 })

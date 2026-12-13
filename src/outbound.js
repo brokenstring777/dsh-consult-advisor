@@ -8,12 +8,15 @@
  */
 
 import {
+  DEFAULT_MAX_SESSION_EVENTS,
   MAX_MESSAGE_BYTES,
   MAX_TOOL_ARGS_BYTES,
+  boundSessionEvents,
   clip,
   compactConversation,
   formatToolArgsWithMeta,
   parseToolArgs,
+  sanitizeImageBlock,
   trimConversation,
 } from './conversation.js'
 import { advisorBrevityHint, phaseRubricNote } from './policy.js'
@@ -27,30 +30,80 @@ import {
   snapshotStructuredArgs,
 } from './redaction.js'
 
+/** 单条原始正文扫描/脱敏上限（远超 24KB 外发上限，既护住跨界长凭据，又防止数 MB 单条原文同步冻结宿主）。 */
+const MAX_RAW_CONTENT_SCAN_BYTES = 128 * 1024
+
+/** 单条裸字符串工具参数扫描/脱敏上限（远超 2KB 外发上限）。 */
+const MAX_RAW_ARGS_SCAN_BYTES = 64 * 1024
+
+/** 净化工具名：先走同一脱敏器，再剥控制字符、换行与转录结构分隔符并限长。 */
+function sanitizeToolName(name, sanitizeOpts) {
+  if (typeof name !== 'string' || name.trim() === '') return 'tool'
+  const sanitized = sanitizeText(name, sanitizeOpts)
+    .replace(/[\x00-\x1f\x7f\r\n]+/g, ' ')
+    .replace(/[()<>[\]#]/g, '')
+    .trim()
+  if (sanitized === '') return 'tool'
+  return sanitized.length <= 64 ? sanitized : sanitized.slice(0, 64)
+}
+
 /**
- * 读取当前会话事件快照（优先宿主 `sessionQuery`，并确保租约释放）。
+ * 转义消息正文/参数中的行首转录结构标记与伪造框架标签，防止工具结果或用户文本伪造
+ * `### User` / `### Assistant` / `### Tool result` / `[Review phase:]` / `<advisor-review>` 边界。
+ * @param {string} text 原始正文。
+ * @returns {string} 转义后的正文。
+ */
+export function escapeTranscriptBody(text) {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  return text
+    .replace(/^([ \t]*)(###(?:\s|$))/gm, '$1\\$2')
+    .replace(
+      /^([ \t]*)(\[(?:Review phase:|Privacy tier:|The other model asked you to look at:|Independent audit pack|runtime notice\b|…earlier messages omitted|\d+ message\(s\) in this transcript|\d+ earlier message\(s\) omitted))/gm,
+      '$1\\$2',
+    )
+    .replace(/^([ \t]*)(Args:[ \t])/gm, '$1\\$2')
+    .replace(/<(\/?(?:advisor-review|advice|failure)(?=[\s/>]|$))/gi, '＜$1')
+}
+
+/**
+ * 净化 focus 槽位文本：压成单行并转义方括号与伪造结构标记，防止逃出 `[The other model asked you to look at: ...]` 槽位。
+ * @param {string} text 原始 focus 文本。
+ * @returns {string} 净化后的单行 focus 文本。
+ */
+function sanitizeFocusSlot(text) {
+  return escapeTranscriptBody(String(text ?? ''))
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\]/g, '］')
+    .replace(/\[/g, '［')
+    .trim()
+}
+
+/**
+ * 读取当前会话事件快照（优先宿主 `sessionQuery`，并确保租约释放；对超大会话施加有界事件上限）。
  * @param {object} ctx 宿主上下文。
  * @param {object} runtime 插件运行时状态。
  * @param {object} session 会话对象。
  * @param {AbortSignal} [signal] 取消信号。
  * @param {(session: object) => object} [observeTurn] 测试注入的自定义读取器。
+ * @param {number} [maxEvents=DEFAULT_MAX_SESSION_EVENTS] 事件上限。
  * @returns {Promise<{events: object[], overflow: boolean, turn: unknown}>} 事件快照。
  */
-export async function readSessionSnapshot(ctx, runtime, session, signal, observeTurn) {
+export async function readSessionSnapshot(ctx, runtime, session, signal, observeTurn, maxEvents = DEFAULT_MAX_SESSION_EVENTS) {
   if (typeof observeTurn === 'function') return observeTurn(session)
   const sessionQuery = typeof ctx?.get === 'function' ? ctx.get('sessionQuery') : undefined
   if (typeof sessionQuery?.observeSession === 'function' && typeof session?.id === 'string') {
     const observation = await sessionQuery.observeSession(session.id, { projectionMode: 'none', signal })
     try {
-      const events = Array.isArray(observation?.events) ? [...observation.events] : []
+      const rawEvents = Array.isArray(observation?.events) ? observation.events : []
       let turn
-      for (let i = events.length - 1; i >= 0; i -= 1) {
-        if (events[i]?.type === 'turn/start' && events[i]?.data?.turn !== undefined) {
-          turn = events[i].data.turn
+      for (let i = rawEvents.length - 1; i >= 0; i -= 1) {
+        if (rawEvents[i]?.type === 'turn/start' && rawEvents[i]?.data?.turn !== undefined) {
+          turn = rawEvents[i].data.turn
           break
         }
       }
-      return { events, overflow: false, turn }
+      const bounded = boundSessionEvents(rawEvents, maxEvents)
+      return { events: [...bounded.events], overflow: bounded.overflow, turn }
     } finally {
       if (typeof observation?.[Symbol.dispose] === 'function') observation[Symbol.dispose]()
       else if (typeof observation?.dispose === 'function') observation.dispose()
@@ -92,21 +145,21 @@ export function renderConversation(trim, phase, note = '', options = {}) {
       ? `[${message.evidenceId}${typeof message.evidenceKind === 'string' && message.evidenceKind !== '' ? ` · ${message.evidenceKind}` : ''}] `
       : ''
     if (message.role === 'user') {
-      lines.push(`### ${tag}User\n${message.content}`)
+      lines.push(`### ${tag}User\n${escapeTranscriptBody(String(message.content ?? ''))}`)
     } else if (message.role === 'assistant') {
-      lines.push(`### ${tag}Assistant\n${message.content}`)
+      lines.push(`### ${tag}Assistant\n${escapeTranscriptBody(String(message.content ?? ''))}`)
     } else if (message.role === 'notice') {
       // 运行时事件（定时唤醒、Webhook、团队消息…）：明确标出它不是用户的话，
       // 免得顾问把「调度器叫醒的」当成用户的新要求。
-      lines.push(`### ${tag}Runtime notice (${message.name ?? 'runtime'})\n${message.content}`)
+      lines.push(`### ${tag}Runtime notice (${message.name ?? 'runtime'})\n${escapeTranscriptBody(String(message.content ?? ''))}`)
     } else {
       const header = `### ${tag}Tool result (${message.name ?? 'tool'}${message.isError === true ? ', failed' : ''})`
       const parts = [header]
       if (typeof message.args === 'string' && message.args.length > 0) {
-        parts.push(`Args: ${message.args}`)
+        parts.push(`Args: ${escapeTranscriptBody(message.args)}`)
       }
       if (typeof message.content === 'string' && message.content.length > 0) {
-        parts.push(message.content)
+        parts.push(escapeTranscriptBody(message.content))
       }
       lines.push(parts.join('\n'))
     }
@@ -238,16 +291,21 @@ export function applyImageLimits(images, limits) {
   const kept = []
   let dropped = 0
   for (const image of list) {
+    const clean = sanitizeImageBlock(image)
+    if (clean === null) {
+      dropped += 1
+      continue
+    }
     if (maxImages > 0 && kept.length >= maxImages) {
       dropped += 1
       continue
     }
-    const bytes = imageBytes(image)
+    const bytes = imageBytes(clean)
     if (maxBytes > 0 && bytes > maxBytes) {
       dropped += 1
       continue
     }
-    kept.push(image)
+    kept.push(clean)
   }
   return { images: kept, dropped }
 }
@@ -311,13 +369,24 @@ export function prepareAdvisorOutbound(messages, options) {
   // 1. 消除 buildConversation 预截断（24KB/2KB）造成的跨边界半截凭据；
   // 2. 丢弃自有/继承 toJSON 与函数叶子，且避免带副作用 getter 在扫描与脱敏两次读取间产生 TOCTOU。
   const prepared = tiered.messages.map(message => {
-    const fullContent = typeof message?.rawContent === 'string'
+    const rawText = typeof message?.rawContent === 'string'
       ? message.rawContent
       : String(message?.content ?? '')
+    // 单条原文处理上限：远大于 24KB 外发上限，既保证跨 24KB 边界的长凭据不漏检/不残留前缀，又防止 MB 级单条日志卡顿宿主。
+    const boundedContent = rawText.length > MAX_RAW_CONTENT_SCAN_BYTES / 3
+      && Buffer.byteLength(rawText, 'utf8') > MAX_RAW_CONTENT_SCAN_BYTES
+      ? cutToBytes(rawText, MAX_RAW_CONTENT_SCAN_BYTES)
+      : { text: rawText, truncated: false }
+    const fullContent = boundedContent.text
     const structured = resolveStructuredArgs(message)
     const argsSnapshot = structured !== undefined ? snapshotStructuredArgs(structured) : undefined
-    const rawArgsString = argsSnapshot === undefined ? resolveRawArgsString(message) : ''
-    return { message, fullContent, argsSnapshot, rawArgsString }
+    const rawArgsFull = argsSnapshot === undefined ? resolveRawArgsString(message) : ''
+    const rawArgsString = rawArgsFull.length > MAX_RAW_ARGS_SCAN_BYTES / 3
+      && Buffer.byteLength(rawArgsFull, 'utf8') > MAX_RAW_ARGS_SCAN_BYTES
+      ? cutToBytes(rawArgsFull, MAX_RAW_ARGS_SCAN_BYTES).text
+      : rawArgsFull
+    const rawName = typeof message?.name === 'string' ? message.name : ''
+    return { message, fullContent, rawContentCapped: boundedContent.truncated, argsSnapshot, rawArgsString, rawName }
   })
 
   // 顺序固定为：先对完整原文与纯数据参数快照做 block 扫描与脱敏，再执行单条 24KB/2KB 截断、compact 与窗口裁剪。
@@ -329,7 +398,10 @@ export function prepareAdvisorOutbound(messages, options) {
     .map(slot => ({ name: typeof slot.name === 'string' ? slot.name : '', text: slot.text }))
   if (options.secretPolicy === 'block') {
     for (const entry of prepared) {
-      if (scanHighConfidenceSecrets(entry.fullContent).length > 0) {
+      if (entry.rawName.length > 0 && scanHighConfidenceSecrets(entry.rawName).length > 0) {
+        return { blocked: true }
+      }
+      if (entry.fullContent.length > 0 && scanHighConfidenceSecrets(entry.fullContent).length > 0) {
         return { blocked: true }
       }
       if (entry.argsSnapshot !== undefined) {
@@ -357,7 +429,7 @@ export function prepareAdvisorOutbound(messages, options) {
   // 且顺序固定为「先凭据打码、再身份脱敏、最后按字节上限裁剪」。
   const sanitizeOpts = { mask: true, scrub: options.redactBeforeSend === true }
   const sanitized = []
-  for (const { message, fullContent, argsSnapshot, rawArgsString } of prepared) {
+  for (const { message, fullContent, rawContentCapped, argsSnapshot, rawArgsString, rawName } of prepared) {
     const {
       args: _args,
       argsData: _argsData,
@@ -388,10 +460,14 @@ export function prepareAdvisorOutbound(messages, options) {
     }
     const cleanedContent = sanitizeText(fullContent, sanitizeOpts)
     const clippedContent = clip(cleanedContent, MAX_MESSAGE_BYTES)
+    const cleanedName = rest.role === 'tool' || rest.role === 'notice'
+      ? sanitizeToolName(rawName || (rest.role === 'notice' ? 'runtime' : 'tool'), sanitizeOpts)
+      : rest.name
     sanitized.push({
       ...rest,
+      ...(cleanedName !== undefined ? { name: cleanedName } : {}),
       ...(typeof nextArgs === 'string' && nextArgs.length > 0 ? { args: nextArgs } : {}),
-      ...(clippedContent.truncated || formattedArgs?.truncated ? { clipped: true } : {}),
+      ...(clippedContent.truncated || rawContentCapped || formattedArgs?.truncated ? { clipped: true } : {}),
       content: clippedContent.text,
     })
   }
@@ -420,7 +496,7 @@ export function prepareAdvisorOutbound(messages, options) {
     ? sanitizeText(options.note, sanitizeOpts)
     : ''
   if (note === '' && typeof options.focusText === 'string' && options.focusText.length > 0) {
-    const safeFocus = sanitizeText(options.focusText, sanitizeOpts)
+    const safeFocus = sanitizeText(sanitizeFocusSlot(options.focusText), sanitizeOpts)
     note = `\n\n[The other model asked you to look at: ${safeFocus}]`
   }
   // 槽位逐槽脱敏（与正文、参数、note 同一套口径）。

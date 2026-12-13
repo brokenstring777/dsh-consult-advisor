@@ -601,3 +601,111 @@ test('跨通道：用户在工具确认卡上明确「不发」后，同一任�
   await createProactivePreStep(deps)(payload, async () => ({ kind: 'enter', messages: [] }))
   assert.equal(asks.length, 2, '新任务里巡检重新征求确认')
 })
+
+test('安全审查回归 #15 & #16：proactive 确认窗受通道预算上限约束；自动通道无确认入口复用失败通知行（含去重）', async () => {
+  // #15：proactive 确认窗上限不得超过 proactiveTimeoutMs
+  const runtime15 = createRuntime()
+  const session15 = { id: 's-p15', header: { delegationDepth: 0, isSeeded: false }, append() {} }
+  const main = { provider: 'deepseek', model: 'deepseek-chat' }
+  const agent15 = { session: session15, model: { current: () => main }, steer() {} }
+  runtime15.recordSessionEvent(session15, { type: 'turn/start', data: { turn: 1 } }, 100)
+  runtime15.recordSessionEvent(session15, userMessage('修一下'), 100)
+  runtime15.recordSessionEvent(session15, toolCall('edit'), 100)
+  runtime15.recordSessionEvent(session15, assistantMessage('Done'), 100)
+  runtime15.recordSessionEvent(session15, { type: 'step/end', data: {} }, 100)
+  runtime15.recordSessionEvent(session15, { type: 'step/end', data: {} }, 100)
+  const t0 = performance.now()
+  const ctx15 = {
+    get: () => undefined,
+    logger: { info() {}, warn() {}, error() {} },
+    userQuestions: {
+      async ask({ signal }) {
+        await new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      },
+    },
+    llm: { async prepareCall() { throw new Error('should not dispatch') } },
+  }
+  await createProactivePreStep({
+    ctx: ctx15,
+    readConfig: () => ({
+      enabled: true, strategy: 'proactive', reviewEverySteps: 2,
+      confirmBeforeSend: true, confirmationTimeoutMs: 60_000, proactiveTimeoutMs: 40,
+      maxConcurrentPerProfile: 2, maxConversationBytes: 120_000, maxOutputTokens: 256,
+      secretPolicy: 'mask', redactBeforeSend: true, privacyTier: 'full',
+      routeContract: 'allow-unverified', routeTransport: '', routeSandbox: false,
+      requireOwnerSource: true, outboundImagesEnabled: false, maxOutboundImages: 0, maxOutboundImageBytes: 1024,
+    }),
+    routeOf: () => ({ enabled: true, provider: 'remote', model: 'm' }),
+    runtime: runtime15,
+    activeForStep: () => true,
+  })({ agent: agent15, turn: 1, step: 2, signal: new AbortController().signal, modelSelection: main, messages: [] }, async () => ({ kind: 'enter', messages: [] }))
+  const elapsed = performance.now() - t0
+  assert.ok(elapsed < 500, `proactive 确认窗应受 proactiveTimeoutMs(40ms) 上限约束而非 60s，实测 ${elapsed.toFixed(1)}ms`)
+
+  // #16：无确认入口（no_answerer）时巡检与收尾复用既有失败通知行，且跨通道同任务去重只发 1 次
+  const runtime16 = createRuntime()
+  const appended = []
+  const session16 = {
+    id: 's-p16',
+    header: { delegationDepth: 0, isSeeded: false },
+    append(type, data) { appended.push({ type, data }) },
+  }
+  const agent16 = { session: session16, model: { current: () => main }, steer() {} }
+  runtime16.recordSessionEvent(session16, { type: 'turn/start', data: { turn: 1 } }, 100)
+  runtime16.recordSessionEvent(session16, userMessage('检查逻辑'), 100)
+  runtime16.recordSessionEvent(session16, toolCall('edit'), 100)
+  runtime16.recordSessionEvent(session16, assistantMessage('Done'), 100)
+  runtime16.recordSessionEvent(session16, { type: 'step/end', data: {} }, 100)
+  runtime16.recordSessionEvent(session16, { type: 'step/end', data: {} }, 100)
+  const noAnswererCtx = {
+    get: () => undefined,
+    logger: { info() {}, warn() {}, error() {} },
+    userQuestions: { async ask() { throw new Error('no interactive answerer') } },
+    llm: { async prepareCall() { throw new Error('should not dispatch') } },
+  }
+  const cfg16 = {
+    enabled: true, strategy: 'proactive', reviewEverySteps: 2, finalReview: true,
+    finalReviewMaxPerTurn: 2, finalReviewTimeoutMs: 5000, finalReviewInterimMode: 'skip',
+    finalReviewProactiveFallback: true,
+    confirmBeforeSend: true, confirmationTimeoutMs: 5000, proactiveTimeoutMs: 5000,
+    maxConcurrentPerProfile: 2, maxConversationBytes: 120_000, maxOutputTokens: 256,
+    secretPolicy: 'mask', redactBeforeSend: true, privacyTier: 'full',
+    routeContract: 'allow-unverified', routeTransport: '', routeSandbox: false,
+    requireOwnerSource: true, outboundImagesEnabled: false, maxOutboundImages: 0, maxOutboundImageBytes: 1024,
+    pilotPreset: '', scope: 'all', mainModels: [],
+  }
+  const proRes = await createProactivePreStep({
+    ctx: noAnswererCtx,
+    readConfig: () => cfg16,
+    routeOf: () => ({ enabled: true, provider: 'remote', model: 'm' }),
+    runtime: runtime16,
+    activeForStep: () => true,
+  })({ agent: agent16, turn: 1, step: 2, signal: new AbortController().signal, modelSelection: main, messages: [] }, async () => ({ kind: 'enter', messages: [] }))
+  assert.equal(proRes.messages.length, 1, '巡检无确认入口时必须返回可见失败通知行')
+  assert.ok(proRes.messages[0].content[0].text.includes('没有发送前确认入口'))
+
+  // 同任务下紧接着收尾复核也遇到 no_answerer：按既有去重合并，不再重复刷第二条
+  await createFinalReviewHook({
+    ctx: noAnswererCtx,
+    readConfig: () => cfg16,
+    routeOf: () => ({ enabled: true, provider: 'remote', model: 'm' }),
+    runtime: runtime16,
+  })({ agent: agent16, turn: 1, signal: new AbortController().signal })
+  assert.equal(appended.length, 0, '同任务已提示过 no_answerer 时收尾复核应合并去重不刷屏')
+
+  // 新任务下收尾复核首次遇到 no_answerer：必须挂出一条失败通知行
+  runtime16.recordSessionEvent(session16, { type: 'turn/start', data: { turn: 2 } }, 100)
+  runtime16.recordSessionEvent(session16, userMessage('新任务'), 100)
+  runtime16.recordSessionEvent(session16, toolCall('edit'), 100)
+  runtime16.recordSessionEvent(session16, assistantMessage('Done 2'), 100)
+  await createFinalReviewHook({
+    ctx: noAnswererCtx,
+    readConfig: () => cfg16,
+    routeOf: () => ({ enabled: true, provider: 'remote', model: 'm' }),
+    runtime: runtime16,
+  })({ agent: agent16, turn: 2, signal: new AbortController().signal })
+  assert.equal(appended.length, 1, '新任务收尾复核首次遇到 no_answerer 必须挂可见失败行')
+  assert.ok(appended[0].data.content[0].text.includes('没有发送前确认入口'))
+})

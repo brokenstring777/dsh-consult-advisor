@@ -598,3 +598,49 @@ test('P0-2 回归：market-sync 校验防缺失版本与防同号旧包假绿', 
   })
   assert.equal(ok.ok, true)
 })
+
+test('安全审查回归 #22：决策日志读取侧复用白名单、未知 kind 丢弃、负/超大 tokens 钳制、partialReasons 限长去重与报告转义', () => {
+  const dir = tempDir()
+  try {
+    const file = join(dir, 'decisions.jsonl')
+    const day = '2026-12-13'
+    const dirtyLines = [
+      // 未知 kind 必须丢弃
+      JSON.stringify({ kind: 'rogue_kind', day, tokens: 999, note: 'injected' }),
+      // 负 tokens 试图清零日预算：必须被读取侧过滤掉（不能变负拉低日合计）
+      JSON.stringify({ kind: 'decision', day, channel: 'tool', status: 'ok', outcome: 'advice', dispatched: true, tokens: -999999 }),
+      // 超大 tokens 与重复/非法 partialReasons + 注入字段
+      JSON.stringify({
+        kind: 'decision',
+        day,
+        channel: 'tool',
+        status: 'ok',
+        outcome: 'partial',
+        dispatched: true,
+        tokens: 9_999_999_999_999,
+        partialReasons: ['max_tokens', 'max_tokens', 'local_clip', 'evil_injected', ...Array(30).fill('input_truncated')],
+        injectedBody: 'should never survive readAll',
+      }),
+    ]
+    writeFileSync(file, `${dirtyLines.join('\n')}\n`, 'utf8')
+
+    const log = createDecisionLog({ path: file })
+    const records = log.readAll()
+    assert.equal(records.length, 2, '未知 kind 记录必须在 readAll 时丢弃')
+    assert.equal(records[0].tokens, undefined, '负 tokens 不得保留在读取记录中')
+    assert.equal(records[1].tokens, 100_000_000, '超大 tokens 必须钳制到上限')
+    assert.deepEqual(records[1].partialReasons, ['max_tokens', 'local_clip', 'input_truncated'], 'partialReasons 必须去重、过滤非法枚举并限长')
+    assert.equal('injectedBody' in records[1], false, '未登记自由字段不得通过 readAll')
+
+    const totals = log.dayTotals(day)
+    assert.equal(totals.calls, 2)
+    assert.equal(totals.tokens, 100_000_000, '负 tokens 记录不得拉低日预算统计')
+
+    // 报告渲染对潜在注入字符做 Markdown 表格转义
+    const md = renderMarkdown(summarize(records), '/tmp/bad|path\n<script>.jsonl')
+    assert.ok(!md.includes('<script>'), '报告不得原样输出原始 HTML 标签')
+    assert.ok(md.includes('\\|'), '报告路径/单元中的管道符应转义')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

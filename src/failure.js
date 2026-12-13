@@ -136,23 +136,15 @@ const SERVER_ERROR_MARKERS = /(?:^|[^0-9])5(?:[0-9]{2})?(?:[^0-9]|$)|internal se
 /** 失败原因里带超时线索的标记。 */
 const TIMEOUT_MARKERS = /timed?[ _-]?out|timeout|deadline exceeded/i
 
-/**
- * 稳定失败原因码 → 失败类别（**显式映射**，不靠文本猜测）。
- *
- * `advisor-client.js` 的每个失败出口都带一个稳定原因码，这里逐个落到类别上：
- * - `dispatch_failed`：派发就失败（打不开流）→ 路由不可用；
- * - `stream_failed` / `no_terminal_state`：上游中途断掉或没给终态 → 服务端错误；
- * - `provider_error`：上游报错 → 按 HTTP 状态细分，没有状态码时算服务端错误；
- * - `route_unavailable`：凭据/路由/契约不满足 → 路由不可用；
- * - `advisor_emitted_tool_call`：顾问自己调了工具 → 输出不可用；
- * - `advisor_used_native_tool` / `route_redispatched` / `route_unobserved`：
- *   单次派发契约被破坏 → 路由不可用（这条路由这次不能信）。
- */
+/** 失败原因/错误码/消息里带客户端 4xx 鉴权或请求错误线索的标记（绝不触发备用路由整包重发）。 */
+const CLIENT_ERROR_MARKERS =
+  /(?:^|[^0-9])4(?:0[0-8]|1\d|2[1-8])(?:[^0-9]|$)|\b(?:unauthorized|forbidden|authentication(?:_error)?|invalid_api_key|invalid_request(?:_error)?|bad_request|permission_denied|access_denied|payment_required|unprocessable(?:_entity)?|account_suspended|invalid_auth)\b/i
+
+/** 稳定失败原因码 → 失败类别（**显式映射**，不靠文本猜测；`provider_error` 无可判定状态码时不盲目判 5xx 换路）。 */
 const REASON_KIND = Object.freeze({
   dispatch_failed: FAILURE_KIND.ROUTE_UNAVAILABLE,
   stream_failed: FAILURE_KIND.SERVER_ERROR,
   no_terminal_state: FAILURE_KIND.SERVER_ERROR,
-  provider_error: FAILURE_KIND.SERVER_ERROR,
   route_unavailable: FAILURE_KIND.ROUTE_UNAVAILABLE,
   advisor_emitted_tool_call: FAILURE_KIND.UNPARSABLE_OUTPUT,
   advisor_used_native_tool: FAILURE_KIND.ROUTE_UNAVAILABLE,
@@ -161,29 +153,39 @@ const REASON_KIND = Object.freeze({
 })
 
 /**
- * 读一个错误的稳定机器码（不含上游原文）。
- * @param {unknown} error 错误对象。
- * @returns {string|undefined} 错误码。
+ * 解析 HTTP 状态码（同时接受合法整数与 3 位数字字符串，如 `401` / `'401'`）。
+ * @param {unknown} value 原始状态值。
+ * @returns {number|undefined} 100–599 范围内的整数状态码；否则 undefined。
  */
-function stableCode(error) {
-  if (error !== null && typeof error === 'object' && 'code' in error) {
-    const code = error.code
-    if (typeof code === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(code)) return code
+export function parseHttpStatus(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599) return value
+  if (typeof value === 'string') {
+    const match = /^\s*(\d{3})\s*$/.exec(value)
+    if (match) {
+      const parsed = Number(match[1])
+      if (parsed >= 100 && parsed <= 599) return parsed
+    }
   }
   return undefined
 }
 
 /**
- * 读一个错误的 HTTP 状态码。
- * @param {unknown} failure 失败对象（可能带 `status`）。
+ * 读一个错误的 HTTP 状态码（支持 `status` / `statusCode` / `response.status` 整数与数字字符串）。
+ * @param {unknown} failure 失败对象。
  * @returns {number|undefined} HTTP 状态码。
  */
-function httpStatusOf(failure) {
+export function httpStatusOf(failure) {
   if (failure !== null && typeof failure === 'object') {
-    const status = failure.status
-    if (Number.isInteger(status) && status >= 100 && status <= 599) return status
-    const nested = failure.response?.status
-    if (Number.isInteger(nested) && nested >= 100 && nested <= 599) return nested
+    const candidates = [
+      failure.status,
+      failure.statusCode,
+      failure.response?.status,
+      failure.response?.statusCode,
+    ]
+    for (const candidate of candidates) {
+      const parsed = parseHttpStatus(candidate)
+      if (parsed !== undefined) return parsed
+    }
   }
   return undefined
 }
@@ -210,10 +212,11 @@ export function classifyFailure(input = {}) {
   const status = typeof input.status === 'string' ? input.status : ''
   const reason = typeof input.reason === 'string' ? input.reason : ''
   const code = typeof input.code === 'string' ? input.code : ''
-  const httpStatus = Number.isInteger(input.httpStatus)
-    ? input.httpStatus
-    : httpStatusOf(input.failure)
-  const haystack = `${reason} ${code}`.trim()
+  const failureCodeStr = typeof input.failure?.code === 'string' ? input.failure.code : ''
+  const failureMsg = typeof input.failure?.message === 'string' ? input.failure.message : ''
+  const httpStatus = parseHttpStatus(input.httpStatus) ?? httpStatusOf(input.failure)
+  const haystack = `${reason} ${code} ${failureCodeStr}`.trim()
+  const fullHint = `${haystack} ${failureMsg}`.trim()
 
   // ① 超时优先于取消：两者对用户的意义完全不同。
   if (input.phaseTimeout === true) return FAILURE_KIND.TIMEOUT
@@ -228,29 +231,27 @@ export function classifyFailure(input = {}) {
   }
 
   // ③' 输出撞了长度上限。
-  //
-  // 这一类**必须排在 marker 扫描之前**：reason 字符串里带 `max_tokens` /
-  // `response_too_large`，不排除的话可能被 5xx / 超时的正则先命中，
-  // 把「撞上限」误报成「服务错误」或「超时」。
-  //
-  // 走到这里说明顾问**一个字都没产出**（有正文的那条在
-  // `src/advisor-client.js` 里走 ok + truncated 路径），所以文案与
-  // 「输出无法解析」一样说「本轮没有给出意见」——但**不能**说「调用失败」：
-  // 调用没失败，是撞了上限。
   if (status === 'truncated') return FAILURE_KIND.TRUNCATED_OUTPUT
 
-  // ④ HTTP 状态码最可靠：429 → 限流；5xx → 服务错误。
+  // ④ HTTP 状态码最可靠：429 → 限流；其它 4xx → 不可换路的客户端/鉴权错误；5xx → 服务错误。
   if (httpStatus === 429) return FAILURE_KIND.RATE_LIMITED
+  if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus <= 499) {
+    return FAILURE_KIND.UNKNOWN
+  }
   if (typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599) {
     return FAILURE_KIND.SERVER_ERROR
   }
 
-  // ⑤ 稳定错误码/原因里的明确线索（此时状态码没说清楚，才看文本）。
+  // ④' 无数字状态码时先拦住明确客户端/鉴权错误（如 `{message:'unauthorized'}`、`{code:'FORBIDDEN'}`），绝不误判为可换路。
+  if (CLIENT_ERROR_MARKERS.test(fullHint)) return FAILURE_KIND.UNKNOWN
+
+  // ⑤ 稳定错误码/原因里的明确线索（此时状态码没说清楚，才看稳定标记）。
   if (RATE_LIMIT_MARKERS.test(haystack)) return FAILURE_KIND.RATE_LIMITED
   if (SERVER_ERROR_MARKERS.test(haystack)) return FAILURE_KIND.SERVER_ERROR
   if (TIMEOUT_MARKERS.test(haystack)) return FAILURE_KIND.TIMEOUT
 
-  // ⑥ 稳定原因码的显式映射（不猜文本）。
+  // ⑥ 稳定原因码的显式映射（不猜文本；`provider_error` 无可判定状态码/标记时不盲目换路）。
+  if (reason === 'provider_error') return FAILURE_KIND.UNKNOWN
   const mapped = REASON_KIND[reason]
   if (mapped !== undefined) return mapped
 

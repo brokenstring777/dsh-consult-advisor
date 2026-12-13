@@ -1438,3 +1438,211 @@ test('终审回归 P0-2/P0-3/P1-1/P1-2：your_ 白名单收窄、纯字母裸口
   assert.equal(toctouOut.blocked, false)
   assert.ok(!toctouOut.payloadText.includes(SK))
 })
+
+test('安全审查回归 #1：带空格/非 ASCII/重音/emoji/反引号口令与文本 vs 结构化同值同判', () => {
+  const secretValues = [
+    ['spaced-passphrase', 'correct horse battery staple'],
+    ['cjk-digits', '合成口令甲乙丙丁123'],
+    ['cjk-spaced', '合成 口令 甲乙丙丁 123'],
+    ['accented', 'café_résumé_über_99'],
+    ['emoji', '🔑🔐secret-emoji-99'],
+    ['mixed-symbols', 'P@ss w0rd! #2026'],
+  ]
+  for (const [label, val] of secretValues) {
+    const structObj = { password: val }
+    const jsonText = JSON.stringify(structObj)
+    const singleQuoted = `password='${val}'`
+    const backtickQuoted = `password=\`${val}\``
+
+    // 结构化通道
+    assert.ok(scanStructuredSecrets(structObj).includes('assigned-credential'), `结构化 scan 应命中 ${label}`)
+    assert.deepEqual(sanitizeStructuredValue(structObj), { password: '[凭据已脱敏]' }, `结构化 mask 应脱敏 ${label}`)
+
+    // 文本通道（JSON 双引号 / 单引号 / 反引号）与结构化同判
+    for (const [fmt, sample] of [['json', jsonText], ['single', singleQuoted], ['backtick', backtickQuoted]]) {
+      assert.ok(scanHighConfidenceSecrets(sample).length > 0, `${label}/${fmt} 文本 scan 应命中`)
+      const masked = maskSecrets(sample)
+      assert.ok(!masked.includes(val), `${label}/${fmt} 文本 mask 不得残留明文: ${masked}`)
+      assert.ok(masked.includes('[凭据已脱敏]'), `${label}/${fmt} 应写入占位符`)
+      assert.deepEqual(scanHighConfidenceSecrets(masked), [], `${label}/${fmt} 脱敏后应满足单源不变量`)
+
+      const outBlock = prepareAdvisorOutbound([{ role: 'user', content: sample }], {
+        contextMode: 'full',
+        secretPolicy: 'block',
+        redactBeforeSend: true,
+        maxConversationBytes: 120_000,
+        maxOutputTokens: 2048,
+        phase: 'final',
+        advisorMode: 'review',
+      })
+      assert.equal(outBlock.blocked, true, `${label}/${fmt} block 必须拦截`)
+    }
+  }
+
+  // 裸值非 ASCII（含中文、重音、emoji）停在中文标点前
+  for (const [label, sample, secret, expected] of [
+    ['bare-cjk', 'password=合成口令甲乙丙丁123，请保密', '合成口令甲乙丙丁123', 'password=[凭据已脱敏]，请保密'],
+    ['bare-accent', 'password=café_résumé_99', 'café_résumé_99', 'password=[凭据已脱敏]'],
+    ['bare-emoji', 'password=🔑🔐secret1234', '🔑🔐secret1234', 'password=[凭据已脱敏]'],
+  ]) {
+    assert.deepEqual(scanHighConfidenceSecrets(sample), ['assigned-credential'], `${label} 裸值应命中`)
+    assert.equal(maskSecrets(sample), expected, `${label} 裸值应精确脱敏`)
+    assert.deepEqual(scanHighConfidenceSecrets(maskSecrets(sample)), [])
+  }
+
+  // 良性对照：文本与结构化同判不误伤
+  const benignPairs = [
+    ['password', 'YOUR_PASSWORD'],
+    ['password', '${DB_PASSWORD}'],
+    ['password', 'disabled'],
+    ['auth', 'oauth2'],
+    ['auth', 'basic'],
+    ['auth', 'scram-sha-256'],
+  ]
+  for (const [k, v] of benignPairs) {
+    assert.deepEqual(scanStructuredSecrets({ [k]: v }), [], `结构化良性不应误报 ${k}=${v}`)
+    assert.deepEqual(sanitizeStructuredValue({ [k]: v }), { [k]: v }, `结构化良性不应误改 ${k}=${v}`)
+    assert.deepEqual(scanHighConfidenceSecrets(`${k}: ${v}`), [], `文本良性不应误报 ${k}: ${v}`)
+    assert.equal(maskSecrets(`${k}: ${v}`), `${k}: ${v}`, `文本良性不应误改 ${k}: ${v}`)
+  }
+})
+
+test('安全审查回归 #2：DSN 空用户名与通用 scheme://userinfo@ 形态（不经 scrub 保留主机名，排除无 authority 形态）', () => {
+  const cases = [
+    ['redis-empty-user', 'redis://:secretpass123@redis.internal:6379/0', 'redis://:[凭据已脱敏]@redis.internal:6379/0', 'redis.internal:6379'],
+    ['ws-pass', 'ws://alice:wsSecret999@ws.example.com/stream', 'ws://alice:[凭据已脱敏]@ws.example.com/stream', 'ws.example.com'],
+    ['wss-empty-user', 'wss://:wsSecret999@wss.example.com/stream', 'wss://:[凭据已脱敏]@wss.example.com/stream', 'wss.example.com'],
+    ['nats-pass', 'nats://svc:natsPass888@nats.internal:4222', 'nats://svc:[凭据已脱敏]@nats.internal:4222', 'nats.internal:4222'],
+    ['ldap-pass', 'ldap://cn=admin:ldapPass777@ldap.corp.local:389', 'ldap://cn=admin:[凭据已脱敏]@ldap.corp.local:389', 'ldap.corp.local:389'],
+    ['ssh-pass', 'ssh://deploy:sshPass666@10.20.30.40:22', 'ssh://deploy:[凭据已脱敏]@10.20.30.40:22', '10.20.30.40:22'],
+  ]
+  for (const [label, input, expected, host] of cases) {
+    assert.deepEqual(scanHighConfidenceSecrets(input), ['dsn-password'], `${label} 应命中 dsn-password`)
+    const masked = maskSecrets(input)
+    assert.equal(masked, expected, `${label} 仅经 maskSecrets 须打码且保留主机名`)
+    assert.ok(masked.includes(host), `${label} 须保留主机名 ${host}`)
+    assert.deepEqual(scanHighConfidenceSecrets(masked), [], `${label} 单源不变量应成立`)
+  }
+  // 排除 mailto 等无 authority 形态
+  assert.deepEqual(scanHighConfidenceSecrets('mailto:user:pass1234@example.com'), [])
+  assert.deepEqual(scanHighConfidenceSecrets('mailto://user:pass1234@example.com'), [])
+  assert.deepEqual(scanHighConfidenceSecrets('redis://redis.internal:6379/0'), [])
+})
+
+test('安全审查回归 #7：全角冒号、Unicode 转义键、Authorization: Token、无 = Cookie 与 pass/auth/credential/sessionId 长值', () => {
+  // 全角冒号
+  assert.deepEqual(scanHighConfidenceSecrets('密码：合成口令甲乙丙丁123'), ['assigned-credential'])
+  assert.equal(maskSecrets('密码：合成口令甲乙丙丁123'), '密码：[凭据已脱敏]')
+  assert.deepEqual(scanHighConfidenceSecrets('密码：请不要把凭据硬编码在源码里'), [])
+
+  // Unicode 转义键
+  const uniJson = String.raw`{"pass\u0077ord":"correct horse battery staple","ok":1}`
+  assert.deepEqual(scanHighConfidenceSecrets(uniJson), ['assigned-credential'])
+  assert.equal(maskSecrets(uniJson), String.raw`{"pass\u0077ord":"[凭据已脱敏]","ok":1}`)
+  assert.deepEqual(scanHighConfidenceSecrets(maskSecrets(uniJson)), [])
+
+  // Authorization: Token
+  const authTok = 'Authorization: Token 9944b09199c62bcf9418ad846dd0e4bbdfc6ee4b'
+  assert.ok(scanHighConfidenceSecrets(authTok).length > 0)
+  assert.equal(maskSecrets(authTok), 'Authorization: Token [凭据已脱敏]')
+  assert.deepEqual(scanHighConfidenceSecrets(maskSecrets(authTok)), [])
+
+  // 无 = 的 Cookie
+  const opaqueCookie = 'Cookie: opaqueSessionToken987654321'
+  assert.ok(scanHighConfidenceSecrets(opaqueCookie).length > 0)
+  assert.equal(maskSecrets(opaqueCookie), 'Cookie: [凭据已脱敏]')
+  assert.deepEqual(scanHighConfidenceSecrets(maskSecrets(opaqueCookie)), [])
+  assert.deepEqual(scanHighConfidenceSecrets('Cookie: none'), [])
+
+  // pass / auth / credential / sessionId 长值（文本与结构化共用键表，良性对照 auth: oauth2 不误伤）
+  const longKeyCases = [
+    ['pass', 'myPassSecret99'],
+    ['auth', 'prod_auth_secret_9f8e7d6c'],
+    ['credential', 'cred_live_9876543210ab'],
+    ['sessionId', 'sid_9a8b7c6d5e4f3a2b'],
+  ]
+  for (const [k, v] of longKeyCases) {
+    assert.ok(scanStructuredSecrets({ [k]: v }).includes('assigned-credential'), `结构化 ${k} 长值应命中`)
+    assert.deepEqual(sanitizeStructuredValue({ [k]: v }), { [k]: '[凭据已脱敏]' }, `结构化 ${k} 长值应脱敏`)
+    assert.ok(scanHighConfidenceSecrets(`${k}: ${v}`).includes('assigned-credential'), `文本 ${k} 长值应命中`)
+    assert.equal(maskSecrets(`${k}: ${v}`), `${k}: [凭据已脱敏]`, `文本 ${k} 长值应脱敏`)
+  }
+  assert.deepEqual(scanHighConfidenceSecrets('auth: oauth2'), [])
+  assert.equal(maskSecrets('auth: oauth2'), 'auth: oauth2')
+  assert.deepEqual(scanStructuredSecrets({ auth: 'oauth2', pass: 630, sessionId: 's-1' }), [])
+  assert.deepEqual(sanitizeStructuredValue({ auth: 'oauth2', pass: 630, sessionId: 's-1' }), {
+    auth: 'oauth2',
+    pass: 630,
+    sessionId: 's-1',
+  })
+})
+
+test('安全审查回归 #8/#9/#10：参数键名脱敏与冲突处理、扩展路径、相对路径、分组编号与国际化邮箱', () => {
+  // #8：工具参数键名含路径/邮箱/编号/凭据时扫描与脱敏，并解决打码后键名冲突
+  const keyObj = {
+    '/Users/alice/a.txt': 'first',
+    '/Users/bob/b.txt': 'second',
+    'alice@example.com': 'mail',
+    '13800138000': 'phone',
+    'sk-1234567890abcdef1234': 'secret-in-key',
+  }
+  assert.ok(scanStructuredSecrets(keyObj).includes('openai-style-key'))
+  const cleanedKeys = sanitizeStructuredValue(keyObj, { mask: true, scrub: true })
+  assert.deepEqual(cleanedKeys, {
+    '[路径已省略]': 'first',
+    '[路径已省略]#2': 'second',
+    '[邮箱已省略]': 'mail',
+    '[编号已省略]': 'phone',
+    '[凭据已脱敏]': 'secret-in-key',
+  })
+
+  // #9：扩展 POSIX 根表、环境变量路径、smb://、带主机 file://、明确前缀相对路径、结构化相对路径/裸文件名
+  const pathCases = [
+    ['data-root', 'cat /data/customer/dump.sql', 'cat [路径已省略]'],
+    ['srv-root', 'ls /srv/www/app/config.yml', 'ls [路径已省略]'],
+    ['volumes-root', 'open /Volumes/CorpDrive/plan.pdf', 'open [路径已省略]'],
+    ['media-root', 'ls /media/usb/backup.tar', 'ls [路径已省略]'],
+    ['storage-root', 'ls /storage/emulated/0/DCIM/a.jpg', 'ls [路径已省略]'],
+    ['win-env', 'type %USERPROFILE%\\Documents\\secret.txt', 'type [路径已省略]'],
+    ['posix-env', 'cat $HOME/projects/secret.env', 'cat [路径已省略]'],
+    ['posix-env-brace', 'cat ${HOME}/projects/secret.env', 'cat [路径已省略]'],
+    ['smb-uri', 'open smb://fileserver/finance/q4.xlsx', 'open [路径已省略]'],
+    ['file-host-uri', 'open file://fileserver/share/secret.docx', 'open file://[路径已省略]'],
+    ['explicit-rel-dot', 'cat ./secrets/prod.env', 'cat [路径已省略]'],
+    ['explicit-rel-dotdot', 'cat ../private/client.csv', 'cat [路径已省略]'],
+  ]
+  for (const [label, input, expected] of pathCases) {
+    assert.equal(scrubText(input), expected, `${label} 路径脱敏不符`)
+  }
+  assert.deepEqual(
+    sanitizeStructuredValue({
+      path: 'src/client/payroll.csv',
+      filename: 'alice-tax-2025.pdf',
+      dir: './secrets/keys',
+      file: '/data/dump.sql',
+    }, { scrub: true }),
+    {
+      path: '[路径已省略].csv',
+      filename: '[路径已省略].pdf',
+      dir: '[路径已省略]',
+      file: '[路径已省略]',
+    },
+  )
+
+  // #10：分组编号、全角数字与国际化邮箱 + 良性对照（日期/剂量/版本号）
+  assert.equal(scrubText('tel 138 0013 8000 and 138-0013-8000'), 'tel [编号已省略] and [编号已省略]')
+  assert.equal(scrubText('全角 １３８００１３８０００ 与 １３８ ００１３ ８０００'), '全角 [编号已省略] 与 [编号已省略]')
+  assert.equal(scrubText('id 110101 19900101 123X card 6222 0212 3456 7890'), 'id [编号已省略] card [编号已省略]')
+  assert.equal(scrubText('card2 6222-0212-3456-7890-123'), 'card2 [编号已省略]')
+  assert.equal(scrubText('mail alice＠example.com 张三@example.com alice@例子.中国'), 'mail [邮箱已省略] [邮箱已省略] [邮箱已省略]')
+  assert.equal(scrubText('发给alice@example.com吧'), '发给[邮箱已省略]吧')
+
+  const benignNumbers = [
+    'date 2026-12-13 09:17:51',
+    'dose 500 mg, range 10-20 mg, 100-200-300',
+    'version v0.10.0 and 1.2.3.4 and 2026.12.13',
+  ]
+  for (const text of benignNumbers) {
+    assert.equal(scrubText(text), text, `良性数字不应误伤: ${text}`)
+  }
+})

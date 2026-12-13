@@ -183,6 +183,7 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
   const invoke = async (method, headers, bodyText) => {
     const req = new EventEmitter()
     req.method = method
+    req.socket = { remoteAddress: '127.0.0.1' }
     req.headers = headers
     let destroyed = false
     req.destroy = () => { destroyed = true }
@@ -201,8 +202,8 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
     return { statusCode, headers: resHeaders, body: JSON.parse(rawBody), destroyed }
   }
 
-  // 拒绝 GET
-  const getRes = await invoke('GET', {})
+  // 拒绝 GET（带合法回环 Host 时走方法校验返回 405）
+  const getRes = await invoke('GET', { host: '127.0.0.1:3000' })
   assert.equal(getRes.statusCode, 405)
   assert.equal(getRes.headers['X-Content-Type-Options'], 'nosniff')
 
@@ -427,7 +428,7 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   ])
   assert.equal(conv.userMessages.length, 1)
   assert.equal(conv.messages.length, 2)
-  assert.equal(conv.messages[1].name, 'consult_advisor')
+  assert.equal(conv.messages[1].name, 'advisor_review')
 
   // 上游报错时 fail-open（不抛错、不阻塞、并清零步数防止后续每步死循环重试）；
   // 先有新活动才允许再次触发巡检（无增量空审会被跳过）
@@ -681,7 +682,7 @@ test('registerStatsRoute 注册 GET /plugins/consult-advisor/stats，校验来�
     let statusCode
     let resHeaders = {}
     let rawBody = ''
-    const req = { method, url, headers }
+    const req = { method, url, headers, socket: { remoteAddress: '127.0.0.1' } }
     const res = {
       writableEnded: false,
       writeHead(code, hdrs) { statusCode = code; resHeaders = hdrs ?? {} },
@@ -691,9 +692,9 @@ test('registerStatsRoute 注册 GET /plugins/consult-advisor/stats，校验来�
     return { statusCode, headers: resHeaders, body: JSON.parse(rawBody) }
   }
 
-  // 拒绝缺 Origin 的 POST（403）、带回环 Origin 的 POST（405）、非回环 Host（403）与 cross-site（403）
+  // 拒绝缺 Origin 的 POST（403）、带回环 Host+Origin 的 POST（405）、非回环 Host（403）与 cross-site（403）
   assert.equal((await invoke('POST', STATS_ROUTE_PATH)).statusCode, 403)
-  assert.equal((await invoke('POST', STATS_ROUTE_PATH, { origin: 'http://127.0.0.1:3000' })).statusCode, 405)
+  assert.equal((await invoke('POST', STATS_ROUTE_PATH, { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' })).statusCode, 405)
   assert.equal((await invoke('GET', STATS_ROUTE_PATH, { host: 'evil.example:3000' })).statusCode, 403)
   assert.equal((await invoke('GET', STATS_ROUTE_PATH, { 'sec-fetch-site': 'cross-site' })).statusCode, 403)
 

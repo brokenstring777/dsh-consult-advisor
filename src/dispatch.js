@@ -59,7 +59,7 @@ export function isUserDeclined(status, reason) {
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
     versionCheck, reserve, settleReservation, renewReservation, activity,
-    requireConfirm = false, confirmNotice = '',
+    requireConfirm = false, confirmNotice = '', confirmationTimeoutMs,
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
   const scope = DISPATCH_SCOPE_KEYS.map(key => config[key])
@@ -110,6 +110,11 @@ export async function prepareDispatch(ctx, options) {
     const answer = await ask(target, target.signal, notice, true)
     return answer.confirmed ? verify(target, target.signal) : declined(answer)
   }
+  const deliveredEvidenceIds = Object.freeze(
+    (Array.isArray(outbound?.trim?.messages) ? outbound.trim.messages : [])
+      .map(message => message?.evidenceId)
+      .filter(id => typeof id === 'string' && id !== ''),
+  )
   let request = Object.freeze({
     provider, model, mainModel, guard, confirmRetry,
     // 物理派发的同步预占、在途续期与兜底结算（B4）：由调用方按会话提供，
@@ -120,6 +125,7 @@ export async function prepareDispatch(ctx, options) {
     routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
     maxTokens: config.maxOutputTokens, fallbackRoute: config.fallbackRoute,
     payloadText: outbound.payloadText, images: snapshot(outbound.images),
+    deliveredEvidenceIds,
     payloadTruncated: outbound.payloadTruncated,
     edited: false,
     imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
@@ -127,7 +133,10 @@ export async function prepareDispatch(ctx, options) {
   const blocked = guard(request)
   if (blocked) return blocked
   if (original === undefined) return { request }
-  const window = makePhaseSignal([signal], config.confirmationTimeoutMs ?? 120000, 'confirmation')
+  const effectiveConfirmTimeoutMs = Number.isFinite(confirmationTimeoutMs) && confirmationTimeoutMs > 0
+    ? confirmationTimeoutMs
+    : (config.confirmationTimeoutMs ?? 120000)
+  const window = makePhaseSignal([signal], effectiveConfirmTimeoutMs, 'confirmation')
   try {
     const answer = await ask(request, window.signal, confirmNotice, false)
     if (!answer.confirmed) return declined(answer)
@@ -140,7 +149,13 @@ export async function prepareDispatch(ctx, options) {
         : []
       const edited = applyEditedPayload(answer.editedText, { ...config, requiredTail })
       if (edited.blocked) return { status: 'blocked_content', reason: 'edited_payload_contains_sensitive_content' }
-      request = Object.freeze({ ...request, payloadText: edited.text, payloadTruncated: edited.truncated, edited: true })
+      request = Object.freeze({
+        ...request,
+        payloadText: edited.text,
+        deliveredEvidenceIds: undefined,
+        payloadTruncated: edited.truncated,
+        edited: true,
+      })
       const final = await ask(request, window.signal, edited.truncated ? '改稿已裁剪。' : '改稿已检查。', true)
       if (!final.confirmed) return declined(final)
     }

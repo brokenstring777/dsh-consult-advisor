@@ -33,20 +33,48 @@ export function headerValue(headers, name) {
   return ''
 }
 
+function isLoopbackIpv4(ip) {
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip)
+  if (!match) return false
+  return Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255
+}
+
+/**
+ * 判断一个对端 IP 地址是不是回环地址（127.0.0.0/8、::1、::ffff:127.*）。
+ * @param {unknown} addr 对端地址。
+ * @returns {boolean} 是否回环地址。
+ */
+export function isLoopbackAddress(addr) {
+  if (typeof addr !== 'string') return false
+  const bare = addr.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (bare === '::1' || bare === '0:0:0:0:0:0:0:1') return true
+  if (isLoopbackIpv4(bare)) return true
+  if (bare.startsWith('::ffff:')) return isLoopbackIpv4(bare.slice(7))
+  return false
+}
+
+function remoteAddressOf(req) {
+  const candidate = req?.socket?.remoteAddress ?? req?.connection?.remoteAddress ?? req?.remoteAddress
+  return typeof candidate === 'string' ? candidate.trim() : ''
+}
+
+const TRUSTED_APP_ORIGIN_RE = /^(?:dsh-app:\/\/(?:localhost|local|dsh|\.)(?:\/|$)|app:\/\/(?:localhost|dsh|deepseek-harness|\.)(?:\/|$)|vscode-webview:\/\/[a-z0-9-]+$)/i
+
 /**
  * 判断一个 host 是不是回环地址。
  * @param {string} host 主机名（可带端口）。
  * @returns {boolean} 是否回环地址。
  */
 export function isLoopbackHost(host) {
-  const bare = host.toLowerCase().replace(/:\d+$/, '')
-  return bare === 'localhost' || bare === '127.0.0.1' || bare === '[::1]' || bare === '::1'
+  if (typeof host !== 'string') return false
+  const bare = host.trim().toLowerCase().replace(/:\d+$/, '')
+  return bare === 'localhost' || isLoopbackAddress(bare)
 }
 
 /**
  * 来源校验：只接受宿主自己的连接与自家客户端。
  *
- * 有连接服务时以它的判定为准；没有时退回到「同源 + 非跨站」的保守判断。
+ * 有连接服务时以它的判定为准；没有时退回到「对端回环 + Host 必为回环 + 非跨站 + 收窄 Origin」的保守判断。
  * @param {object} ctx 宿主上下文。
  * @param {object} req 请求。
  * @returns {number|undefined} 需要拒绝时的 HTTP 状态码；通过时是 undefined。
@@ -59,15 +87,26 @@ export function rejectIfUntrusted(ctx, req) {
     if (rejection && typeof rejection === 'object' && typeof rejection.status === 'number') return rejection.status
     return undefined
   }
+  const method = typeof req?.method === 'string' ? req.method.toUpperCase() : 'GET'
+  const isWrite = method !== 'GET' && method !== 'HEAD'
+  const remote = remoteAddressOf(req)
+  if (remote !== '') {
+    if (!isLoopbackAddress(remote)) return 403
+  } else if (isWrite) {
+    // 回退路径无法核实对端地址时，拒绝一切写端点（fail-closed）。
+    return 403
+  }
   if (headerValue(req.headers, 'sec-fetch-site').toLowerCase() === 'cross-site') return 403
   const host = headerValue(req.headers, 'host')
-  if (host !== '' && !isLoopbackHost(host)) return 403
+  if (host === '' || !isLoopbackHost(host)) return 403
   const origin = headerValue(req.headers, 'origin')
-  if (req.method === 'POST' && origin === '') return 403
-  if (origin !== '' && !/^(?:dsh-app|app|vscode-webview):\/\//i.test(origin)) {
+  if (isWrite && origin === '') return 403
+  if (origin !== '' && !TRUSTED_APP_ORIGIN_RE.test(origin)) {
     try {
       const parsed = new URL(origin)
-      if (!isLoopbackHost(parsed.host)) return 403
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !isLoopbackHost(parsed.host)) {
+        return 403
+      }
     } catch {
       return 403
     }

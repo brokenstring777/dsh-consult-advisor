@@ -280,18 +280,22 @@ export function stuckFailureNudge(failureCount) {
  * @param {number} [reviewEverySteps=10] 定时巡检间隔步数。
  * @returns {string} 提示词片段。
  */
-export function mainModelSection(strategy = 'minimax', reviewEverySteps = 10) {
+export function mainModelSection(strategy = 'minimax', reviewEverySteps = 10, privacyTier = 'full') {
+  const isSummary = privacyTier === 'summary'
+  const contextScope = isSummary
+    ? 'a text-only summary of this conversation (user and assistant turns only; tool results, tool arguments, runtime notices, and images stay local)'
+    : 'bounded conversation context (user/assistant turns, tool calls/results, selected runtime notices, and allowed images within size limits)'
   if (strategy === 'proactive') {
     const steps = Number.isSafeInteger(reviewEverySteps) && reviewEverySteps > 0 ? reviewEverySteps : 10
     return [
-      `An independent advisor model automatically reviews your progress every ${steps} steps and injects its written review into the conversation as an \`[Advisor reviewed ...]\` notice.`,
+      `An independent advisor model automatically reviews your progress every ${steps} steps using ${contextScope} and injects its written review into the conversation as an \`[Advisor reviewed ...]\` notice.`,
       'You do not need to call an advisor tool manually; focus on doing the work cleanly.',
       'When an `[Advisor reviewed ...]` notice arrives, take its points seriously, verify concrete claims against firsthand evidence, and adjust course if a real risk or requirement gap is identified.',
     ].join('\n')
   }
   if (strategy === 'breakthrough') {
     return [
-      'A second advisor model is available through the `consult_advisor` tool. It reads this conversation and replies with written guidance; it has no tools and cannot act, so you remain responsible for verifying and delivering the work.',
+      `A second advisor model is available through the \`consult_advisor\` tool. It reads ${contextScope} and replies with written guidance; it has no tools and cannot act, so you remain responsible for verifying and delivering the work.`,
       '',
       'Stay self-reliant on straightforward, routine, or easily reversible work — do not consult just to rubber-stamp obvious steps.',
       'If the runtime injects an `[Advisor intervention: ...]` note because stuck or high-effort signals fired, pause and call `consult_advisor` on your next step before continuing.',
@@ -308,7 +312,7 @@ export function mainModelSection(strategy = 'minimax', reviewEverySteps = 10) {
     ].join('\n')
   }
   return [
-    'An advisor model is available through the `consult_advisor` tool. It reads this conversation and replies with written advice; it cannot act, and you still do all the work and deliver the result.',
+    `An advisor model is available through the \`consult_advisor\` tool. It reads ${contextScope} and replies with written advice; it cannot act, and you still do all the work and deliver the result.`,
     '',
     'Consult it at these points:',
     '- Before acting: after you have read the code and gathered facts, and before you write anything, to confirm your reading and your plan. Simply reading files or locating definitions is not a substantive action yet — gather the facts first.',

@@ -30,7 +30,7 @@
 
 1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
 2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（22 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。
+3. **缺少可写活配置**：已导出 `Config`（23 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`confirmBeforeSend`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。
 
 ---
 
@@ -103,7 +103,7 @@
 
 ## 隐私边界与固定路由契约
 
-- 顾问收到的是**本轮及历史对话上下文**（含工具调用参数、工具结果与未 offload 图片，受 `maxConversationBytes` 裁剪，`compact` 模式下压缩早期只读输出）。默认开启 `redactBeforeSend: true` 与 `secretPolicy: 'mask'`，敏感场景可切 `secretPolicy: 'block'` 与 `confirmBeforeSend: true`；显式独立复核（`/advisor audit`）始终强制整包预览确认。
+- 顾问收到的是**本轮及历史有界对话上下文**（含工具调用参数、工具结果与未 offload 图片，转录部分受 `maxConversationBytes` 转录字节预算裁剪，`compact` 模式下压缩早期只读输出）。默认开启 `redactBeforeSend: true` 与 `secretPolicy: 'mask'`，敏感场景可切 `secretPolicy: 'block'` 与 `confirmBeforeSend: true`；显式独立复核（`/advisor audit`）始终强制整包预览确认。
 - 预算闸门（含已真实派发的失败调用与已知 token，不含未派发早退）与并发预占均为**单进程范围**，多进程/多客户端并发共享上限尚未实现；预占 TTL 与请求超时对齐并在流式传输中按事件续期。
 - `antigravity` 路由的固定路由契约保持 `routeTransport: 'cli'` + `agyOnEvent` 观测；**范围决定（2026-12-06）继续生效**：不再为第三方适配器内部重试追加自研约束。
 
@@ -135,7 +135,7 @@
 
 - **失败兜底、审阅行动作、隐私档位与截断可见性（2026-12-12 已落地，0.9.0，407/407 单测绿）**：
   - **失败类别收敛**（`src/failure.js`）：所有失败收敛成 8 个可判定类别（`rate_limited` / `server_error` / `timeout` / `route_unavailable` / `unparsable_output` / `truncated_output` / `cancelled` / `unknown`），每类配一句「本轮没有给出意见」的可见文案。**认不出来的失败也有提示，绝不静默**——过去收尾审阅通道失败时用户看不到任何东西，会误以为「顾问认为没问题」。
-  - **降级路由**（`fallbackRoute`）：只在限流 / 5xx / 路由不可用时换一条**用户显式配置**的路由重试一次；超时、输出无法解析、被取消一律不换；可观测路由（antigravity）不换，否则会绕过单次派发契约。换路是第二次外发，载荷是同一份已脱敏已确认的文本。与 #9 的 `gates.fallback`（未按格式输出→保守打回）不共用字段与判定路径。
+  - **降级路由**（`fallbackRoute`）：只在限流 / 5xx / 路由不可用时换一条**用户显式配置**的路由重试一次；4xx（429 除外）、无明确状态码的通用错误、超时、输出无法解析、被取消一律不换；可观测路由（antigravity）不换，否则会绕过单次派发契约。换路是第二次外发（且接收方变为备用路由服务商），发送同一份已脱敏载荷：`confirmBeforeSend: true` 时本次外发已先经确认卡，`confirmBeforeSend: false`（静默模式）下会自动整包重试而不再弹确认。与 #9 的 `gates.fallback`（未按格式输出→保守打回）不共用字段与判定路径。
   - **审阅行动作**（`src/review-action.js`）：`POST /plugins/consult-advisor/review-action` 只接受 `ignore`，把用户的明确表态写进决策日志（新增 `kind:'ignore'` 记录，与采纳推断写的 `response` 记录互不覆盖，汇总时显式忽略优先）。端点只写元数据，建议正文一个字节都不进盘。
   - **隐私档位与图片闸门**（`privacyTier` / `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes`）：`summary` 档在扫描与脱敏**之前**就丢掉工具结果、工具参数与运行时通知（图片也一并丢，因为承诺是「只发对话文字」）；`full` 档的图片过三道闸门（总开关 → 张数 → 单图体积），被丢的图只是不发，正文里的 `[image]` 占位仍在。
   - **focus 上限显式化**（`src/tool.js`）：删掉 `.slice(0, 500)` 的静默截断。上限改为去首尾空白后 2048 个 Unicode 码点，工具描述与参数描述同步明示；超限直接 `not_applicable` + `focus_too_long`，不发送、不计次、不回显原文。
@@ -145,7 +145,7 @@
   - **失败行单列**（`client-src/review-row.js` / `i18n.js` / `styles.js`）：结局判定**结构化优先**——`source.outcome` → 摘要里的 `outcome=` → 正文标记（`<failure kind="…">` / `[Partial review:`）→ 兜底按「有建议」。失败行标题是「顾问本轮未给出意见」并标出失败类别，**不渲染**「引用 / 忽略」（没有建议可引用，也没有建议可供用户表态）；审阅不完整的行标「审阅不完整」。
   - **尾注不再误标**：turnTail 只说「已附顾问审阅意见 · 主模型已回应」，失败行说「顾问本轮未给出意见」并给原因；**彻底移除**「已按顾问意见修订」——「之后有助手回复」证明不了主模型按顾问意见改了什么（`data-revised` 一并去掉，改记 `data-outcome` / `data-responded` / `data-failures`）。
   - **失败提示首次可见、同因合并**（`runtime.noteFailureNotice` / `clearFailureNotice`）：按「任务（人工输入代次）+ 失败类别」去重，同一任务里同一原因只挂第一条可见提示，其余合并成计数并写诊断（`final-review:failure-notice-merged` / `proactive:failure-notice-merged`）。复位三条：新人工输入、换失败类别、任一通道成功返回（恢复后清冷却）。
-  - **用户不发即不再追问**（`dispatch.isUserDeclined` + `runtime.noteUserDeclined` / `autoChannelDeclined`）：只有确认卡上选「不发送」（`not_selected`）与改用手输（`custom_answer`）算**用户决定**；同一任务里定时巡检与收尾审阅直接跳过（诊断 `proactive:declined-suppressed` / `final-review:declined-suppressed`），不跨通道重弹同一请求；用户发新消息即新任务，自动恢复。`no_answer` / `no_answerer` 不是用户决定，自动通道照常尝试。
+  - **用户不发即不再追问**（`dispatch.isUserDeclined` + `runtime.noteUserDeclined` / `autoChannelDeclined`）：只有确认卡上选「不发送」（`not_selected`）与改用手输（`custom_answer`）算**用户决定**；同一任务里定时巡检与收尾审阅直接跳过（诊断 `proactive:declined-suppressed` / `final-review:declined-suppressed`），不跨通道重弹同一请求；用户发新消息即新任务，自动恢复。`no_answer` / `no_answerer` 不是用户决定，巡检与收尾审阅会挂出带去重的用户可见失败提示行，不静默吞掉。
   - **口径补全**：巡检单次请求 120s（`proactiveTimeoutMs`）；覆盖水位只在顾问真正成功返回后推进，中途切策略递增 `strategyEpoch` 作废在途派发但**不退配额**；`confirmBeforeSend` 代码默认 `true`、安装补丁写 `false`，`contextMode` 按通道取不同默认（工具 / 收尾审阅按 `breakthrough` 走 `compact`，巡检未显式配置时固定 `compact`）；终审发生在**初答展示之后**（宿主 `turn-stopping` 时机），`finalReviewProactiveFallback` 是 proactive 的早停兜底开关。
 
 ---

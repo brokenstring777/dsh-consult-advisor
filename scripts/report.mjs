@@ -483,12 +483,26 @@ export function summarize(records) {
  * @param {string} file 日志路径。
  * @returns {string} Markdown 文本。
  */
+const ALLOWED_REPORT_CHANNELS = new Set(['tool', 'proactive', 'finalReview', 'audit'])
+const ALLOWED_REPORT_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
+
+function escapeMdCell(value) {
+  return String(value ?? '')
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .replace(/</g, '＜')
+    .replace(/>/g, '＞')
+    .replace(/`/g, '\\`')
+    .trim()
+}
+
 export function renderMarkdown(data, file) {
   const pct = value => (value === null ? '—' : `${(value * 100).toFixed(1)}%`)
+  const safeFile = escapeMdCell(file)
   const lines = [
     '# 顾问效果报告',
     '',
-    `数据源：\`${file}\``,
+    `数据源：\`${safeFile}\``,
     `记录数：${data.records}（decision ${data.decisions}）`,
     '',
     '## 总览',
@@ -535,7 +549,8 @@ export function renderMarkdown(data, file) {
     '|---|---|---|---|---|---|---|---|---|---|---|---|',
   ]
   for (const [channel, stat] of Object.entries(data.channels)) {
-    lines.push(`| ${channel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.audit ?? 0} | ${stat.auditIncomplete ?? 0} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+    const safeChannel = ALLOWED_REPORT_CHANNELS.has(channel) ? channel : escapeMdCell(channel)
+    lines.push(`| ${safeChannel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.audit ?? 0} | ${stat.auditIncomplete ?? 0} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
   }
   const strategyEntries = Object.entries(data.strategies ?? {})
   if (strategyEntries.length > 0) {
@@ -543,7 +558,8 @@ export function renderMarkdown(data, file) {
       '| 模式 | 调用 | 成功 | 失败 | 有建议 | 门限静默 | 静默 | token | p50 | p90 |',
       '|---|---|---|---|---|---|---|---|---|---|')
     for (const [strategyName, stat] of strategyEntries) {
-      lines.push(`| ${strategyName} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+      const safeStrategy = ALLOWED_REPORT_STRATEGIES.has(strategyName) ? strategyName : escapeMdCell(strategyName)
+      lines.push(`| ${safeStrategy} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
     }
   }
   if (data.audit && (data.audit.calls > 0 || data.audit.dispositions > 0)) {
@@ -558,7 +574,7 @@ export function renderMarkdown(data, file) {
   }
   if (data.turns && data.turns.total > 0) {
     const t = data.turns
-    const skipParts = Object.entries(t.bySkipReason ?? {}).map(([k, v]) => `${k}=${v}`).join(', ')
+    const skipParts = Object.entries(t.bySkipReason ?? {}).map(([k, v]) => `${escapeMdCell(k)}=${v}`).join(', ')
     lines.push('', '## 回合分母（含零调用回合）', '',
       `- 共 ${t.total} 轮：零调用 ${t.zeroCall} 轮，有调用 ${t.withCalls} 轮，有送达 ${t.withDelivered} 轮${skipParts ? `（未触发原因：${skipParts}）` : ''}。`,
       `- 实注 nudge：注入 ${t.nudgeInjected} 次，随后跟进 ${t.nudgeFollowed} 次；旧契约兼容（legacy_default）${data.compat?.legacyDefault ?? 0} 次，未派发早退 ${data.earlyExits ?? 0} 次。`)

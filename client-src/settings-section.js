@@ -150,6 +150,7 @@ function createAdvisorSection(deps) {
     var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
     // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
     var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
+    var confirmBeforeSend = value.confirmBeforeSend !== false
     var redactBeforeSend = value.redactBeforeSend !== false
     var secretPolicy = value.secretPolicy === 'block' ? 'block' : 'mask'
     var outboundImagesEnabled = value.outboundImagesEnabled !== false
@@ -371,6 +372,10 @@ function createAdvisorSection(deps) {
       if (nextTier !== 'full' && nextTier !== 'summary') return
       if (nextTier === privacyTier) return
       runOps([{ op: 'set', path: ['privacyTier'], value: nextTier }])
+    }
+
+    var onToggleConfirmBeforeSend = function () {
+      runOps([{ op: 'set', path: ['confirmBeforeSend'], value: !confirmBeforeSend }])
     }
 
     var onToggleRedact = function () {
@@ -710,6 +715,24 @@ function createAdvisorSection(deps) {
             }, t.privacyTierSummary))),
         privacyTier === 'summary'
           ? h('div', { className: 'ca-hint', 'data-privacy-warning': 'true' }, t.privacyTierSummaryWarn)
+          : null,
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title' }, t.confirmBeforeSend),
+            h('div', { className: 'ca-hint' }, t.confirmBeforeSendHint)),
+          h('button', {
+            type: 'button',
+            className: 'ca-switch',
+            role: 'switch',
+            'aria-checked': confirmBeforeSend,
+            'data-on': confirmBeforeSend ? 'true' : 'false',
+            'data-confirm-before-send': confirmBeforeSend ? 'true' : 'false',
+            'aria-label': t.confirmBeforeSend,
+            disabled: disabled,
+            onClick: onToggleConfirmBeforeSend,
+          }, h('span', { className: 'ca-knob' }))),
+        !confirmBeforeSend
+          ? h('div', { className: 'ca-probeResult ca-probeFail', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
           : null,
         h('div', { className: 'ca-row' },
           h('div', null,

@@ -16,6 +16,92 @@ export const MAX_MESSAGE_BYTES = 24_000
 /** 单条工具调用参数最多保留的字节（避免整文件写入参数撑爆窗口）。 */
 export const MAX_TOOL_ARGS_BYTES = 2_000
 
+/** 会话事件读取与重建的默认上限（防止超长会话同步全量扫描冻结宿主）。 */
+export const DEFAULT_MAX_SESSION_EVENTS = 2_000
+
+/**
+ * 图片块字段白名单快照：只保留允许转发的最小字段集，剥离 `attachment.path`/`name`、`alt`、`exif`、`url` 等
+ * 未脱敏且确认卡不可见的附带元数据。
+ * @param {unknown} block 原始图片块。
+ * @returns {object|null} 白名单快照；非图片块返回 null。
+ */
+export function sanitizeImageBlock(block) {
+  if (block === null || typeof block !== 'object' || block.type !== 'image') return null
+  const out = { type: 'image' }
+  if (typeof block.data === 'string') out.data = block.data
+  if (typeof block.mediaType === 'string') out.mediaType = block.mediaType
+  else if (typeof block.mimeType === 'string') out.mediaType = block.mimeType
+  if (block.attachment !== null && typeof block.attachment === 'object') {
+    const att = {}
+    if (typeof block.attachment.attachmentId === 'string') att.attachmentId = block.attachment.attachmentId
+    if (typeof block.attachment.bytes === 'number' && Number.isFinite(block.attachment.bytes) && block.attachment.bytes >= 0) {
+      att.bytes = block.attachment.bytes
+    }
+    if (typeof block.attachment.mediaType === 'string') att.mediaType = block.attachment.mediaType
+    if (Object.keys(att).length > 0) out.attachment = att
+  }
+  return out
+}
+
+/**
+ * 对超大会话事件流施加有界上限：保留首条人工消息锚点、最近窗口与窗口内 `tool/result` 配对的 `tool/call`。
+ * @param {readonly object[]} events 原始事件数组。
+ * @param {number} [maxEvents=DEFAULT_MAX_SESSION_EVENTS] 事件上限。
+ * @returns {{events: object[], overflow: boolean}} 有界事件快照。
+ */
+export function boundSessionEvents(events, maxEvents = DEFAULT_MAX_SESSION_EVENTS) {
+  const list = Array.isArray(events) ? events : []
+  const limit = Number.isInteger(maxEvents) && maxEvents > 0 ? maxEvents : DEFAULT_MAX_SESSION_EVENTS
+  if (list.length <= limit) return { events: list, overflow: false }
+  let anchorIdx = -1
+  for (let i = 0; i < list.length; i += 1) {
+    if (list[i]?.type === 'user/message' && list[i]?.data?.source?.kind === 'user') {
+      anchorIdx = i
+      break
+    }
+  }
+  const reserveAnchor = anchorIdx >= 0 && anchorIdx < list.length - limit ? 1 : 0
+  const tailStart = Math.max(0, list.length - (limit - reserveAnchor))
+  const seenCallIds = new Set()
+  const missingCallIds = new Set()
+  for (let i = tailStart; i < list.length; i += 1) {
+    const ev = list[i]
+    if (ev?.type === 'tool/call' && typeof ev.data?.callId === 'string') {
+      seenCallIds.add(ev.data.callId)
+    } else if (ev?.type === 'tool/result') {
+      const cid = ev.data?.message?.source?.callId
+      if (typeof cid === 'string' && !seenCallIds.has(cid)) missingCallIds.add(cid)
+    }
+  }
+  const extraIndices = []
+  if (missingCallIds.size > 0) {
+    for (let i = tailStart - 1; i >= 0 && missingCallIds.size > 0 && extraIndices.length < 64; i -= 1) {
+      const ev = list[i]
+      if (ev?.type === 'tool/call' && typeof ev.data?.callId === 'string' && missingCallIds.has(ev.data.callId)) {
+        extraIndices.push(i)
+        missingCallIds.delete(ev.data.callId)
+      }
+    }
+    extraIndices.sort((a, b) => a - b)
+  }
+  const out = []
+  const included = new Set()
+  if (reserveAnchor === 1) {
+    out.push(list[anchorIdx])
+    included.add(anchorIdx)
+  }
+  for (const idx of extraIndices) {
+    if (!included.has(idx)) {
+      out.push(list[idx])
+      included.add(idx)
+    }
+  }
+  for (let i = tailStart; i < list.length; i += 1) {
+    out.push(list[i])
+  }
+  return { events: out, overflow: true }
+}
+
 /** compact 模式下早期只读工具调用参数最多保留的字节。 */
 const COMPACT_TOOL_ARGS_BYTES = 400
 
@@ -98,7 +184,8 @@ export function splitBlocks(blocks) {
     }
     if (block.type === 'image') {
       if (block.offloaded !== true) {
-        images.push(block)
+        const clean = sanitizeImageBlock(block)
+        if (clean !== null) images.push(clean)
         parts.push('[image]')
       } else {
         parts.push('[image (offloaded)]')
@@ -277,11 +364,18 @@ export function buildConversation(events) {
       const message = event.data
       const kind = message?.source?.kind
       if (kind === 'plugin:consult-advisor') {
+        // 失败状态行（outcome=failed / <failure> / [Advisor patrol failed]）只留本地给用户看，
+        // 绝不再重发给外部顾问。
+        if (message?.source?.outcome === 'failed') continue
         const { text } = splitBlocks(message.content)
-        if (text.trim().length > 0) {
+        const trimmed = text.trim()
+        if (trimmed.length > 0) {
+          if (trimmed.startsWith('[Advisor patrol failed') || /<failure\b/i.test(trimmed)) {
+            continue
+          }
           // 交付前审阅的建议用 <advisor-review> 标签包住（上游同款）：顾问看到自己
           // 之前的建议时，要能把它与「用户真话」分开。
-          const isReview = text.trimStart().startsWith(ADVISOR_REVIEW_OPENING_TAG)
+          const isReview = trimmed.startsWith(ADVISOR_REVIEW_OPENING_TAG)
           const clipped = clip(text)
           messages.push({
             role: 'tool',

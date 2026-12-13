@@ -179,12 +179,17 @@ window.__ModuleLoader__.load({
         decisionLog: '决策日志',
         decisionLogHint: '把每次顾问介入的元数据写到本地文件（只记次数、耗时、Token 与建议哈希，不记正文），便于事后统计效果。',
         privacyTier: '隐私档位',
-        privacyTierHint: '完整档把整段对话（含工具结果、工具参数）发给顾问；摘要档只发用户与助手的文字轮次，中间产物不出本机。',
+        privacyTierHint: '完整档把窗口内对话（含工具结果、工具参数与部分运行时通知）发给顾问；摘要档只发用户与助手的文字轮次，中间产物不出本机。',
         privacyTierFull: '完整',
         privacyTierSummary: '摘要',
-        privacyTierFullBrief: '整段对话都发',
+        privacyTierFullBrief: '窗口内对话与工具输出',
         privacyTierSummaryBrief: '只发对话文字',
         privacyTierSummaryWarn: '摘要档下顾问看不到工具结果、工具参数与图片，收尾复核可能漏判或误打回；只在你确认对话文字已足够说明问题时使用。',
+        confirmBeforeSend: '外发前确认',
+        confirmBeforeSendHint: '开启时每次外发都会先弹出预览确认卡；关闭后进入静默外发模式。',
+        confirmBeforeSendOn: '已开启逐次确认',
+        confirmBeforeSendOff: '静默外发中',
+        silentSendStatus: '静默外发已开启（不再逐次确认）：工具、巡检与收尾复核会自动把对话发给顾问，含已配置备用路由时的整包重发；仅 /advisor audit 仍保留逐包确认。',
         outboundImagesMutedHint: '摘要档不外发图片，这里的设置暂不生效。',
         redaction: '脱敏与凭据',
         redactionHint: '脱敏会把路径、邮箱等机器标识打码；凭据处理决定正文命中密钥时是打码继续还是整包拦截。',
@@ -373,12 +378,17 @@ window.__ModuleLoader__.load({
         decisionLog: 'Decision log',
         decisionLogHint: 'Write each advisor call metadata to a local file (counts, latency, tokens and an advice hash — never the text) so you can review the effect afterwards.',
         privacyTier: 'Privacy tier',
-        privacyTierHint: 'The full tier sends the whole conversation (including tool results and arguments); the summary tier sends only the user and assistant turns, so intermediate artifacts never leave this machine.',
+        privacyTierHint: 'The full tier sends bounded conversation context (including tool results, tool arguments, and selected runtime notices); the summary tier sends only the user and assistant turns, so intermediate artifacts never leave this machine.',
         privacyTierFull: 'Full',
         privacyTierSummary: 'Summary',
-        privacyTierFullBrief: 'Whole conversation',
+        privacyTierFullBrief: 'Bounded conversation & tools',
         privacyTierSummaryBrief: 'Conversation text only',
         privacyTierSummaryWarn: 'In the summary tier the advisor cannot see tool results, tool arguments or images, so the turn-end review may miss real problems or push back on the wrong ones. Use it only when the conversation text already says enough.',
+        confirmBeforeSend: 'Confirm before sending',
+        confirmBeforeSendHint: 'When on, every outbound request shows a preview confirmation card first; turning this off enables silent sending.',
+        confirmBeforeSendOn: 'Confirm each send',
+        confirmBeforeSendOff: 'Silent send',
+        silentSendStatus: 'Silent send is active (no per-send confirmation): tool, patrol, and turn-end reviews automatically send conversation context to the advisor, including full-payload retries on a configured fallback route; only /advisor audit still prompts per pack.',
         outboundImagesMutedHint: 'The summary tier never sends images, so these settings do not apply.',
         redaction: 'Redaction and secrets',
         redactionHint: 'Redaction masks machine identifiers such as paths and emails; the secret policy decides whether detected credentials are masked or the whole request is blocked.',
@@ -1305,6 +1315,7 @@ window.__ModuleLoader__.load({
         var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
         // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
         var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
+        var confirmBeforeSend = value.confirmBeforeSend !== false
         var redactBeforeSend = value.redactBeforeSend !== false
         var secretPolicy = value.secretPolicy === 'block' ? 'block' : 'mask'
         var outboundImagesEnabled = value.outboundImagesEnabled !== false
@@ -1526,6 +1537,10 @@ window.__ModuleLoader__.load({
           if (nextTier !== 'full' && nextTier !== 'summary') return
           if (nextTier === privacyTier) return
           runOps([{ op: 'set', path: ['privacyTier'], value: nextTier }])
+        }
+
+        var onToggleConfirmBeforeSend = function () {
+          runOps([{ op: 'set', path: ['confirmBeforeSend'], value: !confirmBeforeSend }])
         }
 
         var onToggleRedact = function () {
@@ -1865,6 +1880,24 @@ window.__ModuleLoader__.load({
                 }, t.privacyTierSummary))),
             privacyTier === 'summary'
               ? h('div', { className: 'ca-hint', 'data-privacy-warning': 'true' }, t.privacyTierSummaryWarn)
+              : null,
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title' }, t.confirmBeforeSend),
+                h('div', { className: 'ca-hint' }, t.confirmBeforeSendHint)),
+              h('button', {
+                type: 'button',
+                className: 'ca-switch',
+                role: 'switch',
+                'aria-checked': confirmBeforeSend,
+                'data-on': confirmBeforeSend ? 'true' : 'false',
+                'data-confirm-before-send': confirmBeforeSend ? 'true' : 'false',
+                'aria-label': t.confirmBeforeSend,
+                disabled: disabled,
+                onClick: onToggleConfirmBeforeSend,
+              }, h('span', { className: 'ca-knob' }))),
+            !confirmBeforeSend
+              ? h('div', { className: 'ca-probeResult ca-probeFail', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
               : null,
             h('div', { className: 'ca-row' },
               h('div', null,
@@ -2784,18 +2817,32 @@ window.__ModuleLoader__.load({
 
     function extractAdviceBody(text) {
       if (typeof text !== 'string') return ''
-      var openAdvice = text.indexOf('<advice>')
-      var closeAdvice = text.lastIndexOf('</advice>')
-      if (openAdvice !== -1 && closeAdvice > openAdvice) {
-        return text.slice(openAdvice + 8, closeAdvice).trim()
+      // 与服务端边界净化保持同一口径：匹配首个开标签与最后一个闭合标签（允许闭合标签含空白/换行）。
+      var openMatch = /<advice(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>/i.exec(text)
+      if (openMatch) {
+        var bodyStart = openMatch.index + openMatch[0].length
+        var closeRe = /<\/advice\s*>/gi
+        var lastClose = -1
+        var m
+        while ((m = closeRe.exec(text)) !== null) {
+          if (m.index >= bodyStart) lastClose = m.index
+        }
+        if (lastClose >= bodyStart) {
+          return text.slice(bodyStart, lastClose).trim()
+        }
       }
       var trimmed = text.trim()
       if (trimmed.indexOf(ADVISOR_REVIEW_OPENING_TAG) === 0) {
         trimmed = trimmed.slice(ADVISOR_REVIEW_OPENING_TAG.length)
       }
-      var closeReview = trimmed.lastIndexOf(ADVISOR_REVIEW_CLOSING_TAG)
-      if (closeReview !== -1) {
-        trimmed = trimmed.slice(0, closeReview)
+      var closeReviewRe = /<\/advisor-review\s*>/gi
+      var lastReviewClose = -1
+      var rm
+      while ((rm = closeReviewRe.exec(trimmed)) !== null) {
+        lastReviewClose = rm.index
+      }
+      if (lastReviewClose !== -1) {
+        trimmed = trimmed.slice(0, lastReviewClose)
       }
       return trimmed.trim()
     }

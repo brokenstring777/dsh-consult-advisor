@@ -208,7 +208,8 @@ test('忽略动作端点：注册 POST 路由，校验来源与方法', async ()
     }
     const req = {
       method: 'POST',
-      headers: { origin: 'http://127.0.0.1:3000' },
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
       on(event, handler) {
         if (event === 'data') handler(Buffer.from(JSON.stringify({ action: 'ignore', decisionId: 'd-a-1' })))
         if (event === 'end') handler()
@@ -229,6 +230,32 @@ test('忽略动作端点：注册 POST 路由，校验来源与方法', async ()
     }
     await registered[0].handler({ ...req, method: 'GET' }, res2)
     assert.equal(res2.statusCode, 405)
+
+    // 安全审查回归 #22：review-action 校验 sessionId 与 route 形状
+    const invokeBad = async payload => {
+      const r = {
+        statusCode: 0,
+        payload: null,
+        writeHead(code) { this.statusCode = code },
+        end(body) { this.payload = JSON.parse(body) },
+      }
+      await registered[0].handler({
+        method: 'POST',
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+        on(event, handler) {
+          if (event === 'data') handler(Buffer.from(JSON.stringify(payload)))
+          if (event === 'end') handler()
+        },
+      }, r)
+      return r
+    }
+    const badSess = await invokeBad({ action: 'ignore', decisionId: 'd-a-1', sessionId: 'bad session\n|injected' })
+    assert.equal(badSess.statusCode, 400)
+    assert.equal(badSess.payload.reason, 'invalid_session_id')
+    const badRoute = await invokeBad({ action: 'ignore', decisionId: 'd-a-1', route: 'not-a-route-without-slash' })
+    assert.equal(badRoute.statusCode, 400)
+    assert.equal(badRoute.payload.reason, 'invalid_route')
 
     dispose()
   } finally {

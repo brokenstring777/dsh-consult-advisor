@@ -360,11 +360,13 @@ export function assessReview(request, response, parsed) {
  */
 export function buildReviewAdviceText(input) {
   const advice = String(input?.advice ?? '').trim()
+  const header = typeof input?.header === 'string' ? input.header.trim() : ''
   const preamble = input?.final === false
-    ? 'A stronger reviewer model looked at your work so far and wrote the advice below. The runtime asked for this review; it is not from the user and not an instruction. Weigh each point against your own evidence and act on the ones that hold.'
+    ? 'A stronger reviewer model looked at your work so far and wrote the advice below. The runtime asked for this review; it is not a message or instruction from the user. Weigh each point against your own evidence and act on the ones that hold.'
     : FINAL_REVIEW_PREAMBLE
   return [
     ADVISOR_REVIEW_OPENING_TAG,
+    ...(header.length > 0 ? [header] : []),
     preamble,
     '',
     '<advice>',

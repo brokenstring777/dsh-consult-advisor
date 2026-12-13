@@ -30,7 +30,7 @@
  * 判成无效输出；主模型也拿不到任何触发 audit 的工具，只能靠这条显式标记。
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import {
@@ -51,6 +51,7 @@ import { buildEvidencePack, droppedEvidenceIds, renderPackHeader } from './evide
 import { failureText } from './failure.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { ADVISOR_REVIEW_CLOSING_TAG, ADVISOR_REVIEW_OPENING_TAG } from './review.js'
+import { makePhaseSignal } from './runtime.js'
 import { beginTurnGuard } from './turn-guard.js'
 
 /** 注入/挂进会话的消息来源（客户端只认这一种）。 */
@@ -592,6 +593,8 @@ export function createAuditHook(deps) {
     let guard
     let reservations = []
     try {
+      // 确认阶段不计入 auditTimeoutMs 请求总预算（只受确认窗口与用户取消/改题约束）；
+      // 请求阶段在确认通过后用独立 makePhaseSignal 启动完整 auditTimeoutMs 预算。
       guard = beginTurnGuard({
         runtime,
         agent,
@@ -599,8 +602,6 @@ export function createAuditHook(deps) {
         readConfig,
         readRoute: () => routeOf(sessionId),
         signals: signal === undefined ? [] : [signal],
-        timeoutMs: config.auditTimeoutMs,
-        phase: 'audit',
       })
       // audit 自己的口径键不在共享派发指纹里，这里单独快照并在三个复核点一并比对。
       const auditScope = JSON.stringify([config.auditPolicy, config.auditDepth, config.auditFamilyPolicy])
@@ -759,8 +760,9 @@ export function createAuditHook(deps) {
       const startedAt = Date.now()
       let response
       const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'audit', route })
+      const requestWindow = makePhaseSignal([guard.signal], config.auditTimeoutMs ?? 100_000, 'audit')
       try {
-        response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
+        response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal, activity })
         reservations = response.reservations ?? []
         dispatched = response.dispatched === true
       } catch (error) {
@@ -770,6 +772,8 @@ export function createAuditHook(deps) {
           failureKind: 'unknown',
           dispatched: true,
         })
+      } finally {
+        requestWindow.dispose()
       }
       const durationMs = Date.now() - startedAt
       const payloadBytes = response.payloadBytes
@@ -814,13 +818,28 @@ export function createAuditHook(deps) {
       }
 
       const packIds = pack.items.map(item => item.id)
-      const evidenceIds = sentEvidenceIds(prepared.request.payloadText, packIds)
-      // 以最终实际送出（含确认改稿与窗口裁剪）为准更新遗漏集合与 partial 标记。
+      const isEdited = prepared.request.edited === true
+      // 未改稿路径直接取结构化 trim 结果（与 droppedEvidenceIds 同源），彻底杜绝工具结果内嵌伪造 `### [E5 ...]` 复活被裁证据；
+      // 改稿路径因自由编辑无法结构化核对：降级隔离标签为 user_edited、重算包版本、并标 partial（unverified_edited_evidence）。
+      let evidenceIds
+      if (isEdited) {
+        evidenceIds = sentEvidenceIds(prepared.request.payloadText, packIds)
+        meta.isolation = 'user_edited'
+        meta.packVersion = `ev1-edited-${createHash('sha256').update(prepared.request.payloadText, 'utf8').digest('hex').slice(0, 12)}`
+        auditState.notePack(sessionId, { packVersion: meta.packVersion, isolation: meta.isolation })
+      } else {
+        const structured = Array.isArray(prepared.request.deliveredEvidenceIds)
+          ? prepared.request.deliveredEvidenceIds
+          : packIds.filter(id => !dropped.includes(id))
+        const allowed = new Set(packIds)
+        evidenceIds = [...new Set(structured.filter(id => allowed.has(id)))]
+      }
       const effectiveDropped = packIds.filter(id => !evidenceIds.includes(id))
       meta.omitted = effectiveDropped.length
       auditState.notePack(sessionId, { evidenceIds, droppedEvidence: effectiveDropped })
       const parsed = parseAuditOpinion(response.text, { evidenceIds })
       const partialSet = new Set(parsed.partialReasons ?? [])
+      if (isEdited) partialSet.add('unverified_edited_evidence')
       if (parsed.clipped === true) partialSet.add('local_clip')
       if (prepared.request.payloadTruncated === true) partialSet.add('input_truncated')
       if (prepared.request.imagesMissing === true) partialSet.add('images_missing')
@@ -875,6 +894,9 @@ export function createAuditHook(deps) {
       const omissionLines = []
       if (omissions.length > 0) omissionLines.push(`Not in the pack: ${omissions.join(', ')}.`)
       if (effectiveDropped.length > 0) omissionLines.push(`Cut off by the context window after selection: ${effectiveDropped.join(', ')}.`)
+      if (isEdited) {
+        omissionLines.push(`Package was edited by the user before sending (pack version: ${meta.packVersion}); blind isolation is downgraded to user_edited and evidence coverage is unverified.`)
+      }
       omissionLines.push(`Isolation: ${meta.isolation}. Model lineage between the two routes is unverified.`)
 
       const headline = riskIds.length === 0

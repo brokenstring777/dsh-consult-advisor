@@ -9,8 +9,7 @@ name: Publish
 #
 # 注意 Node 版本：npm 的 OIDC 可信发布需要 npm >= 11.5.1，Node 22 自带的 npm 10 不支持，
 # 所以发布作业固定用 Node 24（自带 npm 11.x）。
-#
-# 如果仓库里配置了 NPM_TOKEN（老路），这里会优先用它发布，方便在 OIDC 尚未配好时也能发版。
+# 本工作流只走 Trusted Publishing（OIDC + --provenance），不提供静态 NPM_TOKEN 回退。
 on:
   push:
     tags: ['v*']
@@ -39,6 +38,15 @@ jobs:
           GITLEAKS_VERSION: '8.28.0'
           GITLEAKS_CONFIG: .gitleaks.toml
           GITLEAKS_ENABLE_COMMENTS: 'false'
+
+  dependencies:
+    name: Dependency scan (osv-scanner)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
 
   pack:
     runs-on: ubuntu-latest
@@ -76,7 +84,7 @@ jobs:
           path: '*.tgz'
 
   publish:
-    needs: [pack, secrets]
+    needs: [pack, secrets, dependencies]
     runs-on: ubuntu-latest
     # npm 发布串行化，避免两个版本同时抢 registry 锁。
     # 不声明 environment：Trusted Publisher 在 npm 侧若留空环境名，这里也必须留空，
@@ -97,29 +105,14 @@ jobs:
         with:
           name: tarball
           path: dist
-      - name: Check whether a fallback token is configured
-        id: token
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "mode=oidc" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=token" >> "$GITHUB_OUTPUT"
-          fi
       # Trusted Publishing：setup-node 检测到 OIDC 就用 id-token，不需要 NODE_AUTH_TOKEN。
       - name: Publish to npm (trusted publishing)
-        if: ${{ steps.token.outputs.mode == 'oidc' && (github.event_name == 'push' || inputs.publish != '') }}
+        if: ${{ github.event_name == 'push' || inputs.publish != '' }}
         run: npm publish ./dist/*.tgz --provenance --access public
-      - name: Publish to npm (fallback token)
-        if: ${{ steps.token.outputs.mode == 'token' && (github.event_name == 'push' || inputs.publish != '') }}
-        run: npm publish ./dist/*.tgz --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   release:
-    # 只依赖 pack 与 secrets：npm 尚未配置身份时，Release 仍然照常产出（市场条目依赖它）。
-    needs: [pack, secrets]
+    # 依赖 pack、secrets 与 dependencies 门禁，确保发布产物已通过漏洞扫描。
+    needs: [pack, secrets, dependencies]
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:

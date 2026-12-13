@@ -22,6 +22,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+      - name: Verify package-lock.json entries carry resolved and integrity
+        run: |
+          node -e "
+            const lock = require('./package-lock.json');
+            const missing = Object.entries(lock.packages || {})
+              .filter(([key]) => key !== '')
+              .filter(([, meta]) => !meta || typeof meta.resolved !== 'string' || !meta.resolved || typeof meta.integrity !== 'string' || !meta.integrity)
+              .map(([key]) => key);
+            if (missing.length > 0) {
+              console.error('package-lock.json entries missing resolved/integrity:', missing);
+              process.exit(1);
+            }
+          "
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Syntax and client sync check
         run: npm run check

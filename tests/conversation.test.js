@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { buildConversation, compactConversation, COMPACT_TOOL_KEEP, formatToolArgs, OMITTED_MARKER, splitBlocks, trimConversation } from '../src/conversation.js'
 import { renderConversation } from '../src/outbound.js'
+import { mainModelSection } from '../src/policy.js'
 import { cutToBytes, cutToBytesKeepingEnds } from '../src/redaction.js'
 
 function events() {
@@ -343,4 +344,51 @@ test('compactConversation 完整保留任务板/定时器等控制状态类工�
   assert.equal(compacted[2].content, big, '任务板状态应完整保留')
   assert.equal(compacted[3].content, big, '定时器调度确认应完整保留')
   assert.equal(compacted[4].content, big, '协作团队状态应完整保留')
+})
+
+test('安全回归 #23：plugin:consult-advisor 的失败状态行不进入重建转录，正常建议保留', () => {
+  const conversation = buildConversation([
+    { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '修一下鉴权' }] } },
+    {
+      type: 'user/message',
+      data: {
+        source: { kind: 'plugin:consult-advisor', channel: 'finalReview', outcome: 'failed', form: 'notice' },
+        content: [{ type: 'text', text: '<advisor-review>\nRuntime status\n<failure kind="timeout">timed out</failure>\n</advisor-review>' }],
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        source: { kind: 'plugin:consult-advisor', channel: 'proactive', outcome: 'failed', form: 'notice' },
+        content: [{ type: 'text', text: '[Advisor patrol failed (openai/o3)]\n(runtime status)\n\ntimed out' }],
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        source: { kind: 'plugin:consult-advisor', channel: 'audit', form: 'notice' },
+        content: [{ type: 'text', text: '<advisor-review>\nAudit failed\n<failure kind="blocked">secret blocked</failure>\n</advisor-review>' }],
+      },
+    },
+    {
+      type: 'user/message',
+      data: {
+        source: { kind: 'plugin:consult-advisor', channel: 'finalReview', outcome: 'advice', form: 'notice' },
+        content: [{ type: 'text', text: '<advisor-review>\n<advice>\nCheck null token.\n</advice>\n</advisor-review>' }],
+      },
+    },
+  ])
+  assert.equal(conversation.messages.length, 2, '三条失败状态行必须全部排除，只留用户消息和正常建议')
+  assert.equal(conversation.messages[0].role, 'user')
+  assert.equal(conversation.messages[1].name, 'advisor_review')
+  assert.ok(conversation.messages[1].content.includes('Check null token.'))
+})
+
+test('安全回归 #25：mainModelSection 按 privacyTier 区分摘要与有界完整转录口径', () => {
+  const summarySection = mainModelSection('breakthrough', 0, 'summary')
+  const fullSection = mainModelSection('breakthrough', 0, 'full')
+  assert.match(summarySection, /text-only summary/i)
+  assert.doesNotMatch(summarySection, /full conversation/i)
+  assert.match(fullSection, /bounded conversation context/i)
+  assert.doesNotMatch(fullSection, /sees the full conversation/i)
 })

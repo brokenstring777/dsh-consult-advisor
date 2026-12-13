@@ -91,13 +91,13 @@ const AUDIT_PROTOCOLS = new Set(['solve', 'audit', 'checkpoint', 'silent-review'
 /** 阶段。 */
 const AUDIT_STAGES = new Set(['blind', 'compare'])
 /** 隔离口径：如实标注，绝不写「双方独立形成」这种结论。 */
-const AUDIT_ISOLATION = new Set(['input_isolated', 'assisted_main', 'anchored_source', 'selected_evidence', 'unknown'])
+const AUDIT_ISOLATION = new Set(['input_isolated', 'assisted_main', 'anchored_source', 'selected_evidence', 'user_edited', 'unknown'])
 /** 谱系：首版只有 unknown（本机拿不到家族证明）。 */
 const AUDIT_FAMILY = new Set(['same', 'different', 'unknown'])
 /** 复核未完成的原因码。 */
 const AUDIT_PARTIAL = new Set([
   'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing',
-  'insufficient_evidence', 'capacity_exceeded', 'refs_dropped',
+  'insufficient_evidence', 'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
 ])
 /** 终态原因码（`delivered` / `resolved` / `unresolved` 与全部「未执行」原因）。 */
 const AUDIT_TERMINALS = new Set([
@@ -110,8 +110,8 @@ const AUDIT_TERMINALS = new Set([
 ])
 /** 允许落盘的计数键。 */
 const AUDIT_COUNT_KEYS = Object.freeze(['evidence', 'excluded', 'omitted', 'risks', 'unresolved', 'receipts'])
-/** 证据包版本形状：`ev<数字>-<hex>`。 */
-const PACK_VERSION_RE = /^ev\d+-[0-9a-f]{6,64}$/
+/** 证据包版本形状：`ev<数字>-(edited-)?<hex>`。 */
+const PACK_VERSION_RE = /^ev\d+-(?:edited-)?[0-9a-f]{6,64}$/
 
 /** 写入侧按记录类型整体白名单化的固定枚举表（绝不落自由正文）。 */
 const LOG_CHANNELS = new Set(['tool', 'proactive', 'finalReview', 'audit'])
@@ -175,15 +175,34 @@ const LOG_SKIP_REASONS = new Set(TURN_SKIP_REASONS)
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 const HASH_RE = /^[0-9a-f]{6,64}$/
 
+const MAX_LOG_TOKENS = 100_000_000
+const MAX_LOG_DURATION_MS = 86_400_000
+const MAX_LOG_BYTES = 100_000_000
+const MAX_LOG_COUNT = 1_000_000
+const MAX_PARTIAL_REASONS = 16
+
 function safeToken(value, maxLen = 128) {
   if (typeof value !== 'string') return undefined
   if (value.length > maxLen || /[\r\n\u0000-\u001f]/.test(value)) return undefined
   return value
 }
 
-function nonNegInt(value) {
+function nonNegInt(value, max = MAX_LOG_COUNT) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined
-  return Math.floor(value)
+  return Math.min(Math.floor(value), max)
+}
+
+function normalizePartialList(list) {
+  if (!Array.isArray(list)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of list) {
+    if (typeof item !== 'string' || !AUDIT_PARTIAL.has(item) || seen.has(item)) continue
+    seen.add(item)
+    out.push(item)
+    if (out.length >= MAX_PARTIAL_REASONS) break
+  }
+  return out
 }
 
 function enumOf(value, set) {
@@ -216,24 +235,24 @@ export function sanitizeLogEntry(entry, ts) {
     const outcome = enumOf(entry.outcome, LOG_OUTCOMES)
     if (outcome !== undefined) out.outcome = outcome
     if (Array.isArray(entry.partialReasons)) {
-      const partial = entry.partialReasons.filter(r => typeof r === 'string' && AUDIT_PARTIAL.has(r))
+      const partial = normalizePartialList(entry.partialReasons)
       if (partial.length > 0) out.partialReasons = partial
     }
     const verdict = enumOf(entry.verdict, LOG_VERDICTS)
     if (verdict !== undefined) out.verdict = verdict
     const route = safeToken(entry.route)
     if (route !== undefined) out.route = route
-    const durationMs = nonNegInt(entry.durationMs)
+    const durationMs = nonNegInt(entry.durationMs, MAX_LOG_DURATION_MS)
     if (durationMs !== undefined) out.durationMs = durationMs
     if (entry.usageUnknown === true) out.usageUnknown = true
     else {
-      const tokens = nonNegInt(entry.tokens)
+      const tokens = nonNegInt(entry.tokens, MAX_LOG_TOKENS)
       if (tokens !== undefined) out.tokens = tokens
     }
     if (entry.adviceHash === '' || (typeof entry.adviceHash === 'string' && HASH_RE.test(entry.adviceHash))) {
       out.adviceHash = entry.adviceHash
     }
-    const adviceChars = nonNegInt(entry.adviceChars)
+    const adviceChars = nonNegInt(entry.adviceChars, MAX_LOG_BYTES)
     if (adviceChars !== undefined) out.adviceChars = adviceChars
     if (entry.severity !== undefined) out.severity = normalizeSeverityMeta(entry.severity)
     if (entry.audit !== undefined) out.audit = normalizeAuditMeta(entry.audit)
@@ -255,7 +274,7 @@ export function sanitizeLogEntry(entry, ts) {
     if (contextMode !== undefined) out.contextMode = contextMode
     const workUnit = enumOf(entry.workUnit, LOG_WORK_UNITS)
     if (workUnit !== undefined) out.workUnit = workUnit
-    const payloadBytes = nonNegInt(entry.payloadBytes)
+    const payloadBytes = nonNegInt(entry.payloadBytes, MAX_LOG_BYTES)
     if (payloadBytes !== undefined) out.payloadBytes = payloadBytes
     const workDelta = nonNegInt(entry.workDelta)
     if (workDelta !== undefined) out.workDelta = workDelta
@@ -400,11 +419,11 @@ export function normalizeAuditMeta(value) {
   if (typeof value.family === 'string' && AUDIT_FAMILY.has(value.family)) meta.family = value.family
   if (typeof value.packVersion === 'string' && PACK_VERSION_RE.test(value.packVersion)) meta.packVersion = value.packVersion
   for (const key of AUDIT_COUNT_KEYS) {
-    const count = value[key]
-    if (typeof count === 'number' && Number.isFinite(count) && count >= 0) meta[key] = Math.floor(count)
+    const count = nonNegInt(value[key])
+    if (count !== undefined) meta[key] = count
   }
   if (Array.isArray(value.partial)) {
-    meta.partial = value.partial.filter(reason => typeof reason === 'string' && AUDIT_PARTIAL.has(reason))
+    meta.partial = normalizePartialList(value.partial)
   }
   if (typeof value.terminal === 'string' && AUDIT_TERMINALS.has(value.terminal)) meta.terminal = value.terminal
   return meta
@@ -578,7 +597,10 @@ export function createDecisionLog(options = {}) {
       for (const line of raw.split(/\r?\n/)) {
         if (line.trim() === '') continue
         try {
-          records.push(JSON.parse(line))
+          const parsed = JSON.parse(line)
+          // 读取侧复用写入侧同一白名单校验：未知 kind 丢弃，负数/超上限数值钳制，未登记与非法字段剔除。
+          const clean = sanitizeLogEntry(parsed, 0)
+          if (clean !== null) records.push(clean)
         } catch {
           // 损坏行跳过：日志不该因为一行脏数据整体不可读。
         }
@@ -605,7 +627,9 @@ export function createDecisionLog(options = {}) {
       if (record?.day !== day) continue
       if (!isDispatchedDecision(record)) continue
       calls += 1
-      if (record?.usageUnknown !== true && Number.isFinite(record?.tokens)) tokens += record.tokens
+      if (record?.usageUnknown !== true && Number.isFinite(record?.tokens) && record.tokens >= 0) {
+        tokens += Math.min(Math.floor(record.tokens), MAX_LOG_TOKENS)
+      }
     }
     return { calls, tokens }
   }

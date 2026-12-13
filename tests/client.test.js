@@ -1607,3 +1607,90 @@ test('设置页统计卡在总调用为 0 但有首个在途请求时也展示�
   harness.unmount()
   ctx.dispose()
 })
+
+test('安全审查回归 #14 & #5：设置页 confirmBeforeSend=false 静默外发状态行契约（中英）与客户端 extractAdviceBody 同步', async () => {
+  for (const [locale, expectedSilent, expectedFallback, expectedAudit] of [
+    ['zh-CN', '静默外发', '备用路由', '/advisor audit'],
+    ['en-US', 'Silent send', 'fallback route', '/advisor audit'],
+  ]) {
+    const harness = createReactHarness()
+    const mod = loadClientModule(harness.react)
+    const ctx = createCordisLikeCtx()
+    const registrations = []
+    const mutated = []
+    let formState = { enabled: true, provider: 'p', model: 'm', confirmBeforeSend: false }
+    const form = {
+      getSnapshot: () => ({ status: 'ready', writable: true, value: formState }),
+      subscribe: () => () => {},
+      mutate: async ops => {
+        mutated.push(ops)
+        for (const op of ops) {
+          if (op.op === 'set' && op.path[0] === 'confirmBeforeSend') formState = { ...formState, confirmBeforeSend: op.value }
+        }
+        return true
+      },
+    }
+    mod.apply(ctx)
+    ctx.provide('locale', { getSnapshot: () => ({ active: locale }), subscribe: () => () => {} })
+    ctx.provide('configForms', { get: () => form })
+    ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
+    ctx.provide('remote.session', {})
+    ctx.provide('slots', {
+      inject: (_name, cb) => cb(),
+      register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+    })
+
+    const sectionReg = registrations.find(r => r.meta.name === 'settings.section')
+    let tree = harness.render(sectionReg.component, {})
+    await flush()
+    tree = harness.rerender()
+
+    // confirmBeforeSend=false 时必须渲染静默外发状态行并明说备用路由整包重发、不再确认
+    const banner = findNodes(tree, n => n.props?.['data-silent-send-status'] === 'true')[0]
+    assert.ok(banner, `${locale} 下 confirmBeforeSend=false 必须展示静默外发状态行`)
+    const bannerText = collectText(banner).join(' ')
+    assert.ok(bannerText.includes(expectedSilent), `${locale} 状态行应含 ${expectedSilent}，实际：${bannerText}`)
+    assert.ok(bannerText.includes(expectedFallback), `${locale} 状态行应明说备用路由重发，实际：${bannerText}`)
+    assert.ok(bannerText.includes(expectedAudit), `${locale} 状态行应说明仅 audit 仍保留确认，实际：${bannerText}`)
+
+    // 点击开关切换回 confirmBeforeSend=true 后状态行消失
+    const toggleBtn = findNodes(tree, n => n.props?.['data-confirm-before-send'] !== undefined)[0]
+    assert.ok(toggleBtn)
+    assert.equal(toggleBtn.props['data-confirm-before-send'], 'false')
+    toggleBtn.props.onClick()
+    await flush()
+    tree = harness.rerender()
+    assert.equal(formState.confirmBeforeSend, true)
+    assert.equal(findNodes(tree, n => n.props?.['data-silent-send-status'] === 'true').length, 0)
+
+    harness.unmount()
+    ctx.dispose()
+  }
+
+  // #5：客户端事件解析与服务端边界标签转义口径同步（空白/换行闭合标签与转义后的全角标签不误截断）
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const defs = []
+  ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
+  ctx.provide('slots', { inject: (_n, fn) => fn(), register: () => () => {} })
+  ctx.provide('uiConversation', { events: { register: def => { defs.push(def); return () => {} } } })
+  mod.apply(ctx)
+  const def = defs[0]
+  const state = def.start({}, {
+    event: {
+      type: 'user/message',
+      surfaceOp: 'append',
+      seq: 1,
+      time: 1000,
+      data: {
+        id: 'm-1',
+        source: { kind: 'plugin:consult-advisor', outcome: 'advice', summary: 'Advisor final review (route=p/m, outcome=advice)' },
+        content: [{ type: 'text', text: '<advisor-review>\npreamble\n\n<advice>\nline1 ＜/advice\n＞ line2\n</advice\n>\n</advisor-review>' }],
+      },
+    },
+  })
+  assert.equal(state.advice, 'line1 ＜/advice\n＞ line2')
+  harness.unmount()
+  ctx.dispose()
+})

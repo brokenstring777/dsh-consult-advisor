@@ -491,3 +491,122 @@ test('采纳语义：none/rewrite 不受失败分类改动影响', () => {
   assert.equal(RESPONSE.REWRITE, 'rewrite')
   assert.equal(RESPONSE.WRITE, 'write')
 })
+
+test('安全审查回归 #13：字符串状态码 401、无数字状态码鉴权/未知错误不换备用路由，去图重试要求明确 400 或明确错误码', async () => {
+  const noFallbackFailures = [
+    ['string-401', { status: '401', message: 'invalid key' }],
+    ['string-403', { statusCode: '403' }],
+    ['msg-unauthorized', { message: 'unauthorized' }],
+    ['code-forbidden', { code: 'FORBIDDEN' }],
+    ['no-status-provider-error', { message: 'opaque upstream failure' }],
+  ]
+  for (const [label, failure] of noFallbackFailures) {
+    const seen = []
+    const ctx = {
+      get: () => undefined,
+      llm: {
+        async prepareCall(config) {
+          seen.push(`${config.provider}/${config.model}`)
+          return {
+            config: { ...config },
+            async *stream() {
+              yield { type: 'finish', reason: { kind: 'error', failure } }
+            },
+          }
+        },
+      },
+    }
+    const result = await requestAdvisor(ctx, {
+      ...BASE_REQUEST,
+      fallbackRoute: 'other-provider/other-model',
+    })
+    assert.equal(result.status, 'unavailable', `${label} 应返回 unavailable`)
+    assert.equal(seen.length, 1, `${label} 不得触发备用路由整包重发，实际调用：${seen.join(',')}`)
+    assert.equal(result.fallbackUsed, undefined)
+  }
+
+  // 字符串状态码 '503' 与 '429' 仍可正确识别并触发已配置备用路由
+  for (const [label, failure] of [
+    ['string-429', { status: '429' }],
+    ['string-503', { status: '503' }],
+  ]) {
+    const seen = []
+    const ctx = {
+      get: () => undefined,
+      llm: {
+        async prepareCall(config) {
+          seen.push(`${config.provider}/${config.model}`)
+          return {
+            config: { ...config },
+            async *stream() {
+              if (seen.length === 1) {
+                yield { type: 'finish', reason: { kind: 'error', failure } }
+                return
+              }
+              yield { type: 'text-delta', index: 0, text: 'ok' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            },
+          }
+        },
+      },
+    }
+    const result = await requestAdvisor(ctx, {
+      ...BASE_REQUEST,
+      fallbackRoute: 'other-provider/other-model',
+    })
+    assert.equal(result.status, 'ok', `${label} 应允许换备用路由恢复`)
+    assert.equal(seen.length, 2)
+  }
+
+  // 去图重试要求明确 400 或明确不支持图片错误码；无状态码且无错误码的普通错误不得去图重试
+  let ambiguousCalls = 0
+  const ambiguousCtx = {
+    get: () => undefined,
+    llm: {
+      async prepareCall(config) {
+        ambiguousCalls += 1
+        return {
+          config: { ...config },
+          async *stream() {
+            yield { type: 'finish', reason: { kind: 'error', failure: { message: 'image input not supported' } } }
+          },
+        }
+      },
+    },
+  }
+  const ambRes = await requestAdvisor(ambiguousCtx, {
+    ...BASE_REQUEST,
+    images: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+  })
+  assert.equal(ambRes.status, 'unavailable')
+  assert.equal(ambiguousCalls, 1, '无明确 400 且无明确错误码时不得自动去图重试')
+
+  // 有明确字符串 '400' 或明确错误码 UNSUPPORTED_IMAGE 时允许去图重试一次
+  let explicitCalls = 0
+  const explicitCtx = {
+    get: () => undefined,
+    llm: {
+      async prepareCall(config) {
+        explicitCalls += 1
+        return {
+          config: { ...config },
+          async *stream() {
+            if (explicitCalls === 1) {
+              yield { type: 'finish', reason: { kind: 'error', failure: { status: '400', message: 'vision not supported' } } }
+              return
+            }
+            yield { type: 'text-delta', index: 0, text: 'ok-text-only' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  }
+  const expRes = await requestAdvisor(explicitCtx, {
+    ...BASE_REQUEST,
+    images: [{ type: 'image', mediaType: 'image/png', data: 'AAAA' }],
+  })
+  assert.equal(expRes.status, 'ok')
+  assert.equal(expRes.imagesOmitted, true)
+  assert.equal(explicitCalls, 2)
+})

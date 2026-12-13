@@ -7,7 +7,7 @@
 
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
-import { classifyFailure, failureText, isFallbackEligible, normalizeFallbackRoute } from './failure.js'
+import { classifyFailure, failureText, httpStatusOf, isFallbackEligible, normalizeFallbackRoute, parseHttpStatus } from './failure.js'
 import { isSameModel } from './config.js'
 import { isPhaseTimeout } from './runtime.js'
 
@@ -62,14 +62,13 @@ function abortStatus(signal) {
  * @param {unknown} error 错误。
  * @returns {string|undefined} 错误码。
  */
-/** 读取上游失败对象的 HTTP 状态码。 */
+/** 读取上游失败对象的 HTTP 状态码（兼容数字与数字字符串）。 */
 function failureHttpStatus(failure) {
-  if (failure !== null && typeof failure === 'object') {
-    const status = failure.status ?? failure.statusCode ?? failure.response?.status
-    if (Number.isInteger(status) && status >= 100 && status <= 599) return status
-  }
-  return undefined
+  return httpStatusOf(failure)
 }
+
+const EXPLICIT_IMAGE_UNSUPPORTED_CODES =
+  /^(?:UNSUPPORTED_IMAGE|IMAGE_NOT_SUPPORTED|VISION_NOT_SUPPORTED|MULTIMODAL_NOT_SUPPORTED|UNSUPPORTED_MEDIA_TYPE|INVALID_IMAGE|INVALID_MODALITY|BAD_REQUEST|INVALID_REQUEST_ERROR|INVALID_ARGUMENT)$/i
 
 function errorCode(error) {
   if (error !== null && typeof error === 'object' && 'code' in error) {
@@ -81,13 +80,17 @@ function errorCode(error) {
 
 /**
  * 判断一次带图请求的失败是否像“顾问模型不支持图像输入”。
+ * 必须具备明确 400 状态码或明确机器错误码，防止无状态码 401/403/普通错误误触发去图重发。
  * @param {object} result 首次调用结果。
  * @returns {boolean} 是否应降级纯文本重试一次。
  */
 function isUnsupportedImageError(result) {
   if (!result || result.status !== 'unavailable') return false
-  const status = result.httpStatus ?? failureHttpStatus(result.failure)
+  const status = parseHttpStatus(result.httpStatus) ?? failureHttpStatus(result.failure)
   if (status !== undefined && status !== 400) return false
+  const codeCandidates = [result.code, result.failure?.code].filter(v => typeof v === 'string')
+  const hasExplicitCode = codeCandidates.some(c => EXPLICIT_IMAGE_UNSUPPORTED_CODES.test(c.trim()))
+  if (status !== 400 && !hasExplicitCode) return false
   const haystack = [
     result.reason,
     result.code,
@@ -234,7 +237,7 @@ function resolveFallback(request) {
 function shouldFallback(response, fallback) {
   if (response?.status !== 'unavailable') return false
   if (fallback === undefined) return false
-  const status = response.httpStatus ?? failureHttpStatus(response.failure)
+  const status = parseHttpStatus(response.httpStatus) ?? failureHttpStatus(response.failure)
   // 4xx 表示请求/凭据/权限问题，只有明确的 429 限流允许换路。
   if (Number.isInteger(status) && status >= 400 && status < 500 && status !== 429) return false
   const kind = typeof response.failureKind === 'string' ? response.failureKind : ''
@@ -242,20 +245,13 @@ function shouldFallback(response, fallback) {
   return isFallbackEligible(kind)
 }
 
-/**
- * 给失败结果补上可判定的失败类别与用户可见文案。
- *
- * 成功结果原样返回（不带这两个字段）——只有失败才需要「用户看得见」。
- * @param {object} result 调用结果。
- * @returns {object} 失败时带 failureKind / failureText 的结果。
- */
 function decorateFailure(result) {
   if (result.status === 'ok') return result
   const kind = classifyFailure({
     status: result.status,
     reason: result.reason,
     code: result.code,
-    httpStatus: failureHttpStatus(result.failure) ?? result.httpStatus,
+    httpStatus: failureHttpStatus(result.failure) ?? parseHttpStatus(result.httpStatus),
     failure: result.failure,
   })
   return {
