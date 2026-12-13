@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { writeDiag } from '../src/diag.js'
-import { buildAuditMessage } from '../src/audit.js'
+import { buildAuditMessage, buildAuditStatusMessage } from '../src/audit.js'
 import { buildProactiveFailureMessage, buildProactiveNoticeMessage } from '../src/proactive.js'
 import { buildFinalReviewMessage, buildReviewFailureMessage } from '../src/final-review.js'
 import { buildResult, renderResult } from '../src/result.js'
-import { advisorOutcome, classifyFailure, parseDiagLines, summarize } from '../evaluation/arms-metrics.mjs'
+import { advisorOutcome, classifyFailure, classifyTurnEnd, parseDiagLines, summarize } from '../evaluation/arms-metrics.mjs'
 
 function frame(sessionId, event) {
   return { method: 'session.event', params: { sessionId, event } }
@@ -301,21 +301,29 @@ test('B8 gated、partial、decisionId 去重、audit 隔离与分母守恒', () 
     `2026-12-12T10:00:11Z proactive:outcome {"sessionId":"${sid}","step":20,"outcome":"gated","usage":{"inputTokens":90,"outputTokens":10,"totalTokens":100}}`,
     `2026-12-12T10:01:00Z final-review:start {"sessionId":"${sid}","turn":1}`,
     `2026-12-12T10:01:01Z final-review:outcome {"sessionId":"${sid}","turn":1,"outcome":"partial","usage":{"inputTokens":200,"outputTokens":30,"totalTokens":230}}`,
-    `2026-12-12T10:02:00Z audit:delivered {"sessionId":"${sid}","turn":2}`,
+    `2026-12-12T10:02:00Z audit:start {"sessionId":"${sid}","turn":2}`,
+    `2026-12-12T10:02:01Z audit:delivered {"sessionId":"${sid}","turn":2}`,
   ].join('\n')
 
   const out = advisorOutcome(notifications, sid, diag)
   assert.equal(out.byChannel.proactive.initiated, 2)
   assert.equal(out.byChannel.proactive.delivered, 1)
   assert.equal(out.byChannel.proactive.gated, 1)
+  assert.equal(out.byChannel.proactive.unresolved, 0)
   assert.equal(out.byChannel.finalReview.initiated, 1)
   assert.equal(out.byChannel.finalReview.delivered, 1)
   assert.equal(out.byChannel.finalReview.partial, 1)
+  assert.equal(out.byChannel.finalReview.unresolved, 0)
+  assert.equal(out.byChannel.audit.initiated, 1)
   assert.equal(out.byChannel.audit.delivered, 1)
+  assert.equal(out.byChannel.audit.unresolved, 0)
   assert.equal(out.gated, 1)
   assert.equal(out.partial, 1)
   assert.equal(out.delivered, 3)
   assert.equal(out.initiated, 4)
+  assert.equal(out.unresolved, 0)
+  assert.equal(out.unmatchedOutcomes, 0)
+  assert.equal(out.conservationOk, true, '四通道全部满足 initiated === outcomeSum 真守恒')
   assert.equal(out.usage.totalTokens, 450)
   assert.equal(out.usageKnown, true)
 })
@@ -369,5 +377,108 @@ test('summarize 核算缺价覆盖率、结束原因与双账本，移除跨模�
   assert.equal(summary.verdict.advisorTokens.flashAdvisor, 900)
   assert.equal(summary.verdict.endedReasons.flashAdvisor.budget_timeout, 1)
   assert.equal(summary.verdict.endedReasons.strong.turn_end, 1)
+  assert.equal(summary.verdict.ledgers.advisorQuota, 'absent', '双账本必须明示配额账缺席')
   assert.equal('breakevenMultiplierVsFlash' in summary.verdict, false, '不得再用跨模型 token 比当盈亏线')
+})
+
+test('P0-5 回归：真实 buildAuditStatusMessage 仅失败回放归属 audit 通道且 delivered=0', () => {
+  const sid = 's-audit-only-fail'
+  const failMsg = buildAuditStatusMessage({
+    route: 'antigravity/gemini-4-neon',
+    kind: 'timeout',
+    text: 'the advisor call timed out.',
+  })
+  const notifications = [
+    frame(sid, { type: 'user/message', data: failMsg }),
+  ]
+  const diag = [
+    `2026-12-12T12:00:00Z audit:start {"sessionId":"${sid}","turn":1}`,
+    `2026-12-12T12:00:10Z audit:finished {"sessionId":"${sid}","turn":1,"terminal":"timeout","reason":"timed out"}`,
+  ].join('\n')
+
+  const out = advisorOutcome(notifications, sid, diag)
+  assert.equal(out.delivered, 0, '仅失败时 delivered 必须为 0')
+  assert.equal(out.byChannel.audit.initiated, 1)
+  assert.equal(out.byChannel.audit.failed, 1)
+  assert.equal(out.byChannel.audit.failureNotices, 1, 'audit 失败行必须归属 audit 通道')
+  assert.equal(out.byChannel.finalReview.failureNotices, 0, '不得误归到 finalReview 通道')
+  assert.equal(out.conservationOk, true)
+})
+
+test('P0-5 回归：真守恒校验把差额放进 unresolved/unmatchedOutcomes，不再用 Math.max 垫平', () => {
+  const sid = 's-unreconciled'
+  const diag = [
+    `2026-12-12T12:00:00Z proactive:start {"sessionId":"${sid}","step":10}`,
+    // 故意缺少 proactive:outcome → unresolved=1
+    `2026-12-12T12:01:00Z audit:delivered {"sessionId":"${sid}","turn":2}`,
+    // 故意缺少 audit:start → unmatchedOutcomes=1（initiated 保持 0，不垫成 1）
+  ].join('\n')
+  const out = advisorOutcome([], sid, diag)
+  assert.equal(out.byChannel.proactive.initiated, 1)
+  assert.equal(out.byChannel.proactive.unresolved, 1)
+  assert.equal(out.byChannel.audit.initiated, 0)
+  assert.equal(out.byChannel.audit.unmatchedOutcomes, 1)
+  assert.equal(out.unresolved, 1)
+  assert.equal(out.unmatchedOutcomes, 1)
+  assert.equal(out.conservationOk, false)
+})
+
+test('P0-5 回归：savingRateVsStrong 校验样本量 n、任务对齐与顾问成本，按均值比较', () => {
+  const baseStrong = {
+    task: 'T1', arm: 'strong', rep: 1, model: 'deepseek-v4-pro', turnEnded: true, endedReason: 'turn_end',
+    durationMs: 10000, usage: { totalTokens: 1000, calls: 1 }, costCny: 0.10,
+    advisor: { initiated: 0, delivered: 0 }, grade: { passed: true, truncated: false },
+  }
+  // 1) 样本量不等 → 不得给出误导性 savingRateVsStrong
+  const unequal = summarize([
+    { ...baseStrong },
+    { ...baseStrong, rep: 2 },
+    { ...baseStrong, arm: 'flash-advisor', costCny: 0.02, advisorCostCny: 0.01, advisor: { initiated: 1, delivered: 1 } },
+  ])
+  assert.equal(unequal.verdict.savingRateVsStrong, undefined)
+  assert.equal(unequal.verdict.costComparisonStatus.advisorVsStrong, 'unequal_sample_size')
+
+  // 2) 有顾问调用但缺顾问成本 → 不得把顾问成本当 0 算出虚假节省率
+  const missingAdvCost = summarize([
+    { ...baseStrong },
+    { ...baseStrong, arm: 'flash-advisor', costCny: 0.02, advisor: { initiated: 1, delivered: 1 } },
+  ])
+  assert.equal(missingAdvCost.verdict.savingRateVsStrong, undefined)
+  assert.equal(missingAdvCost.verdict.costComparisonStatus.advisorVsStrong, 'missing_main_or_advisor_cost')
+
+  // 3) 样本对齐且均含顾问成本 → 按单次运行总成本均值计算：(0.02+0.03) vs 0.10 → 节省 50%
+  const valid = summarize([
+    { ...baseStrong },
+    { ...baseStrong, arm: 'flash-advisor', costCny: 0.02, advisorCostCny: 0.03, advisor: { initiated: 1, delivered: 1 } },
+  ])
+  assert.ok(Math.abs(valid.verdict.savingRateVsStrong - 0.5) < 1e-9)
+  assert.ok(Math.abs(valid.verdict.costRatioAdvisorVsStrong - 0.5) < 1e-9)
+})
+
+test('P0-5 回归：错误/中止结束不得判 PASS；旧记录缺结束原因标 unknown 而非 budget_timeout', () => {
+  const sid = 's-end'
+  assert.equal(classifyTurnEnd([
+    frame(sid, { type: 'turn/end', data: { reason: 'error', error: 'upstream_500' } }),
+  ], sid).endedNormally, false)
+  assert.equal(classifyTurnEnd([
+    frame(sid, { type: 'turn/end', data: { aborted: true } }),
+  ], sid).endedReason, 'turn_aborted')
+  assert.equal(classifyTurnEnd([
+    frame(sid, { type: 'turn/end', data: { reason: 'max_steps' } }),
+  ], sid).endedNormally, false)
+  assert.equal(classifyTurnEnd([
+    frame(sid, { type: 'turn/end', data: {} }),
+  ], sid).endedNormally, true)
+
+  const legacy = summarize([
+    {
+      task: 'T9', arm: 'flash', rep: 1, model: 'deepseek-v4.1-flash',
+      // 旧记录缺 endedReason 且无 turnEnded / initError
+      usage: { totalTokens: 500, calls: 1 }, costCny: 0.01,
+      advisor: { initiated: 0, delivered: 0 }, grade: { passed: false, truncated: false },
+    },
+  ])
+  assert.equal(legacy.rows[0].endedReason, 'unknown', '旧记录缺字段必须标 unknown，不得臆断为 budget_timeout')
+  assert.equal(legacy.verdict.endedReasons.flash.unknown, 1)
+  assert.equal(legacy.verdict.endedReasons.flash.budget_timeout, undefined)
 })

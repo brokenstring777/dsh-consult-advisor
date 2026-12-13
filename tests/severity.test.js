@@ -505,7 +505,7 @@ test('打回率前后对比：门限只减少低严重度带来的打扰，其�
   )
 })
 
-test('报告：audit 审阅行上的用户显式忽略也计入 userIgnored 与 audit.ignored，不污染 advice 采纳分母', () => {
+test('报告：audit 审阅行上的用户显式忽略单列于 audit.ignored，不污染 advice 采纳对象（JSON 与 Markdown 同口径）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'advisor-report-audit-ignore-'))
   try {
     const file = join(dir, 'decisions.jsonl')
@@ -517,11 +517,12 @@ test('报告：audit 审阅行上的用户显式忽略也计入 userIgnored 与 
     const stdout = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file, '--json'], { encoding: 'utf8' })
     const data = JSON.parse(stdout)
     assert.equal(data.adoption.total, 0, 'audit 决策不进入 advice 采纳分母')
-    assert.equal(data.adoption.userIgnored, 1, 'audit 行上的显式忽略必须计入总显式忽略数')
+    assert.equal(data.adoption.userIgnored, 0, 'adoption.userIgnored 与采纳分母同口径，不混入 audit 忽略')
     assert.equal(data.audit.ignored, 1, 'audit 汇总必须单列用户显式忽略数')
-    assert.equal(data.adoption.breakdown.none, 0, '未采纳明细不含 audit 行，避免 0 含 1 的自相矛盾')
+    assert.equal(data.userIgnoredTotal, 1, '全通道总忽略数单独统计')
+    assert.equal(data.adoption.breakdown.none, 0, '未采纳明细不含 audit 行，JSON 与 Markdown 完全一致')
     const markdown = execFileSync(process.execPath, [REPORT_SCRIPT, '--log', file], { encoding: 'utf8' })
-    assert.ok(markdown.includes('用户显式忽略 | 1'))
+    assert.ok(markdown.includes('用户显式忽略 | 0'))
     assert.ok(markdown.includes('用户显式忽略 1'))
   } finally {
     rmSync(dir, { recursive: true, force: true })

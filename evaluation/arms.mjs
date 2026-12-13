@@ -7,10 +7,11 @@
  *    放在工作区之外，主模型看不到它；跑完回合才执行，exit 0 才算 Pass。
  *    （旧的 rubric 评的是**顾问的回答文本**，测的是顾问质量，不是任务成败。）
  *
- * 2. 双账本、绝不混加：
- *      - 主模型侧（计费）：四桶 token（uncachedInput / cacheRead / cacheWrite /
- *        output）× creditMultiplier = credits；
- *      - 顾问侧（订阅配额）：调用次数与顾问 token，单独列出，不折成钱。
+ * 2. 双账本（配额账当前缺席）、绝不混加：
+ *      - 账本 1（主模型计费）：四桶 token（uncachedInput / cacheRead / cacheWrite /
+ *        output）与公开价目表估算 CNY（缺价则记 null，不做 creditMultiplier credits 折算）；
+ *      - 账本 2（顾问物理量）：调用次数与顾问 token，单独列出，不折成钱；
+ *      - 订阅配额消耗百分比账本当前缺席，已在汇总结果中显式标注。
  *
  * 3. 每臂独立：全新 sessionId + 全新工作区副本 + 独立 fixture 目录。
  *    臂内顺序按题目轮换，避免「同模型连跑蹭到前缀缓存」的单向偏差。
@@ -27,7 +28,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, 
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { advisorOutcome, summarize } from './arms-metrics.mjs'
+import { advisorOutcome, classifyTurnEnd, summarize } from './arms-metrics.mjs'
 import { unwrapToolCall } from '../src/conversation.js'
 
 const args = process.argv.slice(2)
@@ -164,31 +165,6 @@ function readBuiltinPrices() {
 
 /** 已读到的价目表（懒加载一次）。 */
 let PRICES = null
-
-/**
- * 读 profile 补丁层里的 creditMultiplier（站点口径的相对倍率）。
- *
- * 它不是钱，但它是**同站同表**下的相对权重：flash ×0.11 vs deepseek-v4-pro ×0.51，
- * 比值 4.64 就是同站内两者的相对成本系数。用来回答「强模型贵几倍」这个问题。
- *
- * @param {string} modelId 模型 id。
- * @returns {number|undefined} 倍率。
- */
-function multiplierOf(modelId) {
-  try {
-    const patch = readFileSync(join(PROFILE_DIR, 'cordis.patch.yml'), 'utf8')
-    const lines = patch.split(/\r?\n/)
-    const escaped = modelId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    for (let i = 0; i < lines.length; i += 1) {
-      if (!new RegExp(`^\\s+- id: ${escaped}\\s*$`).test(lines[i])) continue
-      for (let j = i + 1; j < Math.min(i + 12, lines.length); j += 1) {
-        const m = /creditMultiplier:\s*([0-9.]+)/.exec(lines[j])
-        if (m) return Number(m[1])
-      }
-    }
-  } catch { /* 读不到就返回 undefined */ }
-  return undefined
-}
 
 /**
  * 计价：按 run 发生时刻落在哪个时段档取价。
@@ -357,18 +333,17 @@ async function runArm(arm, task, workspace) {
   const toolCalls = toolCallsOf(notifications, sessionId)
   const stuckNudges = stuckNudgesOf(notifications, sessionId)
 
-  const multiplier = multiplierOf(arm.model)
   const band = bandOf(started)
   const catalogKey = arm.model === 'deepseek-v4-pro' ? 'pro' : 'flash'
   const prices = PRICES ??= readBuiltinPrices()
   const priceBand = prices === undefined ? undefined : prices[catalogKey]?.[band]
   const costCny = priceCost(usage, priceBand)
 
-  const endedReason = ended ? 'turn_end' : (initError ? 'init_error' : 'budget_timeout')
+  const { turnEnded, endedReason } = classifyTurnEnd(notifications, sessionId, initError)
 
   return {
     sessionId,
-    turnEnded: ended,
+    turnEnded,
     endedReason,
     initError,
     durationMs: Date.now() - started,
@@ -376,7 +351,6 @@ async function runArm(arm, task, workspace) {
     costCny,
     band,
     catalogKey,
-    multiplier,
     advisor,
     toolCalls,
     stuckNudges,
@@ -584,14 +558,14 @@ async function main() {
       run = await runArm(arm, task, workspace)
     } catch (error) {
       console.error(`  arm failed: ${String(error)}`)
-      run = { sessionId: '', turnEnded: false, initError: String(error), durationMs: 0, usage: null, costCny: undefined, advisor: { calls: 0, results: 0, initiated: 0, contractDropped: 0, gateBlocked: 0, failed: 0, delivered: 0, noConcerns: 0 }, toolCalls: { names: [], count: 0 }, assistantText: '' }
+      run = { sessionId: '', turnEnded: false, endedReason: 'init_error', initError: String(error), durationMs: 0, usage: null, costCny: undefined, advisor: { calls: 0, results: 0, initiated: 0, contractDropped: 0, gateBlocked: 0, failed: 0, delivered: 0, noConcerns: 0 }, toolCalls: { names: [], count: 0 }, assistantText: '' }
     }
 
     const graded = await grade(task.id, workspace)
-    // 截断的回合**不得判 PASS**：回合没收敛时工作区可能处于半成品状态，
-    // 隐藏脚本却能通过 —— 这会造出「假 PASS」。实测（2026-12-08 T1）F0 与 S0
-    // 都被 900s 预算截断，却双双被判 PASS，整组对照数据作废。
-    const truncated = run.turnEnded !== true
+    // 非正常结束（预算超时截断、超步数、错误或中止）一律不得判 PASS：
+    // 回合未正常收敛时工作区可能处于半成品或异常状态，隐藏脚本通过也会造出「假 PASS」。
+    const endedNormally = run.endedReason === 'turn_end'
+    const truncated = !endedNormally
     const record = {
       task: task.id,
       arm: arm.id,
@@ -603,9 +577,10 @@ async function main() {
       advisorArm: arm.advisor,
       ...run,
       grade: {
-        passed: graded.passed && !truncated,
+        passed: graded.passed && endedNormally,
         rawPassed: graded.passed,
         truncated,
+        endedReason: run.endedReason,
         exitCode: graded.exitCode,
         output: graded.output.slice(0, 4000),
       },
@@ -613,9 +588,9 @@ async function main() {
     records.push(record)
     appendFileSync(OUT_PATH, JSON.stringify(record) + '\n')
 
-    console.log(`  turnEnded=${run.turnEnded} advisor(init=${run.advisor?.initiated ?? 0}, ok=${run.advisor?.delivered ?? 0}, drop=${run.advisor?.contractDropped ?? 0}, gate=${run.advisor?.gateBlocked ?? 0}, nc=${run.advisor?.noConcerns ?? 0}) tools=${run.toolCalls?.count ?? 0}`)
+    console.log(`  turnEnded=${run.turnEnded} endedReason=${run.endedReason} advisor(init=${run.advisor?.initiated ?? 0}, ok=${run.advisor?.delivered ?? 0}, drop=${run.advisor?.contractDropped ?? 0}, gate=${run.advisor?.gateBlocked ?? 0}, nc=${run.advisor?.noConcerns ?? 0}) tools=${run.toolCalls?.count ?? 0}`)
     console.log(`  tokens=${run.usage?.totalTokens ?? 'n/a'} cost=${run.costCny?.toFixed(4) ?? 'n/a'} CNY (${run.band ?? '-'}) duration=${Math.round((run.durationMs ?? 0) / 1000)}s`)
-    console.log(`  GRADE: ${record.grade.passed ? 'PASS' : 'FAIL'}${truncated ? ' (回合被预算截断，不计通过)' : ''}`)
+    console.log(`  GRADE: ${record.grade.passed ? 'PASS' : 'FAIL'}${truncated ? ` (非正常结束: ${run.endedReason}，不计通过)` : ''}`)
     if (!graded.passed) console.log(graded.output.split('\n').filter(l => l.startsWith('FAIL')).join('\n'))
 
     try { rmSync(workspace, { recursive: true, force: true }) } catch { /* best effort */ }

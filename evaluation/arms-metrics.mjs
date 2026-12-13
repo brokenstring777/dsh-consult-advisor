@@ -133,49 +133,68 @@ function parseToolFailureProse(text) {
 
 /**
  * 识别 `plugin:consult-advisor` notice 消息的真实类别，防止把失败行计成送达。
+ *
+ * 判定顺序：优先读结构化 `source.channel` 与 `source.outcome`，其次兼容旧事件里固定的英文
+ * `source.summary` 前缀与 `outcome=` 字段，绝不依赖脆弱的正文大小写启发式。
  * @param {object} event 会话事件。
  * @returns {{channel: 'finalReview'|'proactive'|'audit', kind: 'advice'|'partial'|'failure'|'incomplete'|'disposition', decisionId: string}|undefined}
  */
 function classifyAdvisorNotice(event) {
   const source = event?.data?.source
   if (source?.kind !== 'plugin:consult-advisor') return undefined
+  const sourceChannel = typeof source.channel === 'string' ? source.channel.trim() : ''
+  const sourceOutcome = typeof source.outcome === 'string' ? source.outcome.trim() : ''
   const summary = typeof source.summary === 'string' ? source.summary : ''
   const decisionId = typeof source.decisionId === 'string' ? source.decisionId : ''
   const text = (event.data?.content ?? []).map(b => b.text ?? '').join('').trimStart()
 
-  // 1) audit 通道消息（优先看 summary 机器标记，再看正文）。
-  if (summary.includes('outcome=disposition')) {
-    return { channel: 'audit', kind: 'disposition', decisionId }
-  }
-  if (summary.includes('outcome=audit_incomplete')) {
-    return { channel: 'audit', kind: 'incomplete', decisionId }
-  }
-  if (summary.includes('outcome=audit')) {
+  // 1) audit 通道消息：优先结构化 source.channel / source.outcome，兼容旧事件固定机器前缀。
+  const isAuditChannel = sourceChannel === 'audit'
+    || summary.startsWith('Advisor independent audit')
+    || sourceOutcome === 'audit'
+    || sourceOutcome === 'audit_incomplete'
+    || sourceOutcome === 'disposition'
+    || summary.includes('outcome=audit')
+    || summary.includes('outcome=disposition')
+  if (isAuditChannel) {
+    if (sourceOutcome === 'disposition' || summary.includes('outcome=disposition')) {
+      return { channel: 'audit', kind: 'disposition', decisionId }
+    }
+    if (sourceOutcome === 'audit_incomplete' || summary.includes('outcome=audit_incomplete')) {
+      return { channel: 'audit', kind: 'incomplete', decisionId }
+    }
+    if (sourceOutcome === 'failed' || summary.includes('outcome=failed') || text.includes('<failure kind=')) {
+      return { channel: 'audit', kind: 'failure', decisionId }
+    }
     return { channel: 'audit', kind: 'advice', decisionId }
   }
-  if (summary.includes('outcome=failed') && (text.includes('Independent audit') || text.includes('[audit'))) {
-    return { channel: 'audit', kind: 'failure', decisionId }
-  }
 
-  // 2) proactive 通道消息（先判失败，再判建议/局部建议）。
-  if (summary.startsWith('Advisor patrol failed') || text.startsWith('[Advisor patrol failed')) {
-    return { channel: 'proactive', kind: 'failure', decisionId }
-  }
-  if (summary.startsWith('Advisor partial review') || text.startsWith('[Advisor partial review · proactive check')) {
-    return { channel: 'proactive', kind: 'partial', decisionId }
-  }
-  if (summary.startsWith('Advisor reviewed') || text.startsWith('[Advisor reviewed · proactive check')) {
+  // 2) proactive 通道消息（优先结构化 channel/outcome，再兼容旧 summary/text 前缀）。
+  const isProactiveChannel = sourceChannel === 'proactive'
+    || summary.startsWith('Advisor patrol')
+    || summary.startsWith('Advisor partial review')
+    || summary.startsWith('Advisor reviewed')
+    || text.startsWith('[Advisor patrol')
+    || text.startsWith('[Advisor partial review · proactive check')
+    || text.startsWith('[Advisor reviewed · proactive check')
+  if (isProactiveChannel) {
+    if (sourceOutcome === 'failed' || summary.startsWith('Advisor patrol failed') || text.startsWith('[Advisor patrol failed')) {
+      return { channel: 'proactive', kind: 'failure', decisionId }
+    }
+    if (sourceOutcome === 'partial' || summary.startsWith('Advisor partial review') || text.startsWith('[Advisor partial review · proactive check')) {
+      return { channel: 'proactive', kind: 'partial', decisionId }
+    }
     return { channel: 'proactive', kind: 'advice', decisionId }
   }
 
   // 3) finalReview 通道消息：`<failure kind=` 或 `outcome=failed` 绝不能计成 delivered。
-  if (summary.includes('outcome=failed') || text.includes('<failure kind=')) {
+  if (sourceOutcome === 'failed' || summary.includes('outcome=failed') || text.includes('<failure kind=')) {
     return { channel: 'finalReview', kind: 'failure', decisionId }
   }
-  if (summary.includes('outcome=partial') || text.includes('[Partial review:')) {
+  if (sourceOutcome === 'partial' || summary.includes('outcome=partial') || text.includes('[Partial review:')) {
     return { channel: 'finalReview', kind: 'partial', decisionId }
   }
-  if (summary.startsWith('Advisor review (') || text.startsWith('<advisor-review>')) {
+  if (sourceChannel === 'finalReview' || sourceOutcome === 'advice' || summary.startsWith('Advisor review (') || text.startsWith('<advisor-review>')) {
     return { channel: 'finalReview', kind: 'advice', decisionId }
   }
   return undefined
@@ -213,6 +232,8 @@ function emptyChannel(kind = 'tool') {
       failed: 0,
       delivered: 0,
       incomplete: 0,
+      unresolved: 0,
+      unmatchedOutcomes: 0,
       dispositions: 0,
       failureNotices: 0,
     }
@@ -227,6 +248,8 @@ function emptyChannel(kind = 'tool') {
       partial: 0,
       noConcerns: 0,
       gated: 0,
+      unresolved: 0,
+      unmatchedOutcomes: 0,
       failureNotices: 0,
       failureNoticesMerged: 0,
     }
@@ -238,6 +261,26 @@ function emptyChannel(kind = 'tool') {
     failed: 0,
     delivered: 0,
     partial: 0,
+    unresolved: 0,
+    unmatchedOutcomes: 0,
+  }
+}
+
+/**
+ * 真守恒对账：不再用 `Math.max` 向上垫平 `initiated` 来伪造守恒。
+ * - 发起多于结局 → 差额进 `unresolved`（已发起但未观测到终态）；
+ * - 结局多于发起 → 差额进 `unmatchedOutcomes`（如缺 `*:start` 日志）；
+ * 严格满足 `initiated + unmatchedOutcomes === outcomeSum + unresolved`。
+ * @param {object} ch 单通道桶。
+ * @param {number} outcomeSum 该通道互斥终态之和。
+ */
+function reconcileChannel(ch, outcomeSum) {
+  if (ch.initiated >= outcomeSum) {
+    ch.unresolved = ch.initiated - outcomeSum
+    ch.unmatchedOutcomes = 0
+  } else {
+    ch.unresolved = 0
+    ch.unmatchedOutcomes = outcomeSum - ch.initiated
   }
 }
 
@@ -417,6 +460,8 @@ export function advisorOutcome(notifications, sessionId, diagText = '') {
       } else if (data.outcome === 'no_concerns') finalReview.noConcerns += 1
       else if (data.outcome === 'gated') finalReview.gated += 1
       usage = mergeUsage(usage, data.usage)
+    } else if (tag === 'audit:start') {
+      audit.initiated += 1
     } else if (tag === 'audit:delivered') {
       auditDiagDelivered += 1
     } else if (tag === 'audit:disposition') {
@@ -449,24 +494,21 @@ export function advisorOutcome(notifications, sessionId, diagText = '') {
   if (toolResults === 0 && diagBudgetBlocked > 0 && tool.gateBlocked === 0) {
     tool.gateBlocked += diagBudgetBlocked
   }
-  tool.initiated = Math.max(
-    tool.initiated,
-    tool.delivered + tool.contractDropped + tool.gateBlocked + tool.failed,
-  )
+  reconcileChannel(tool, tool.delivered + tool.contractDropped + tool.gateBlocked + tool.failed)
 
   proactive.delivered = Math.max(proactiveNoticeCount, proactiveDiagDelivered)
   proactive.partial = Math.max(proactive.partial, proactiveNoticePartial)
   proactive.failureNotices = proactiveFailureNoticeCount
-  proactive.initiated = Math.max(
-    proactive.initiated,
+  reconcileChannel(
+    proactive,
     proactive.delivered + proactive.noConcerns + proactive.gated + proactive.contractDropped + proactive.gateBlocked + proactive.failed,
   )
 
   finalReview.delivered = Math.max(finalReviewNoticeCount, finalReviewDiagDelivered)
   finalReview.partial = Math.max(finalReview.partial, finalReviewNoticePartial)
   finalReview.failureNotices = finalReviewFailureNoticeCount
-  finalReview.initiated = Math.max(
-    finalReview.initiated,
+  reconcileChannel(
+    finalReview,
     finalReview.delivered + finalReview.noConcerns + finalReview.gated + finalReview.contractDropped + finalReview.gateBlocked + finalReview.failed,
   )
 
@@ -474,8 +516,8 @@ export function advisorOutcome(notifications, sessionId, diagText = '') {
   audit.incomplete = Math.max(audit.incomplete, auditNoticeIncomplete)
   audit.dispositions = Math.max(auditNoticeDisposition, auditDiagDispositions)
   audit.failureNotices = auditNoticeFailure
-  audit.initiated = Math.max(
-    audit.initiated,
+  reconcileChannel(
+    audit,
     audit.delivered + audit.incomplete + audit.contractDropped + audit.gateBlocked + audit.failed,
   )
 
@@ -487,6 +529,9 @@ export function advisorOutcome(notifications, sessionId, diagText = '') {
   const partial = tool.partial + proactive.partial + finalReview.partial
   const noConcerns = proactive.noConcerns + finalReview.noConcerns
   const gated = proactive.gated + finalReview.gated
+  const unresolved = tool.unresolved + proactive.unresolved + finalReview.unresolved + audit.unresolved
+  const unmatchedOutcomes = tool.unmatchedOutcomes + proactive.unmatchedOutcomes + finalReview.unmatchedOutcomes + audit.unmatchedOutcomes
+  const conservationOk = unresolved === 0 && unmatchedOutcomes === 0
   const failureNotices = proactive.failureNotices + finalReview.failureNotices + audit.failureNotices
   const failureNoticesMerged = proactive.failureNoticesMerged + finalReview.failureNoticesMerged
 
@@ -509,6 +554,9 @@ export function advisorOutcome(notifications, sessionId, diagText = '') {
     partial,
     noConcerns,
     gated,
+    unresolved,
+    unmatchedOutcomes,
+    conservationOk,
     failureNotices,
     failureNoticesMerged,
     byChannel: { tool, proactive, finalReview, audit },
@@ -554,6 +602,123 @@ function hasPricedCost(record) {
 }
 
 /**
+ * 计算单次运行的**含顾问总成本（CNY）**。
+ * 只要该次运行发起过顾问调用，就必须具备已知的 `advisorCostCny`，绝不把订阅配额/无价顾问当成 0 元。
+ * @param {object} record 单条运行记录。
+ * @returns {number|undefined} 含顾问总成本；缺主模型价或顾问价时返回 undefined。
+ */
+function totalCostOfRecord(record) {
+  if (!hasPricedCost(record)) return undefined
+  const calls = record?.advisor?.initiated ?? record?.advisor?.calls ?? 0
+  if (calls <= 0) return record.costCny
+  if (typeof record?.advisorCostCny === 'number' && Number.isFinite(record.advisorCostCny) && record.advisorCostCny >= 0) {
+    return record.costCny + record.advisorCostCny
+  }
+  return undefined
+}
+
+/**
+ * 从会话事件流判定真实结束原因：错误、中止或超限结束绝不能算正常 `turn_end`。
+ * @param {object[]} notifications 通知帧。
+ * @param {string} sessionId 会话 id。
+ * @param {string|null} [initError=null] 启动/请求期异常。
+ * @returns {{turnEnded: boolean, endedReason: string, endedNormally: boolean}} 结束状态与原因。
+ */
+export function classifyTurnEnd(notifications, sessionId, initError = null) {
+  let turnEndEvent
+  let sawErrorEvent = false
+  let sawAbortEvent = false
+  for (const frame of notifications ?? []) {
+    if (frame.method !== 'session.event' || frame.params?.sessionId !== sessionId) continue
+    const event = frame.params?.event
+    if (event?.type === 'turn/end') turnEndEvent = event
+    else if (event?.type === 'turn/error' || event?.type === 'error') sawErrorEvent = true
+    else if (event?.type === 'turn/aborted' || event?.type === 'turn/cancelled') sawAbortEvent = true
+  }
+  if (turnEndEvent === undefined) {
+    if (initError) return { turnEnded: false, endedReason: 'init_error', endedNormally: false }
+    if (sawAbortEvent) return { turnEnded: false, endedReason: 'turn_aborted', endedNormally: false }
+    if (sawErrorEvent) return { turnEnded: false, endedReason: 'turn_error', endedNormally: false }
+    return { turnEnded: false, endedReason: 'budget_timeout', endedNormally: false }
+  }
+  const data = turnEndEvent.data ?? {}
+  const rawReason = String(data.reason ?? data.stopReason ?? data.finishReason ?? data.status ?? '').toLowerCase()
+  if (data.aborted === true || data.cancelled === true || rawReason === 'aborted' || rawReason === 'cancelled' || rawReason === 'canceled' || sawAbortEvent) {
+    return { turnEnded: true, endedReason: 'turn_aborted', endedNormally: false }
+  }
+  if (data.error !== undefined && data.error !== null && data.error !== false) {
+    return { turnEnded: true, endedReason: 'turn_error', endedNormally: false }
+  }
+  if (rawReason === 'error' || rawReason === 'failed' || sawErrorEvent) {
+    return { turnEnded: true, endedReason: 'turn_error', endedNormally: false }
+  }
+  if (rawReason === 'max_steps' || rawReason === 'step_limit' || rawReason === 'budget_timeout' || rawReason === 'timeout' || data.truncated === true) {
+    return { turnEnded: true, endedReason: rawReason || 'truncated', endedNormally: false }
+  }
+  if (initError) return { turnEnded: true, endedReason: 'init_error', endedNormally: false }
+  return { turnEnded: true, endedReason: 'turn_end', endedNormally: true }
+}
+
+/**
+ * 解析运行结束原因：旧记录缺少 `endedReason` 且无明确证据时标 `unknown`，绝不臆断为 `budget_timeout`。
+ * @param {object} record 单条运行记录。
+ * @returns {string} 结束原因。
+ */
+function resolveEndedReason(record) {
+  if (typeof record?.endedReason === 'string' && record.endedReason !== '') return record.endedReason
+  if (record?.turnEnded === true) return 'turn_end'
+  if (record?.initError) return 'init_error'
+  return 'unknown'
+}
+
+/**
+ * 按同任务分布对齐比较两臂的**单次运行含顾问总成本均值**。
+ * 校验：两臂非空、样本量 n 相等、各任务运行数对齐、且全部运行的主模型与顾问成本均已知。
+ * 任一条件不满足时返回 `undefined` 并给出原因，杜绝误导性节省率。
+ * @param {object[]} records 全量记录。
+ * @param {string} targetArm 实验臂。
+ * @param {string} baseArm 基线臂（strong）。
+ * @returns {{savingRate: number|undefined, costRatio: number|undefined, meanTarget?: number, meanBase?: number, n?: number, reason?: string}}
+ */
+function compareArmTotalCostMean(records, targetArm, baseArm) {
+  const target = records.filter(r => r.arm === targetArm)
+  const base = records.filter(r => r.arm === baseArm)
+  if (target.length === 0 || base.length === 0) {
+    return { savingRate: undefined, costRatio: undefined, reason: 'missing_arm' }
+  }
+  if (target.length !== base.length) {
+    return { savingRate: undefined, costRatio: undefined, reason: 'unequal_sample_size' }
+  }
+  const taskCounts = list => {
+    const map = new Map()
+    for (const row of list) map.set(row.task, (map.get(row.task) ?? 0) + 1)
+    return map
+  }
+  const tMap = taskCounts(target)
+  const bMap = taskCounts(base)
+  if (tMap.size !== bMap.size || [...tMap.entries()].some(([task, count]) => bMap.get(task) !== count)) {
+    return { savingRate: undefined, costRatio: undefined, reason: 'task_set_mismatch' }
+  }
+  const tCosts = target.map(totalCostOfRecord)
+  const bCosts = base.map(totalCostOfRecord)
+  if (tCosts.some(c => c === undefined) || bCosts.some(c => c === undefined)) {
+    return { savingRate: undefined, costRatio: undefined, reason: 'missing_main_or_advisor_cost' }
+  }
+  const meanTarget = tCosts.reduce((sum, c) => sum + c, 0) / target.length
+  const meanBase = bCosts.reduce((sum, c) => sum + c, 0) / base.length
+  if (!(meanBase > 0)) {
+    return { savingRate: undefined, costRatio: undefined, reason: 'zero_base_cost' }
+  }
+  return {
+    savingRate: 1 - meanTarget / meanBase,
+    costRatio: meanTarget / meanBase,
+    meanTarget,
+    meanBase,
+    n: target.length,
+  }
+}
+
+/**
  * 汇总四臂成本、缺价覆盖率、结束原因与四分类顾问口径。
  * @param {object[]} records 记录列表。
  * @returns {object} 汇总结果。
@@ -562,8 +727,7 @@ export function summarize(records) {
   const rows = []
   for (const record of records) {
     const adv = record.advisor ?? {}
-    const endedReason = record.endedReason
-      ?? (record.turnEnded === true ? 'turn_end' : (record.initError ? 'init_error' : 'budget_timeout'))
+    const endedReason = resolveEndedReason(record)
     rows.push({
       task: record.task,
       arm: record.arm,
@@ -622,8 +786,7 @@ export function summarize(records) {
   const endedReasonsOf = (arm) => {
     const counts = {}
     for (const r of records.filter(row => row.arm === arm)) {
-      const reason = r.endedReason
-        ?? (r.turnEnded === true ? 'turn_end' : (r.initError ? 'init_error' : 'budget_timeout'))
+      const reason = resolveEndedReason(r)
       counts[reason] = (counts[reason] ?? 0) + 1
     }
     return counts
@@ -666,10 +829,18 @@ export function summarize(records) {
   const proactiveCov = priceCoverageOf('flash-proactive')
   const strongCov = priceCoverageOf('strong')
 
+  const advisorVsStrong = compareArmTotalCostMean(records, 'flash-advisor', 'strong')
+  const proactiveVsStrong = compareArmTotalCostMean(records, 'flash-proactive', 'strong')
+
   return {
     rows,
     byTask,
     verdict: {
+      ledgers: {
+        mainCost: 'priced_cny_and_tokens',
+        advisorPhysical: 'calls_and_tokens',
+        advisorQuota: 'absent',
+      },
       passRate: {
         flash: passRate('flash'),
         flashAdvisor: passRate('flash-advisor'),
@@ -706,15 +877,13 @@ export function summarize(records) {
         flashProactive: advisorTokensOf('flash-proactive'),
         strong: advisorTokensOf('strong'),
       },
-      savingRateVsStrong: strongCost !== undefined && advisorCost !== undefined && strongCost > 0
-        && strongCov?.missing === 0 && advisorCov?.missing === 0
-        ? 1 - advisorCost / strongCost : undefined,
-      savingRateProactiveVsStrong: strongCost !== undefined && proactiveCost !== undefined && strongCost > 0
-        && strongCov?.missing === 0 && proactiveCov?.missing === 0
-        ? 1 - proactiveCost / strongCost : undefined,
-      costRatioAdvisorVsStrong: strongCost !== undefined && advisorCost !== undefined && strongCost > 0
-        && strongCov?.missing === 0 && advisorCov?.missing === 0
-        ? advisorCost / strongCost : undefined,
+      savingRateVsStrong: advisorVsStrong.savingRate,
+      savingRateProactiveVsStrong: proactiveVsStrong.savingRate,
+      costRatioAdvisorVsStrong: advisorVsStrong.costRatio,
+      costComparisonStatus: {
+        advisorVsStrong: advisorVsStrong.reason ?? 'ok',
+        proactiveVsStrong: proactiveVsStrong.reason ?? 'ok',
+      },
       advisorCalls: {
         flash: advisorCallsOf('flash'),
         flashAdvisor: advisorCallsOf('flash-advisor'),
@@ -740,9 +909,9 @@ export function summarize(records) {
         strong: endedReasonsOf('strong'),
       },
       notes: [
-        '主模型与顾问双账本分开核算：顾问走订阅配额或独立路由时，若无公开单价则费用记为 null/NA 并单列缺价覆盖率，绝不用跨模型 token 比代替盈亏线。',
+        '双账核算（配额账缺席）：账本 1 为主模型四桶 token 与公开单价 CNY 估算；账本 2 为顾问物理调用次数与 token；顾问走订阅配额时配额消耗百分比账本缺席，绝不把顾问成本当 0 元或用跨模型 token 比代替盈亏线。',
+        'savingRateVsStrong 仅在两臂样本量 n 相等、任务分布对齐且主模型与顾问成本均已知时按单次运行总成本均值计算；任一条件缺失即返回 undefined。',
         '同币种盈亏线须满足：(顾问成本 + 额外主模型整合与验证成本) / 同难度主模型单次新增试错边际成本，并与等预算替代臂对比。',
-        '成本仅在 priceCoverage.missing === 0 时汇总同币种对比率；缺失价目表时保留 token 账本并标记价格未知。',
       ],
     },
   }

@@ -6,15 +6,15 @@
  *
  *   - **NO_CONCERNS 率**：顾问说「没问题」的次数 / 成功次数。
  *     这是「打扰率」的另一半——比率越高，说明顾问越倾向于沉默。
- *   - **送达率**：真正交到主模型手里的次数 / 成功次数。
- *     被丢弃（cancelled / superseded）与失败都不算送达。
- *     收尾审阅通道经过严重度门限：低严重度 findings 会被静默丢弃，
- *     因此这里按**实际有没有打回**计，而不是按「顾问有没有说话」计。
+ *   - **送达率**：真正交到主模型手里且未发生 `delivery=failed` 的次数 / 发起调用次数（不含未派发早退）。
+ *     被丢弃（cancelled / superseded）、提交失败与未成功均不算送达。
+ *     收尾复核通道经过严重度门限：低严重度 findings 会被静默丢弃，
+ *     因此这里按**实际有没有打回且成功提交**计，而不是按「顾问有没有说话」计。
  *   - **严重度分布**：各档 finding 的条数，以及**因低严重度被丢弃的条数**
  *     （这是「打扰率下降」的直接证据）。
  *   - **p50 / p90 时延**：从发起请求到拿到结局的毫秒分布。
- *   - **单建议成本**：平均每次成功咨询消耗的 token（顾问侧）。
- *   - **终审增量**：交付前审阅这条通道贡献了多少次成功咨询与多少 token。
+ *   - **单建议成本**：已送达且已知用量的建议之 token 总和 / 已送达且已知用量的次数（分子分母同口径）。
+ *   - **终审增量**：收尾复核这条通道贡献了多少次成功咨询与多少 token。
  *
  * 用法：
  *   node scripts/report.mjs                       # 读默认路径的决策日志
@@ -109,6 +109,15 @@ export function summarize(records) {
     if (typeof record?.id !== 'string') continue
     responseById.set(record.id, record.response)
   }
+  // delivery=failed 且未收到 confirmed 的决策 id：实际未送达主模型，必须从送达计数与采纳分母扣除。
+  const confirmedDeliveryIds = new Set()
+  const failedDeliveryIds = new Set()
+  for (const record of deliveries) {
+    if (typeof record?.id !== 'string' || record.id === '') continue
+    if (record.state === 'confirmed') confirmedDeliveryIds.add(record.id)
+    else if (record.state === 'failed') failedDeliveryIds.add(record.id)
+  }
+  for (const id of confirmedDeliveryIds) failedDeliveryIds.delete(id)
 
   const makeBucket = () => ({
     calls: 0,
@@ -130,6 +139,7 @@ export function summarize(records) {
   const byProtocol = new Map()
   const durations = []
   let succeeded = 0
+  let dispatchedCalls = 0
   let earlyExits = 0
   let legacyDefault = 0
   let nudgeInjectedDecisions = 0
@@ -137,7 +147,9 @@ export function summarize(records) {
   let noConcerns = 0
   let rawAdvice = 0
   let delivered = 0
+  let deliveredKnownTokens = 0
   let deliveredWithKnownUsage = 0
+  let deliveryFailedDeducted = 0
   let gated = 0
   let totalTokens = 0
   let usageUnknown = 0
@@ -180,6 +192,7 @@ export function summarize(records) {
       protoBucket.calls += 1
     }
     if (decision.dispatched === false) earlyExits += 1
+    else dispatchedCalls += 1
     if (decision.compat === 'legacy_default') legacyDefault += 1
     if (decision.nudgeExposure === 'injected') nudgeInjectedDecisions += 1
     else if (decision.nudgeExposure === 'candidate_only') nudgeCandidateOnlyDecisions += 1
@@ -197,6 +210,8 @@ export function summarize(records) {
       if (stratBucket) stratBucket.succeeded += 1
       if (protoBucket) protoBucket.succeeded += 1
       const outcome = decision.outcome
+      const deliveryFailed = typeof decision.id === 'string' && decision.id !== '' && failedDeliveryIds.has(decision.id)
+      const knownTokens = decision.usageUnknown !== true && Number.isFinite(decision.tokens)
       if (outcome === 'no_concerns') {
         noConcerns += 1
         bucket.noConcerns += 1
@@ -218,9 +233,16 @@ export function summarize(records) {
         bucket.audit += 1
         if (stratBucket) stratBucket.audit += 1
         if (protoBucket) protoBucket.audit += 1
-        if (channel === 'audit') auditSummary.delivered += 1
-        delivered += 1
-        if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
+        if (deliveryFailed) {
+          deliveryFailedDeducted += 1
+        } else {
+          if (channel === 'audit') auditSummary.delivered += 1
+          delivered += 1
+          if (knownTokens) {
+            deliveredWithKnownUsage += 1
+            deliveredKnownTokens += decision.tokens
+          }
+        }
       } else if (outcome === 'partial') {
         bucket.partial += 1
         bucket.advice += 1
@@ -232,15 +254,29 @@ export function summarize(records) {
           protoBucket.partial += 1
           protoBucket.advice += 1
         }
-        delivered += 1
-        if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
+        if (deliveryFailed) {
+          deliveryFailedDeducted += 1
+        } else {
+          delivered += 1
+          if (knownTokens) {
+            deliveredWithKnownUsage += 1
+            deliveredKnownTokens += decision.tokens
+          }
+        }
       } else {
         bucket.advice += 1
         if (stratBucket) stratBucket.advice += 1
         if (protoBucket) protoBucket.advice += 1
         if (isDelivered(decision)) {
-          delivered += 1
-          if (decision.usageUnknown !== true) deliveredWithKnownUsage += 1
+          if (deliveryFailed) {
+            deliveryFailedDeducted += 1
+          } else {
+            delivered += 1
+            if (knownTokens) {
+              deliveredWithKnownUsage += 1
+              deliveredKnownTokens += decision.tokens
+            }
+          }
         }
       }
       // 「原始 advice 率」按顾问自己的 verdict 算：门限不会把这份数字美化。
@@ -297,8 +333,9 @@ export function summarize(records) {
 
   durations.sort((a, b) => a - b)
 
-  // 采纳统计：统计真正交回主模型的「有建议」记录（含 partial 已注入可用意见；audit 走独立的处置回执口径，
-  // 但用户在 audit 审阅行点「忽略」同样计入 userIgnored 与 audit.ignored）。
+  // 采纳统计：统计真正交回主模型（且未 delivery=failed）的「有建议」记录（含 partial）；
+  // audit 走独立的处置回执口径，其忽略数单列在 `audit.ignored`，不混入 `adoption.userIgnored`，
+  // 保证 JSON 与 Markdown 中采纳分母、未采纳数与忽略数口径完全一致。
   let adviceTotal = 0
   let adopted = 0
   let userIgnored = 0
@@ -308,14 +345,15 @@ export function summarize(records) {
   let ignoredButInferredAdopted = 0
   const responseBreakdown = { write: 0, rewrite: 0, none: 0 }
   for (const decision of decisions) {
+    const deliveryFailed = typeof decision.id === 'string' && decision.id !== '' && failedDeliveryIds.has(decision.id)
     if (decision.outcome === 'audit') {
-      if (ignoredDecisionIds.has(decision.id)) {
-        userIgnored += 1
+      if (!deliveryFailed && ignoredDecisionIds.has(decision.id)) {
         auditSummary.ignored += 1
       }
       continue
     }
     if (decision.outcome !== 'advice' && decision.outcome !== 'partial') continue
+    if (deliveryFailed) continue
     adviceTotal += 1
     const response = responseById.get(decision.id)
     const inferredAdopted = response === 'write' || response === 'rewrite'
@@ -390,6 +428,7 @@ export function summarize(records) {
   return {
     records: records.length,
     decisions: decisions.length,
+    dispatchedCalls,
     succeeded,
     failed: decisions.length - succeeded,
     earlyExits,
@@ -399,15 +438,16 @@ export function summarize(records) {
     noConcerns,
     rawAdvice,
     delivered,
+    deliveryFailedDeducted,
     gated,
     usageUnknown,
     noConcernsRate: succeeded === 0 ? null : noConcerns / succeeded,
     rawAdviceRate: succeeded === 0 ? null : rawAdvice / succeeded,
-    deliveryRate: succeeded === 0 ? null : delivered / succeeded,
+    deliveryRate: dispatchedCalls === 0 ? null : delivered / dispatchedCalls,
     gateDropRate: succeeded === 0 ? null : gated / succeeded,
     p50Ms: Math.round(quantile(durations, 0.5)),
     p90Ms: Math.round(quantile(durations, 0.9)),
-    tokensPerAdvice: deliveredWithKnownUsage === 0 ? null : Math.round(totalTokens / deliveredWithKnownUsage),
+    tokensPerAdvice: deliveredWithKnownUsage === 0 ? null : Math.round(deliveredKnownTokens / deliveredWithKnownUsage),
     adoption: {
       total: adviceTotal,
       adopted,
@@ -416,6 +456,7 @@ export function summarize(records) {
       rate: adviceTotal === 0 ? null : adopted / adviceTotal,
       breakdown: responseBreakdown,
     },
+    userIgnoredTotal: userIgnored + auditSummary.ignored,
     severity: {
       ...severity,
       findings: severity.blocker + severity.concern + severity.nit + severity.unknown,
@@ -458,13 +499,13 @@ export function renderMarkdown(data, file) {
     `| 失败咨询 | ${data.failed} | 其余全部 |`,
     `| NO_CONCERNS 率 | ${pct(data.noConcernsRate)} | 静默次数 / 成功次数 |`,
     `| 原始 advice 率 | ${pct(data.rawAdviceRate)} | 顾问自己给出建议的次数 / 成功次数（门限不影响这个口径） |`,
-    `| 送达率（有效打回） | ${pct(data.deliveryRate)} | 真正交回主模型（advice/partial/audit） / 成功次数 |`,
+    `| 送达率（有效打回） | ${pct(data.deliveryRate)} | 真正交回主模型且未发生 delivery=failed / 已发起调用次数（${data.dispatchedCalls ?? data.decisions}） |`,
     `| 门限静默率 | ${pct(data.gateDropRate)} | 有 findings 但全被严重度门限丢弃 / 成功次数 |`,
     `| 时延 p50 | ${data.p50Ms} ms | 成功咨询的发起到结局 |`,
     `| 时延 p90 | ${data.p90Ms} ms | 同上 |`,
-    `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 顾问侧 token / 已知用量的送达次数（未知用量 ${data.usageUnknown ?? 0} 条不计分母） |`,
-    `| 采纳率 | ${pct(data.adoption.rate)} | 有建议且观察到采纳 / 有建议总数 |`,
-    `| 用户显式忽略 | ${data.adoption.userIgnored} | 用户在审阅行点「忽略」的条数（算作未采纳） |`,
+    `| 单建议 token | ${data.tokensPerAdvice ?? '—'} | 已送达且已知用量的建议 token / 已送达且已知用量的次数（分子分母同口径；总未知用量 ${data.usageUnknown ?? 0} 条） |`,
+    `| 采纳率 | ${pct(data.adoption.rate)} | 已送达建议中观察到采纳 / 已送达建议总数（不含 audit） |`,
+    `| 用户显式忽略 | ${data.adoption.userIgnored} | 建议审阅行点「忽略」的条数（与采纳分母同口径；audit 忽略 ${data.audit?.ignored ?? 0} 条单列在独立复核小节） |`,
     `| 忽略与推断冲突 | ${data.adoption.ignoredButInferredAdopted} | 用户点了忽略、但推断说主模型仍采纳了（用户明说优先算未采纳） |`,
     '',
     '## 严重度分布（只含计数，不含正文）',
@@ -485,8 +526,8 @@ export function renderMarkdown(data, file) {
     '| 结论 | 次数 | 含义 |',
     '|---|---|---|',
     `| write | ${data.adoption.breakdown.write} | 送达后主模型做了写类操作 |`,
-    `| rewrite | ${data.adoption.breakdown.rewrite} | 收尾审阅后主模型改写了回复 |`,
-    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号（含建议行显式忽略 ${Math.max(0, data.adoption.userIgnored - (data.audit?.ignored ?? 0))} 条） |`,
+    `| rewrite | ${data.adoption.breakdown.rewrite} | 收尾复核后主模型改写了回复 |`,
+    `| none | ${data.adoption.breakdown.none} | 未观察到采纳信号（含建议行显式忽略 ${data.adoption.userIgnored} 条） |`,
     '',
     '## 分通道',
     '',
@@ -524,7 +565,7 @@ export function renderMarkdown(data, file) {
   }
   if (data.finalReviewIncrement !== null) {
     lines.push('', '## 终审增量', '',
-      `- 交付前审阅：${data.finalReviewIncrement.calls} 次调用，${data.finalReviewIncrement.advice} 次给出建议并交回，${data.finalReviewIncrement.gated} 次被严重度门限静默，消耗 ${data.finalReviewIncrement.tokens} token。`)
+      `- 收尾复核：${data.finalReviewIncrement.calls} 次调用，${data.finalReviewIncrement.advice} 次给出建议并交回，${data.finalReviewIncrement.gated} 次被严重度门限静默，消耗 ${data.finalReviewIncrement.tokens} token。`)
   }
   return `${lines.join('\n')}\n`
 }
