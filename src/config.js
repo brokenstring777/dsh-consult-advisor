@@ -32,6 +32,8 @@ export const DEFAULTS = Object.freeze({
   maxOutputTokens: 2048,
   // 顾问看的是完整对话；这是送给顾问的对话字节预算（超出按"保留首条+最近若干条"裁剪）。
   maxConversationBytes: 120000,
+  // focus 提问文本上限（去首尾空白后的 Unicode 码点数，超限显式拒发并回报实际码点数）。
+  maxFocusCodePoints: 2048,
   // 会话事件窗口上限：只影响本地内存，不影响发送内容。
   maxEvents: 2000,
   // 外发前是否弹一次确认预览。MiniMax 只在开启时提示一次；本机保留逐次确认
@@ -315,6 +317,7 @@ export function normalizeConfig(raw) {
   config.maxInputTokens = positiveInt(read('maxInputTokens', DEFAULTS.maxInputTokens), DEFAULTS.maxInputTokens)
   config.maxOutputTokens = positiveInt(read('maxOutputTokens', DEFAULTS.maxOutputTokens), DEFAULTS.maxOutputTokens)
   config.maxConversationBytes = positiveInt(read('maxConversationBytes', DEFAULTS.maxConversationBytes), DEFAULTS.maxConversationBytes)
+  config.maxFocusCodePoints = Math.min(32768, positiveInt(read('maxFocusCodePoints', DEFAULTS.maxFocusCodePoints), DEFAULTS.maxFocusCodePoints))
   config.maxEvents = positiveInt(read('maxEvents', DEFAULTS.maxEvents), DEFAULTS.maxEvents)
   config.confirmationTimeoutMs = positiveInt(read('confirmationTimeoutMs', DEFAULTS.confirmationTimeoutMs), DEFAULTS.confirmationTimeoutMs)
   config.requestTimeoutMs = positiveInt(read('requestTimeoutMs', DEFAULTS.requestTimeoutMs), DEFAULTS.requestTimeoutMs)

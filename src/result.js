@@ -49,6 +49,86 @@ const REASONS = {
   invalid_output: '顾问输出为空，未采用。',
 }
 
+const INPUT_TRUNCATION_CAUSES = Object.freeze([
+  'message_clip',
+  'args_clip',
+  'budget_trim',
+  'edited_clip',
+])
+
+function sanitizeFocusLimit(raw) {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return undefined
+  const actual = raw.actualCodePoints
+  const max = raw.maxCodePoints
+  const excess = raw.excessCodePoints
+  if (!Number.isInteger(actual) || actual < 0 || !Number.isInteger(max) || max <= 0 || !Number.isInteger(excess) || excess < 0) {
+    return undefined
+  }
+  return { actualCodePoints: actual, maxCodePoints: max, excessCodePoints: excess }
+}
+
+function sanitizeInputTruncation(raw) {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return undefined
+  const causes = Array.isArray(raw.causes)
+    ? [...new Set(raw.causes.filter(c => INPUT_TRUNCATION_CAUSES.includes(c)))]
+    : []
+  const nonNegInt = value => (Number.isInteger(value) && value >= 0 ? value : 0)
+  const out = {
+    causes,
+    omittedMessages: nonNegInt(raw.omittedMessages),
+    contentClippedMessages: nonNegInt(raw.contentClippedMessages),
+    argsClippedMessages: nonNegInt(raw.argsClippedMessages),
+    compactedMessages: nonNegInt(raw.compactedMessages),
+    maxConversationBytes: nonNegInt(raw.maxConversationBytes),
+    transcriptBytesBefore: nonNegInt(raw.transcriptBytesBefore),
+    transcriptBytesAfter: nonNegInt(raw.transcriptBytesAfter),
+  }
+  if (Array.isArray(raw.clippedItems)) {
+    const items = raw.clippedItems
+      .filter(item => typeof item === 'string' && item.trim() !== '')
+      .slice(0, 5)
+    if (items.length > 0) out.clippedItems = items
+  }
+  return out
+}
+
+function formatInputTruncationDetail(info) {
+  if (info === null || info === undefined || typeof info !== 'object') return ''
+  const causes = Array.isArray(info.causes) ? info.causes : []
+  const before = typeof info.transcriptBytesBefore === 'number' ? info.transcriptBytesBefore : 0
+  const after = typeof info.transcriptBytesAfter === 'number' ? info.transcriptBytesAfter : 0
+  const maxBytes = typeof info.maxConversationBytes === 'number' ? info.maxConversationBytes : 0
+  const pct = before > 0 && after < before ? Math.max(1, Math.round(((before - after) / before) * 100)) : 0
+  const parts = []
+
+  if (causes.includes('edited_clip')) {
+    parts.push(`edited payload clipped ${before}B -> ${after}B / budget ${maxBytes}B${pct > 0 ? ` (~${pct}% trimmed)` : ''}`)
+    return ` — details: ${parts.join('; ')}.`
+  }
+
+  if (info.omittedMessages > 0) {
+    parts.push(`${info.omittedMessages} earlier message(s) omitted (budget ${maxBytes}B)`)
+  }
+  if (info.contentClippedMessages > 0) {
+    parts.push(`${info.contentClippedMessages} message(s) clipped at 24KB limit`)
+  }
+  if (info.argsClippedMessages > 0) {
+    parts.push(`${info.argsClippedMessages} tool arg(s) clipped at 2KB limit`)
+  }
+  if (parts.length === 0 && causes.includes('budget_trim')) {
+    parts.push(`anchor/recent message trimmed to fit budget ${maxBytes}B`)
+  }
+  if (Array.isArray(info.clippedItems) && info.clippedItems.length > 0) {
+    parts.push(`affected: [${info.clippedItems.join(', ')}]`)
+  }
+  if (before > 0) {
+    const budgetPart = maxBytes > 0 ? ` / budget ${maxBytes}B` : ''
+    parts.push(`transcript ${before}B -> ${after}B${pct > 0 ? ` (~${pct}% trimmed)` : ''}${budgetPart}`)
+  }
+  if (parts.length === 0) return ''
+  return ` — details: ${parts.join('; ')}. Note: switching context from compact to full keeps more earlier tool output and does not lift the 24KB per-message or budget cap.`
+}
+
 /**
  * 构造工具结果值。
  * @param {string} status 状态码。
@@ -69,6 +149,10 @@ export function buildResult(status, extra = {}) {
     // 顾问输出本身没被截，但**发给顾问的请求包**被截了（用户改稿超长）。
     // 这两件事对主模型的意义不同，必须分开说。
     if (extra.payloadTruncated === true) result.payloadTruncated = true
+    const inputTruncation = sanitizeInputTruncation(extra.inputTruncation)
+    if (result.payloadTruncated === true && inputTruncation !== undefined) {
+      result.inputTruncation = inputTruncation
+    }
     if (typeof extra.confidence === 'number') result.confidence = extra.confidence
     if (typeof extra.refinement === 'string' && extra.refinement.length > 0) result.refinement = extra.refinement
   } else {
@@ -83,6 +167,8 @@ export function buildResult(status, extra = {}) {
     } else if (kind !== '') {
       result.failureText = failureText(kind)
     }
+    const focusLimit = sanitizeFocusLimit(extra.focusLimit)
+    if (focusLimit !== undefined) result.focusLimit = focusLimit
   }
   if (typeof extra.route === 'string' && extra.route.length > 0) result.route = extra.route
   if (typeof extra.durationMs === 'number') result.durationMs = extra.durationMs
@@ -111,6 +197,30 @@ export const OUTPUT_SCHEMA = {
     partialReasons: { type: 'array', items: { type: 'string', enum: [...PARTIAL_REASONS] } },
     truncated: { type: 'boolean' },
     payloadTruncated: { type: 'boolean' },
+    focusLimit: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        actualCodePoints: { type: 'number' },
+        maxCodePoints: { type: 'number' },
+        excessCodePoints: { type: 'number' },
+      },
+    },
+    inputTruncation: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        causes: { type: 'array', items: { type: 'string', enum: [...INPUT_TRUNCATION_CAUSES] } },
+        omittedMessages: { type: 'number' },
+        contentClippedMessages: { type: 'number' },
+        argsClippedMessages: { type: 'number' },
+        compactedMessages: { type: 'number' },
+        maxConversationBytes: { type: 'number' },
+        transcriptBytesBefore: { type: 'number' },
+        transcriptBytesAfter: { type: 'number' },
+        clippedItems: { type: 'array', items: { type: 'string' } },
+      },
+    },
     confidence: { type: 'number' },
     refinement: { type: 'string' },
     route: { type: 'string' },
@@ -154,8 +264,11 @@ export function renderResult(_args, value) {
     const footer = value.truncated === true ? '\n\n(advice was cut off at the output limit)' : ''
     // 请求包被截（用户改稿超长）：顾问看到的**输入**是残缺的，
     // 它的意见可能建立在不完整的信息上——主模型必须知道这一点。
+    const truncationDetail = value.payloadTruncated === true
+      ? formatInputTruncationDetail(value.inputTruncation)
+      : ''
     const payloadNote = value.payloadTruncated === true
-      ? '\n\n(the request package sent to the advisor was cut off at the size limit, so its advice may rest on incomplete input)'
+      ? `\n\n(the request package sent to the advisor was cut off at the size limit, so its advice may rest on incomplete input${truncationDetail})`
       : ''
     const refine = typeof value.refinement === 'string' && value.refinement.length > 0
       ? `\n\n${value.refinement}`
@@ -172,6 +285,12 @@ export function renderResult(_args, value) {
   if (typeof value?.failureKind === 'string' && value.failureKind !== '') detail.push(`kind=${value.failureKind}`)
   if (typeof value?.fallbackRoute === 'string' && value.fallbackRoute !== '') {
     detail.push(`fallback=${value.fallbackRoute}`)
+  }
+  if (value?.focusLimit && typeof value.focusLimit === 'object') {
+    const { actualCodePoints, maxCodePoints, excessCodePoints } = value.focusLimit
+    if (Number.isInteger(actualCodePoints) && Number.isInteger(maxCodePoints) && Number.isInteger(excessCodePoints)) {
+      detail.push(`actual=${actualCodePoints}`, `limit=${maxCodePoints}`, `excess=${excessCodePoints}`)
+    }
   }
   const suffix = detail.length > 0 ? `\n[${detail.join(' ')}]` : ''
   return [{ type: 'text', text: `${text}${suffix}` }]

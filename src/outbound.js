@@ -330,20 +330,27 @@ export function applyEditedPayload(edited, options) {
   const maxBytes = typeof options?.maxConversationBytes === 'number' && options.maxConversationBytes > 0
     ? options.maxConversationBytes
     : 120000
+  const originalBytes = Buffer.byteLength(cleaned, 'utf8')
   const requiredTail = Array.isArray(options?.requiredTail)
     ? options.requiredTail.filter(item => typeof item === 'string' && item.trim().length > 0)
     : []
   const cut = cutToBytes(cleaned, maxBytes)
   // 截断必须**留痕**：用户改的稿尾部被无声切掉时，用户和顾问都该知道。
   // 之前这里直接取 `.text`，把 `.truncated` 丢了——改稿被截时用户毫无察觉。
-  if (!cut.truncated) return { blocked: false, text: cut.text, truncated: false }
+  if (!cut.truncated) {
+    return { blocked: false, text: cut.text, truncated: false, originalBytes, sentBytes: originalBytes, maxBytes }
+  }
   const marker = '[Your edited request package was cut off here at the conversation size limit; the tail was not sent.]'
   const missingTail = requiredTail.filter(segment => !cut.text.includes(segment))
   if (missingTail.length === 0) {
+    const outText = `${cut.text}\n\n${marker}`
     return {
       blocked: false,
-      text: `${cut.text}\n\n${marker}`,
+      text: outText,
       truncated: true,
+      originalBytes,
+      sentBytes: Buffer.byteLength(cut.text, 'utf8'),
+      maxBytes,
     }
   }
   // 改稿超限被截断时保住协议必需尾注（例如 audit 的阶段说明与输出契约），
@@ -352,10 +359,14 @@ export function applyEditedPayload(edited, options) {
   const reserveBytes = Buffer.byteLength(tailBlock, 'utf8') + Buffer.byteLength(marker, 'utf8') + 4
   const bodyBudget = Math.max(0, maxBytes - reserveBytes)
   const trimmedBody = bodyBudget > 0 ? cutToBytes(cleaned, bodyBudget).text : ''
+  const outText = trimmedBody.length > 0 ? `${trimmedBody}\n\n${marker}\n\n${tailBlock}` : `${marker}\n\n${tailBlock}`
   return {
     blocked: false,
-    text: trimmedBody.length > 0 ? `${trimmedBody}\n\n${marker}\n\n${tailBlock}` : `${marker}\n\n${tailBlock}`,
+    text: outText,
     truncated: true,
+    originalBytes,
+    sentBytes: Buffer.byteLength(trimmedBody, 'utf8'),
+    maxBytes,
   }
 }
 
@@ -460,14 +471,27 @@ export function prepareAdvisorOutbound(messages, options) {
     }
     const cleanedContent = sanitizeText(fullContent, sanitizeOpts)
     const clippedContent = clip(cleanedContent, MAX_MESSAGE_BYTES)
+    const contentClipped = clippedContent.truncated || rawContentCapped
+    const argsClipped = formattedArgs?.truncated === true
     const cleanedName = rest.role === 'tool' || rest.role === 'notice'
       ? sanitizeToolName(rawName || (rest.role === 'notice' ? 'runtime' : 'tool'), sanitizeOpts)
       : rest.name
+    const rawTextBytes = Buffer.byteLength(
+      typeof message?.rawContent === 'string' ? message.rawContent : String(message?.content ?? ''),
+      'utf8',
+    )
+    const preClipContentBytes = Math.max(Buffer.byteLength(cleanedContent, 'utf8'), rawTextBytes)
+    const preClipArgsBytes = argsClipped
+      ? Math.max(Buffer.byteLength(rawArgsString, 'utf8'), Buffer.byteLength(nextArgs ?? '', 'utf8'))
+      : Buffer.byteLength(nextArgs ?? '', 'utf8')
     sanitized.push({
       ...rest,
       ...(cleanedName !== undefined ? { name: cleanedName } : {}),
       ...(typeof nextArgs === 'string' && nextArgs.length > 0 ? { args: nextArgs } : {}),
-      ...(clippedContent.truncated || rawContentCapped || formattedArgs?.truncated ? { clipped: true } : {}),
+      ...(contentClipped || argsClipped ? { clipped: true } : {}),
+      ...(contentClipped ? { contentClipped: true } : {}),
+      ...(argsClipped ? { argsClipped: true } : {}),
+      preClipBytes: preClipContentBytes + preClipArgsBytes,
       content: clippedContent.text,
     })
   }
@@ -476,15 +500,62 @@ export function prepareAdvisorOutbound(messages, options) {
   // 早期只读输出的例行压缩不影响覆盖。窗口裁掉任务锚点或最近的工作证据则另计。
   const anchors = scoped.filter(message => message.human === true)
   const critical = [anchors[0], anchors.at(-1), scoped.findLast(m => m.role === 'assistant'), scoped.findLast(m => m.role === 'tool')]
-  const payloadTruncated = trim.messages.some(m => m.clipped && !m.compacted)
-    || critical.some(m => m && !trim.messages.includes(m))
+  const criticalOmitted = critical.some(m => m && !trim.messages.includes(m))
+  const payloadTruncated = trim.messages.some(m => m.clipped && !m.compacted) || criticalOmitted
   // 只数窗口里保留的消息。正文、参数、压缩、锚点裁剪重叠时仍是一条。
   let clippedMessages = 0
   let compactedMessages = 0
+  let contentClippedMessages = 0
+  let argsClippedMessages = 0
+  let anchorClipped = false
+  const clippedLabelCounts = new Map()
+  const messageByteLen = message => Buffer.byteLength(String(message?.content ?? ''), 'utf8')
+    + Buffer.byteLength(typeof message?.args === 'string' ? message.args : '', 'utf8')
+  const formatClippedLabel = message => {
+    const role = message?.role
+    const base = role === 'tool'
+      ? `tool:${typeof message?.name === 'string' && message.name !== '' ? message.name : 'tool'}`
+      : role === 'notice'
+        ? `notice:${typeof message?.name === 'string' && message.name !== '' ? message.name : 'runtime'}`
+        : (role === 'user' || role === 'assistant' ? role : 'message')
+    if (message?.argsClipped && !message?.contentClipped) return `${base} (args)`
+    return base
+  }
   for (const message of trim.messages) {
     if (message.clipped || message.compacted) clippedMessages += 1
     if (message.compacted) compactedMessages += 1
+    if (message.clipped && !message.compacted) {
+      if (message.contentClipped) contentClippedMessages += 1
+      if (message.argsClipped) argsClippedMessages += 1
+      if (!message.contentClipped && !message.argsClipped) anchorClipped = true
+      const label = formatClippedLabel(message)
+      clippedLabelCounts.set(label, (clippedLabelCounts.get(label) ?? 0) + 1)
+    }
   }
+  const transcriptBytesBefore = scoped.reduce((sum, message) => (
+    sum + (message.compacted ? messageByteLen(message) : (typeof message.preClipBytes === 'number' ? message.preClipBytes : messageByteLen(message)))
+  ), 0)
+  const transcriptBytesAfter = trim.messages.reduce((sum, message) => sum + messageByteLen(message), 0)
+  const truncationCauses = []
+  if (contentClippedMessages > 0) truncationCauses.push('message_clip')
+  if (argsClippedMessages > 0) truncationCauses.push('args_clip')
+  if (trim.omitted > 0 || criticalOmitted || anchorClipped) truncationCauses.push('budget_trim')
+  const clippedItems = [...clippedLabelCounts.entries()]
+    .slice(0, 5)
+    .map(([label, count]) => (count > 1 ? `${label} ×${count}` : label))
+  const inputTruncation = payloadTruncated
+    ? Object.freeze({
+      causes: Object.freeze(truncationCauses),
+      omittedMessages: trim.omitted,
+      contentClippedMessages,
+      argsClippedMessages,
+      compactedMessages,
+      maxConversationBytes: options.maxConversationBytes,
+      transcriptBytesBefore,
+      transcriptBytesAfter,
+      ...(clippedItems.length > 0 ? { clippedItems: Object.freeze(clippedItems) } : {}),
+    })
+    : undefined
   // 图片闸门：总开关 → 数量上限 → 单图体积上限。被丢掉的图片只是不发，
   // 正文里的 `[image]` 占位仍在（顾问知道那里有过图，但看不到图）。
   const imageGate = applyImageLimits(trim.images ?? [], {
@@ -514,6 +585,7 @@ export function prepareAdvisorOutbound(messages, options) {
     images: imageGate.images,
     payloadText,
     payloadTruncated,
+    ...(inputTruncation !== undefined ? { inputTruncation } : {}),
     slots,
     // 元数据（供调用方写诊断与展示）：这轮丢了多少工具类内容、多少张图、多少条被截。
     tier,

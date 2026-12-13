@@ -34,43 +34,69 @@ import { beginTurnGuard } from './turn-guard.js'
 
 // focus 追加在转录之后，独立限长，避免挤占 maxConversationBytes 或改变转录前缀。
 const MAX_FOCUS_CODE_POINTS = 2048
-const FOCUS_LIMIT_HINT = `Limit: ${MAX_FOCUS_CODE_POINTS} Unicode code points after trimming. Longer requests are not sent; shorten focus and retry.`
+const MAX_CONFIGURABLE_FOCUS_CODE_POINTS = 32768
 
-/** 工具描述（模型可见；保持策略中性以避免与特定模式提示词冲突，同时兼顾不转发系统提示词的桥接主模型）。 */
-const DESCRIPTION = [
-  'Ask the user-configured advisor model (a second model) for written guidance on this conversation.',
-  'Follow the active advisor strategy instructions for when to call it; if none are shown, reserve it for genuine impasses, high-stakes trade-offs, conflicting evidence, or risky multi-file plans.',
-  'Pass an appropriate `phase` and a concise `focus` question stating what you want the advisor to weigh in on.',
-  FOCUS_LIMIT_HINT,
-  'The advisor sees the permitted conversation context according to your privacy settings; it has no tools and cannot act.',
-  'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
-].join(' ')
+function resolveMaxFocusCodePoints(config) {
+  const configured = config?.maxFocusCodePoints
+  return Number.isInteger(configured) && configured > 0
+    ? Math.min(MAX_CONFIGURABLE_FOCUS_CODE_POINTS, configured)
+    : MAX_FOCUS_CODE_POINTS
+}
 
-/** 工具参数 schema（原始 JSON Schema，直接交给宿主投影给模型）。 */
-const PARAMETERS = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    phase: {
-      type: 'string',
-      enum: [...PHASES],
-      description: 'Recommended: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
+function focusLimitHint(limit) {
+  return `Limit: ${limit} Unicode code points after trimming. Longer requests are not sent; shorten focus and retry. The advisor already reads the permitted conversation transcript, so state only the core question, constraints, and pointers instead of pasting long excerpts.`
+}
+
+function countCodePoints(text) {
+  let count = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+function buildDescription(limit) {
+  return [
+    'Ask the user-configured advisor model (a second model) for written guidance on this conversation.',
+    'Follow the active advisor strategy instructions for when to call it; if none are shown, reserve it for genuine impasses, high-stakes trade-offs, conflicting evidence, or risky multi-file plans.',
+    'Pass an appropriate `phase` and a concise `focus` question stating what you want the advisor to weigh in on.',
+    focusLimitHint(limit),
+    'The advisor sees the permitted conversation context according to your privacy settings; it has no tools and cannot act.',
+    'Its answer is guidance you must verify yourself; you still do all the work and deliver the result.',
+  ].join(' ')
+}
+
+function buildParameters(limit) {
+  return {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      phase: {
+        type: 'string',
+        enum: [...PHASES],
+        description: 'Recommended: plan (confirm plan/structure), stuck (blocked/failing), pivot (changing direction), final (before delivering), solve (hard problem/derivation), decide (high-stakes trade-off).',
+      },
+      focus: {
+        type: 'string',
+        description: `Concise question stating what you want the advisor to look at (expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final). ${focusLimitHint(limit)}`,
+      },
+      profile: {
+        type: 'string',
+        enum: [...REVIEW_PROFILES],
+        description: 'Optional: general (default) or security to emphasize auth, injection, secret exposure, and trust boundaries.',
+      },
+      context: {
+        type: 'string',
+        enum: ['full', 'compact'],
+        description: 'Optional: full sends the permitted conversation; compact condenses older read-only tool dumps (default depends on strategy/config: compact in breakthrough, full in minimax). Note: full keeps more earlier tool output and does not lift the 24KB per-message or conversation byte budget.',
+      },
     },
-    focus: {
-      type: 'string',
-      description: `Concise question stating what you want the advisor to look at (expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final). ${FOCUS_LIMIT_HINT}`,
-    },
-    profile: {
-      type: 'string',
-      enum: [...REVIEW_PROFILES],
-      description: 'Optional: general (default) or security to emphasize auth, injection, secret exposure, and trust boundaries.',
-    },
-    context: {
-      type: 'string',
-      enum: ['full', 'compact'],
-      description: 'Optional: full sends the permitted conversation; compact condenses older read-only tool dumps (default depends on strategy/config: compact in breakthrough, full in minimax).',
-    },
-  },
+  }
 }
 
 /** 用量字段白名单：适配器可能上报额外字段，原样透传会让工具结果校验失败。 */
@@ -121,11 +147,12 @@ export function createTool(
 ) {
   const read = typeof readConfig === 'function' ? readConfig : () => readConfig
   const initial = read()
+  const initialFocusLimit = resolveMaxFocusCodePoints(initial)
   const loadSnapshot = (session, signal) => readSessionSnapshot(ctx, runtime, session, signal, observeTurn)
   return {
     name: 'consult_advisor',
-    description: DESCRIPTION,
-    parameters: PARAMETERS,
+    description: buildDescription(initialFocusLimit),
+    parameters: buildParameters(initialFocusLimit),
     // 超时按初始配置给一个上界；每次调用再用当时的配置收窄。
     timeoutMs: initial.confirmationTimeoutMs + initial.requestTimeoutMs + 15000,
     output: {
@@ -223,14 +250,23 @@ export function createTool(
       if (isSameModel(exec.modelSelection, sessionRoute)) {
         return buildResult('not_applicable', { reason: 'same_model_as_main', route })
       }
-      // 先用 UTF-16 长度排除必超限的大输入，仅对边界区间展开计数。
-      if (focusText.length > MAX_FOCUS_CODE_POINTS * 2
-        || (focusText.length > MAX_FOCUS_CODE_POINTS && [...focusText].length > MAX_FOCUS_CODE_POINTS)) {
-        return buildResult('not_applicable', {
-          reason: 'focus_too_long',
-          failureText: `focus 超过 ${MAX_FOCUS_CODE_POINTS} 个 Unicode 码点，未发送给顾问，本轮没有给出意见。请压缩问题后重发。`,
-          route,
-        })
+      const maxFocusCodePoints = resolveMaxFocusCodePoints(config)
+      // 先用 UTF-16 长度快速放行肯定未超限的输入，超界时再精确计 Unicode 码点数（O(N) 零额外数组分配）。
+      if (focusText.length > maxFocusCodePoints) {
+        const actualCodePoints = countCodePoints(focusText)
+        if (actualCodePoints > maxFocusCodePoints) {
+          const excessCodePoints = actualCodePoints - maxFocusCodePoints
+          return buildResult('not_applicable', {
+            reason: 'focus_too_long',
+            focusLimit: {
+              actualCodePoints,
+              maxCodePoints: maxFocusCodePoints,
+              excessCodePoints,
+            },
+            failureText: `focus 共 ${actualCodePoints} 个 Unicode 码点，超过上限 ${maxFocusCodePoints}（超出 ${excessCodePoints} 个），未发送给顾问，本轮没有给出意见。顾问已可直接读取会话转录，无需在 focus 中粘贴长段原文；请只保留核心问题、约束与定位指针，压缩至 ${maxFocusCodePoints} 码点以内后重发。`,
+            route,
+          })
+        }
       }
       if (config.secretPolicy === 'block' && focusText.length > 0 && scanHighConfidenceSecrets(focusText).length > 0) {
         return buildResult('blocked_content', { reason: 'focus_contains_sensitive_content', route })
@@ -646,6 +682,7 @@ export function createTool(
           advice,
           truncated: parsed.truncated || response.truncated === true,
           payloadTruncated: prepared.request.payloadTruncated,
+          ...(prepared.request.inputTruncation !== undefined ? { inputTruncation: prepared.request.inputTruncation } : {}),
           ...confidence === undefined ? {} : { confidence },
           ...refinement === undefined ? {} : { refinement },
           route: effectiveRoute,

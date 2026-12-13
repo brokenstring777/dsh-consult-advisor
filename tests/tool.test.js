@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { normalizeConfig } from '../src/config.js'
+import { OUTPUT_SCHEMA } from '../src/result.js'
 import { createRuntime } from '../src/runtime.js'
 import { createTool as createRealTool, renderConversation } from '../src/tool.js'
 import { SYNTHETIC_API_KEY_24 } from './fixtures/synthetic-secrets.mjs'
@@ -676,4 +677,115 @@ test('minimax 模式下 plan/stuck/pivot 在 user 尾部追加阶段口径，且
   assert.ok(seen[1].text.includes('[Phase focus (stuck):'))
   assert.ok(seen[2].text.includes('[Phase focus (pivot):'))
   assert.ok(!seen[3].text.includes('[Phase focus ('))
+})
+
+test('输入契约路线一：focus_too_long 回报精确码点数/超出量/引导文案并支持 maxFocusCodePoints 配置化', async () => {
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  const tool = createTool(ctx, { ...CONFIG, maxConsultationsPerTurn: 2 }, createRuntime())
+  // 混合代理对 emoji（每个占 2 个 UTF-16 code unit 但只算 1 个 Unicode 码点）
+  const focus = '🚀'.repeat(2050)
+  const result = await tool.execute({ phase: 'solve', focus }, exec())
+  assert.equal(result.status, 'not_applicable')
+  assert.equal(result.reason, 'focus_too_long')
+  assert.deepEqual(result.focusLimit, {
+    actualCodePoints: 2050,
+    maxCodePoints: 2048,
+    excessCodePoints: 2,
+  })
+  // 所有键必须符合 OUTPUT_SCHEMA 白名单（宿主 additionalProperties: false）
+  for (const key of Object.keys(result)) {
+    assert.ok(Object.hasOwn(OUTPUT_SCHEMA.properties, key), `OUTPUT_SCHEMA 缺少字段 ${key}`)
+  }
+  const rendered = tool.output.render({}, result)[0].text
+  assert.match(rendered, /2050.*2048.*超出 2/)
+  assert.match(rendered, /会话转录/)
+  assert.match(rendered, /actual=2050 limit=2048 excess=2/)
+
+  // 恰好 2048 个 emoji（UTF-16 length=4096）应合法放行
+  const exactOk = await tool.execute({ phase: 'solve', focus: '🚀'.repeat(2048) }, exec())
+  assert.equal(exactOk.status, 'ok')
+
+  // maxFocusCodePoints 可配置、非法值回落 2048、超大值封顶 32768
+  assert.equal(normalizeConfig({ maxFocusCodePoints: 4096 }).config.maxFocusCodePoints, 4096)
+  assert.equal(normalizeConfig({ maxFocusCodePoints: 0 }).config.maxFocusCodePoints, 2048)
+  assert.equal(normalizeConfig({ maxFocusCodePoints: 999999 }).config.maxFocusCodePoints, 32768)
+
+  const customCfg = normalizeConfig({ ...CONFIG, confirmBeforeSend: false, maxFocusCodePoints: 16 }).config
+  const customTool = createTool(makeCtx({ advisorOutput: ADVICE }), customCfg, createRuntime())
+  assert.match(customTool.description, /16 Unicode code points/)
+  assert.match(customTool.parameters.properties.focus.description, /16 Unicode code points/)
+  const customBlocked = await customTool.execute({ phase: 'solve', focus: 'a'.repeat(20) }, exec())
+  assert.equal(customBlocked.status, 'not_applicable')
+  assert.equal(customBlocked.reason, 'focus_too_long')
+  assert.deepEqual(customBlocked.focusLimit, { actualCodePoints: 20, maxCodePoints: 16, excessCodePoints: 4 })
+})
+
+test('输入契约路线一：input_truncated 透出量化裁剪明细（单条 24KB / 参数 2KB / 预算省略 / 改稿截断）且不泄原文', async () => {
+  // 1) 单条工具输出 > 24KB 且未触发 120KB 总预算：应标 message_clip + tool:read + 字节前后对照 + compact/full 提醒
+  const bigEvents = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '排查读盘结果' }], source: { kind: 'user' } } },
+    { seq: 3, type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.txt', note: 'x'.repeat(3000) }) } },
+    { seq: 4, type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'SECRET_SENTINEL_BODY '.repeat(2000) }] } } },
+    { seq: 5, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '已读取' }] } } },
+  ]
+  const ctxClip = makeCtx({ events: bigEvents, advisorOutput: ADVICE })
+  const toolClip = createTool(ctxClip, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+  const resClip = await toolClip.execute({ phase: 'solve', focus: '请看 read 输出' }, exec())
+  assert.equal(resClip.status, 'ok')
+  assert.equal(resClip.payloadTruncated, true)
+  assert.ok(resClip.partialReasons.includes('input_truncated'))
+  assert.ok(resClip.inputTruncation, '结果应携带量化 inputTruncation')
+  assert.ok(resClip.inputTruncation.causes.includes('message_clip'))
+  assert.ok(resClip.inputTruncation.causes.includes('args_clip'))
+  assert.equal(resClip.inputTruncation.contentClippedMessages, 1)
+  assert.equal(resClip.inputTruncation.argsClippedMessages, 1)
+  assert.ok(resClip.inputTruncation.transcriptBytesBefore > resClip.inputTruncation.transcriptBytesAfter)
+  assert.deepEqual(resClip.inputTruncation.clippedItems, ['tool:read'])
+  // 严格校验 OUTPUT_SCHEMA 白名单
+  for (const key of Object.keys(resClip.inputTruncation)) {
+    assert.ok(Object.hasOwn(OUTPUT_SCHEMA.properties.inputTruncation.properties, key), `inputTruncation 含未声明键 ${key}`)
+  }
+  const renderedClip = toolClip.output.render({}, resClip)[0].text
+  assert.match(renderedClip, /1 message\(s\) clipped at 24KB limit/)
+  assert.match(renderedClip, /1 tool arg\(s\) clipped at 2KB limit/)
+  assert.match(renderedClip, /affected: \[tool:read\]/)
+  assert.match(renderedClip, /switching context from compact to full.*does not lift/)
+  assert.ok(!renderedClip.includes('SECRET_SENTINEL_BODY'), '量化明细不得回显消息原文')
+
+  // 2) 改稿超预算截断：应标 edited_clip 并给出前后字节与裁剪比例
+  const ctxEdit = makeCtx({ answer: ['发送这一次'], advisorOutput: ADVICE })
+  ctxEdit.userQuestions.ask = async () => ({
+    answers: [
+      { id: 'consult-advisor-send', selected: ['发送这一次'] },
+      { id: 'consult-advisor-edit', selected: [], custom: '改稿内容'.repeat(20000) },
+    ],
+  })
+  const toolEdit = createTool(ctxEdit, { ...CONFIG, maxConversationBytes: 4000 }, createRuntime())
+  const resEdit = await toolEdit.execute({ phase: 'plan' }, exec())
+  assert.equal(resEdit.status, 'ok')
+  assert.equal(resEdit.payloadTruncated, true)
+  assert.deepEqual(resEdit.inputTruncation.causes, ['edited_clip'])
+  assert.equal(resEdit.inputTruncation.maxConversationBytes, 4000)
+  assert.ok(resEdit.inputTruncation.transcriptBytesBefore > 4000)
+  const renderedEdit = toolEdit.output.render({}, resEdit)[0].text
+  assert.match(renderedEdit, /edited payload clipped \d+B -> \d+B \/ budget 4000B/)
+
+  // 3) 整段对话超 maxConversationBytes 导致锚点/消息省略：应标 budget_trim 与 omittedMessages
+  const manyEvents = [
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: '初始需求：' + '需'.repeat(600) }], source: { kind: 'user' } } },
+  ]
+  for (let i = 0; i < 12; i += 1) {
+    manyEvents.push({ seq: 3 + i, type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: `阶段汇报 ${i}：` + '文'.repeat(400) }] } } })
+  }
+  const ctxBudget = makeCtx({ events: manyEvents, advisorOutput: ADVICE })
+  const toolBudget = createTool(ctxBudget, { ...CONFIG, confirmBeforeSend: false, maxConversationBytes: 1200 }, createRuntime())
+  const resBudget = await toolBudget.execute({ phase: 'solve', focus: '核对边界' }, exec())
+  assert.equal(resBudget.status, 'ok')
+  assert.equal(resBudget.payloadTruncated, true)
+  assert.ok(resBudget.inputTruncation.causes.includes('budget_trim'))
+  assert.ok(resBudget.inputTruncation.omittedMessages > 0)
+  const renderedBudget = toolBudget.output.render({}, resBudget)[0].text
+  assert.match(renderedBudget, /\d+ earlier message\(s\) omitted \(budget 1200B\)/)
 })
