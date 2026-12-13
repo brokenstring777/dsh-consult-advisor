@@ -519,7 +519,7 @@ export function planMultiBatchReview(input) {
     })
   }
   if (typeof input.remainingTurnCalls === 'number' && Number.isFinite(input.remainingTurnCalls)
-    && totalPlannedCalls > input.remainingTurnCalls) {
+    && input.remainingTurnCalls < 1) { // 轮次只扣一次审阅，物理次数和 token 交给 budgetCheck。
     return Object.freeze({
       feasible: false,
       reason: 'insufficient_turn_quota',
@@ -572,6 +572,7 @@ export function planMultiBatchReview(input) {
         scope: verdict.scope,
         planVersion,
         plannedBatches: batchCount,
+        maxBatches,
         plannedCalls: totalPlannedCalls,
         worstCaseDispatches,
         estimatedTotalTokens,

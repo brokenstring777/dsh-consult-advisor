@@ -263,7 +263,7 @@ export function summarize(records) {
             deliveredKnownTokens += decision.tokens
           }
         }
-      } else {
+      } else if (outcome !== 'physical_attempt') {
         bucket.advice += 1
         if (stratBucket) stratBucket.advice += 1
         if (protoBucket) protoBucket.advice += 1
@@ -280,7 +280,7 @@ export function summarize(records) {
         }
       }
       // 「原始 advice 率」按顾问自己的 verdict 算：门限不会把这份数字美化。
-      if (outcome === 'advice' || outcome === 'partial' || decision.verdict === 'advice') rawAdvice += 1
+      if (outcome !== 'physical_attempt' && (outcome === 'advice' || outcome === 'partial' || decision.verdict === 'advice')) rawAdvice += 1
       if (decision.usageUnknown !== true && Number.isFinite(decision.tokens)) {
         totalTokens += decision.tokens
         bucket.tokens += decision.tokens

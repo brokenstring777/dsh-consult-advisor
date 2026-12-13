@@ -195,7 +195,7 @@ The advisor model receives your conversation content (redacted by default). Conf
 | `redactBeforeSend` | `true` | Redact paths, emails, and long numbers before sending |
 | `secretPolicy` | `mask` | Mask high-confidence credentials; `block` rejects the whole send |
 | `confirmBeforeSend` | `false` written by the install patch (code default is `true`) | When `true`, every send requires your confirmation preview. Fresh installs ship silent via the patch for ordinary channels (including automatic full-payload retries on configured fallback routes), with an explicit status notice and toggle in Settings; **explicit independent audit (`/advisor audit`) always requires a whole-pack confirmation preview regardless of `confirmBeforeSend`**; check your actual profile after upgrades |
-| `maxConversationBytes` | `120000` | Per-request transcript byte budget (system policy, notes, slots, and image blocks sit outside it) |
+| `maxConversationBytes` | `120000` (adaptive for tool calls) | With this key omitted and a known model window, active `tool` requests can use up to `320000` transcript bytes, subject to available capacity. Explicit caps (including `120000`) are respected. Unknown windows and automatic channels retain the original budget. System policy, notes, slots and images are counted separately. |
 
 See [SECURITY.md](.github/SECURITY.md) for details.
 

@@ -5,6 +5,7 @@
  * 只有一段固定 system 策略和一条无指令权的用户数据消息。
  */
 
+import { sumDispatchUsage } from './batch-review.js'
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
 import { classifyFailure, failureText, httpStatusOf, isFallbackEligible, normalizeFallbackRoute, parseHttpStatus } from './failure.js'
@@ -164,8 +165,13 @@ export async function requestAdvisor(ctx, request) {
   activity?.onEvent('route-start')
   let payloadBytes = 0
   let dispatched = false
-  // 本次逻辑请求里每一次**物理派发**的预占句柄（首发 / 去图重试 / 换路重试）。
-  // 句柄交回调用方：它要先记下实际用量，再统一结算（B4）。
+  // dispatched / usage 仅标记留给调用方记账的末次请求。汇总只看真正进入 stream 的尝试。
+  const physicalAttempts = []
+  const recordAttempt = ({ status, usage }) => {
+    const attempt = { status, usage, payloadBytes, dispatched: true }
+    physicalAttempts.push(attempt)
+    return attempt
+  }
   const reservations = []
   try {
     const result = await requestWithRetry(ctx, {
@@ -174,10 +180,25 @@ export async function requestAdvisor(ctx, request) {
         dispatched = true
         payloadBytes = Buffer.byteLength(text, 'utf8')
       },
+      settleBeforeRetry(raw) {
+        if (dispatched) {
+          const attempt = recordAttempt(raw)
+          raw.reservation?.recordAttempt?.({
+            ...attempt, route: `${request.provider}/${request.model}`, channel: activity?.snapshot?.()?.channel,
+          })
+          dispatched = false
+          payloadBytes = 0
+        }
+        request.settleReservation?.(raw.reservation)
+      },
       collectReservation(handle) { if (handle !== undefined) reservations.push(handle) },
     })
     activity?.finish(result)
-    return { ...result, payloadBytes, reservations, dispatched }
+    if (dispatched) recordAttempt(result)
+    return {
+      ...result, payloadBytes, reservations, dispatched, physicalAttempts,
+      totalDispatches: physicalAttempts.length, totalUsage: sumDispatchUsage(physicalAttempts),
+    }
   } catch (error) {
     activity?.finish({ status: request.signal?.aborted ? (isPhaseTimeout(request.signal.reason) ? 'timeout' : 'cancelled') : 'failed' })
     // 重试前确认或第二次派发抛错时，必须立刻释放已收集的预占，避免永久泄漏并发槽。
@@ -197,8 +218,7 @@ async function requestWithRetry(ctx, request) {
   const observed = isObservableRoute(request.provider)
   const enforce = observed && request.routeContract !== 'allow-unverified'
   if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(raw)) {
-    // 首发已失败，重试前先释放首次预占，免得单并发或余量 1 时二次派发被自己挡死。
-    request.settleReservation?.(raw.reservation)
+    request.settleBeforeRetry(raw)
     const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]`
     const target = Object.freeze({
       ...request,
@@ -218,8 +238,8 @@ async function requestWithRetry(ctx, request) {
   const result = decorateFailure(raw)
   const fallback = resolveFallback(request)
   if (fallback !== undefined && shouldFallback(result, fallback)) {
-    // 首发已失败，换路重试前先释放首次预占，不让失败槽跨越确认等待或挡死备用路由。
-    request.settleReservation?.(raw.reservation)
+    // 先记实际消耗再释放预占，备用路由重新申请余额。
+    request.settleBeforeRetry(raw)
     let targetFields = { ...request, ...fallback }
     let retryNotice = '切换备用路由，第二次发送。'
     let replannedMeta
@@ -364,7 +384,10 @@ async function dispatchOnce(ctx, request) {
   }
   const handle = reservation?.handle
   try {
-    const result = await dispatchBody(ctx, request, handle)
+    // 流中断、契约校验失败等早退同样保留最后上报的用量。
+    let usage
+    const response = await dispatchBody(ctx, request, handle, value => { usage = value })
+    const result = usage === undefined ? response : { ...response, usage }
     // 句柄随结果交回调用方：结算要等实际用量记完，不能在这里释放。
     return handle === undefined ? result : { ...result, reservation: handle }
   } catch (error) {
@@ -374,7 +397,7 @@ async function dispatchOnce(ctx, request) {
   }
 }
 
-async function dispatchBody(ctx, request, reservationHandle) {
+async function dispatchBody(ctx, request, reservationHandle, onUsage) {
   const activity = request.activity
   const {
     provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
@@ -498,6 +521,7 @@ async function dispatchBody(ctx, request, reservationHandle) {
       }
       if (chunk.type === 'usage') {
         usage = chunk.usage
+        onUsage(usage)
         continue
       }
       if (chunk.type === 'finish') {

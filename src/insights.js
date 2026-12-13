@@ -463,6 +463,8 @@ export function createInsights(deps) {
 
   return {
     record,
+    // 与逻辑审阅共享预算账本，但不触发建议采纳追踪。
+    recordPhysicalAttempt: entry => record({ ...entry, outcome: 'physical_attempt' }),
     recordDelivery,
     recordAuditDisposition,
     /**

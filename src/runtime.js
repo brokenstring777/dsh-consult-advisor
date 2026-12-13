@@ -322,8 +322,11 @@ export function createRuntime(options = {}) {
   })
   const applyStatEntry = (stat, entry) => {
     stat.totalCalls += 1
-    if (entry.status === 'ok') stat.okCalls += 1
-    else stat.failedCalls += 1
+    // 总数用于物理预算，成功/失败仅统计逻辑终态。
+    if (!entry.physicalOnly) {
+      if (entry.status === 'ok') stat.okCalls += 1
+      else stat.failedCalls += 1
+    }
     if (entry.proactive === true) stat.proactiveCalls += 1
     if (entry.finalReview === true) {
       stat.finalReviewCalls += 1
@@ -1084,17 +1087,18 @@ export function createRuntime(options = {}) {
       // 未真正发起 LLM 派发（如 audit 前置闸门拦截）：不污染调用次数、失败次数与用量未知计数，
       // 但仍将终态写入决策日志以保留完整分母。
       const dispatched = entry.dispatched !== false
-      const outcome = outcomeOfEntry(entry)
+      const physicalOnly = entry.physicalOnly === true
+      const outcome = physicalOnly ? 'physical_attempt' : outcomeOfEntry(entry)
       if (typeof sessionId === 'string' && sessionId !== '') {
         const state = sessionById.get(sessionId)
         if (state) {
           if (!state.turnCounters) state.turnCounters = { calls: 0, dispatched: 0, delivered: 0, skipReason: 'none' }
-          state.turnCounters.calls += 1
+          if (!physicalOnly) state.turnCounters.calls += 1
           if (dispatched) state.turnCounters.dispatched += 1
           if (outcome === 'advice' || outcome === 'partial' || outcome === 'audit') state.turnCounters.delivered += 1
           const effectiveChannel = entry.channel
             ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool')
-          if (dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
+          if (!physicalOnly && dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
             state.lastConsultHumanGeneration = state.humanGeneration ?? 0
           }
         }
@@ -1102,7 +1106,7 @@ export function createRuntime(options = {}) {
       if (dispatched) applyStatEntry(globalStat, entry)
       // 用量走统一口径（四桶 + 可选 total）；宿主没报时按**未知**单列，不记 0。
       const usage = normalizeUsage(entry.usage)
-      const id = insights?.record?.({
+      const id = insights?.[physicalOnly ? 'recordPhysicalAttempt' : 'record']?.({
         sessionId,
         // 预留 id（`reserveDecisionId`）：注入消息里的令牌必须先于落盘存在，
         // 记录与令牌因此是同一条决策。
@@ -1417,7 +1421,12 @@ export function createRuntime(options = {}) {
       }
       const token = Symbol('consult-advisor.dispatch')
       activeRequests.add(token)
-      return { ok: true, handle: { id: budget?.id ?? '', token } }
+      // 重试前结束的物理尝试单独入账，最终尝试仍由通道记录并结算。
+      const recordAttempt = entry => {
+        if (!activeRequests.has(token)) return
+        runtime.recordAdvisorCall(options.sessionId, { ...entry, physicalOnly: true })
+      }
+      return { ok: true, handle: { id: budget?.id ?? '', token, recordAttempt } }
     },
 
     /**

@@ -259,21 +259,24 @@ function resolveRawArgsString(message) {
  * 而这一档的承诺是「只发对话文字」，留着图就是承诺不实。
  * 想要带图的审阅请留在 `full` 档，那里有独立的图片开关与上限。
  * @param {object[]} messages 重建后的对话。
- * @returns {{messages: object[], dropped: number}} 摘要档对话与被丢弃的条数。
+ * @returns {{messages: object[], dropped: number, sourceSlots: object[]}} 摘要档对话和仅供清单使用的源位置映射。
  */
 export function summarizeConversation(messages) {
-  if (!Array.isArray(messages)) return { messages: [], dropped: 0 }
+  if (!Array.isArray(messages)) return { messages: [], dropped: 0, sourceSlots: [] }
+  const sourceSlots = []
   const kept = []
   let dropped = 0
   for (const message of messages) {
     if (message?.role === 'user' || message?.role === 'assistant') {
+      sourceSlots.push({ visibleIndex: kept.length })
       // 这一档只发文字：图片留在本机。
       kept.push(message.images === undefined ? message : { ...message, images: [], strippedImages: message.images.length })
       continue
     }
+    sourceSlots.push({ role: message?.role, name: message?.name, isError: message?.isError, human: message?.human })
     dropped += 1
   }
-  return { messages: kept, dropped }
+  return { messages: kept, dropped, sourceSlots }
 }
 
 /**
@@ -576,6 +579,8 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       rawArgsText: _rawArgsText,
       rawContent: _rawContent,
       argsMaxBytes: _argsMaxBytes,
+      evidenceId,
+      excludedByTier: _excludedByTier,
       ...rest
     } = message
 
@@ -639,6 +644,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
 
     sanitized.push({
       ...rest,
+      ...(options.advisorMode === 'audit' && typeof evidenceId === 'string' && /^E[1-9]\d{0,5}$/.test(evidenceId) ? { evidenceId } : {}),
       ...(cleanedName !== undefined ? { name: cleanedName } : {}),
       ...(nextArgs.length > 0 ? { args: nextArgs } : {}),
       ...(rawContentCapped ? { rawContentCapped: true, clipped: true, contentClipped: true } : {}),
@@ -663,7 +669,9 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     contextStrategy: options.contextStrategy,
     contextStrategyExplicit: options.contextStrategyExplicit,
   })
+  // summary 只按角色和工具类型补记隐藏项；正文、参数、哈希均不参与，分批也拿不到它们。
   const inventory = buildEvidenceInventory(sanitized, {
+    sourceSlots: tiered.sourceSlots,
     advisorMode: options.advisorMode,
     contextMode: options.contextMode,
     strategy,
@@ -703,6 +711,8 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     imageCount: preImageGate.images.length,
     maxOutputTokens: options.maxOutputTokens,
     maxConversationBytes: options.maxConversationBytes,
+    maxConversationBytesExplicit: options.maxConversationBytesExplicit,
+    channel: options.channel,
   })
 
   // 发送前复核：若固定协议开销已占满已知模型窗口，直接返回容量不足，不拼残包硬发。
@@ -772,19 +782,8 @@ export function prepareAdvisorOutbound(messages, options = {}) {
   let trim = allocation.trim
 
   const buildRenderedAndMetrics = (currentAllocation, currentTrim, currentBudgetBytes) => {
-    const anchors = currentAllocation.workingMessages.filter(message => message.human === true)
-    const critical = [
-      anchors[0],
-      anchors.at(-1),
-      currentAllocation.workingMessages.findLast(m => m.role === 'assistant'),
-      currentAllocation.workingMessages.findLast(m => m.role === 'tool'),
-    ]
-    const criticalOmitted = critical.some((m, idx) => {
-      if (!m) return false
-      const msgIdx = currentAllocation.workingMessages.indexOf(m)
-      return msgIdx >= 0 && !currentAllocation.keptIndices.has(msgIdx)
-    })
-
+    // 省略占位没有清单条目。沿用分配阶段的原始索引，避免再猜一次关键项。
+    const omittedRequired = inventory.items.filter(item => item.required && !currentAllocation.keptIndices.has(item.index)).length
     let clippedMessages = 0
     let compactedMessages = 0
     let contentClippedMessages = 0
@@ -803,10 +802,13 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       if (message?.argsClipped && !message?.contentClipped) return `${base} (args)`
       return base
     }
-    for (const message of currentTrim.messages) {
+    for (const item of inventory.items) {
+      const delivery = currentAllocation.itemDelivery.get(item.index)
+      if (!delivery?.kept) continue
+      const message = currentTrim.messages[delivery.messageIndex ?? item.index]
       if (message.clipped || message.compacted) clippedMessages += 1
       if (message.compacted) compactedMessages += 1
-      if (message.clipped && !message.compacted) {
+      if (item.required && message.clipped && !message.compacted) {
         if (message.contentClipped) contentClippedMessages += 1
         if (message.argsClipped) argsClippedMessages += 1
         if (message.budgetClipped || (!message.contentClipped && !message.argsClipped)) anchorClipped = true
@@ -815,12 +817,10 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       }
     }
 
-    const payloadTruncated = currentTrim.messages.some(m => m.clipped && !m.compacted)
-      || criticalOmitted
-      || currentAllocation.omittedNonOptionalCount > 0
+    const payloadTruncated = currentAllocation.requiredIncompleteRefs.length > 0
       || inventory.sourceGaps.upstreamEventsOverflow
-      || inventory.sourceGaps.sourceClippedItems > 0
-      || inventory.sourceGaps.scanCappedItems > 0
+      || inventory.sourceGaps.requiredSourceClippedItems > 0
+      || inventory.sourceGaps.requiredScanCappedItems > 0
 
     const transcriptBytesBefore = currentAllocation.workingMessages.reduce((sum, message) => (
       sum + (message.compacted ? messageByteLen(message) : (typeof message.preClipBytes === 'number' ? message.preClipBytes : messageByteLen(message)))
@@ -829,7 +829,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     const truncationCauses = []
     if (contentClippedMessages > 0) truncationCauses.push('message_clip')
     if (argsClippedMessages > 0) truncationCauses.push('args_clip')
-    if (currentTrim.omitted > 0 || criticalOmitted || anchorClipped || inventory.sourceGaps.upstreamEventsOverflow) {
+    if (omittedRequired > 0 || anchorClipped) {
       truncationCauses.push('budget_trim')
     }
     const clippedItems = [...clippedLabelCounts.entries()]
@@ -856,7 +856,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     const inputTruncation = payloadTruncated
       ? Object.freeze({
         causes: Object.freeze(truncationCauses),
-        omittedMessages: currentTrim.omitted,
+        omittedMessages: omittedRequired,
         contentClippedMessages,
         argsClippedMessages,
         compactedMessages,
@@ -868,7 +868,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
         ...(clippedItems.length > 0 ? { clippedItems: Object.freeze(clippedItems) } : {}),
       })
       : undefined
-    const coverage = buildCoverageSummary({
+    const coverageInput = Object.freeze({
       inventory,
       allocation: currentAllocation,
       strategy,
@@ -893,7 +893,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       payloadText,
       payloadTruncated,
       inputTruncation,
-      coverage,
+      coverageInput,
       itemBreakdown,
       imageGate,
       imagesMissing,
@@ -938,7 +938,8 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     payloadText: rendered.payloadText,
     payloadTruncated: rendered.payloadTruncated,
     ...(rendered.inputTruncation !== undefined ? { inputTruncation: rendered.inputTruncation } : {}),
-    coverage: rendered.coverage,
+    coverageInput: rendered.coverageInput,
+    coverage: buildCoverageSummary(rendered.coverageInput),
     needsChunking: allocation.needsChunking,
     slots,
     note,
@@ -960,6 +961,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
  *   lookupCapacity: (targetRoute: {provider: string, model: string}) => Promise<object>,
  *   config: object,
  *   primaryOutbound: object,
+ *   channel?: string,
  *   reviewProfile?: string,
  *   advisorMode?: string,
  *   imageCount?: number,
@@ -988,6 +990,8 @@ export function createRouteReplanner(options) {
         imageCount,
         maxOutputTokens: config.maxOutputTokens,
         maxConversationBytes: config.maxConversationBytes,
+        maxConversationBytesExplicit: config.maxConversationBytesExplicit,
+        channel: options.channel,
       })
       if (fbBudget.insufficientCapacity) return { insufficientCapacity: true }
       const reEdited = applyEditedPayload(editedOpts.editedText, {

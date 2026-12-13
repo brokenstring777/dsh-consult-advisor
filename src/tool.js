@@ -405,6 +405,7 @@ export function createTool(
           secretPolicy: config.secretPolicy,
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
+          maxConversationBytesExplicit: config.maxConversationBytesExplicit,
           maxOutputTokens: config.maxOutputTokens,
           phase,
           advisorMode,
@@ -448,7 +449,7 @@ export function createTool(
 
         // 受控多批规划（仅在用户显式开启 multiBatchEnabled 且单次放不下必要证据时规划；升级初期默认关闭）。
         let batchPlan
-        let batchBudgetInsufficient = false
+        let skippedPlan
         if (outbound.needsChunking === true && config.multiBatchEnabled === true && effectiveStrategy !== 'economy') {
           const usedSuccess = runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey)
           const remainingTurnCalls = Math.max(0, maxInTurn - usedSuccess)
@@ -483,24 +484,20 @@ export function createTool(
           })
           if (candidatePlan.feasible === true) {
             batchPlan = candidatePlan
-          } else if (candidatePlan.reason === 'insufficient_turn_quota'
-            || candidatePlan.reason === 'insufficient_budget'
-            || candidatePlan.reason === 'exceeds_max_batches'
-            || candidatePlan.reason?.includes('budget_exceeded')) {
-            batchBudgetInsufficient = true
+          } else {
+            skippedPlan = candidatePlan
           }
+        } else if (outbound.needsChunking) {
+          skippedPlan = { reason: config.multiBatchEnabled ? 'disabled_by_strategy' : 'disabled_by_config' }
         }
-        const effectiveOutbound = batchBudgetInsufficient && outbound.inventory
+        const effectiveOutbound = skippedPlan
           ? {
             ...outbound,
             coverage: buildCoverageSummary({
-              inventory: outbound.inventory,
-              allocation: outbound.allocation,
-              strategy: effectiveStrategy,
-              truncationCauses: outbound.inputTruncation?.causes ?? [],
-              tierRestricted: outbound.tier === 'summary' && outbound.tierDroppedMessages > 0,
-              imagesMissing: outbound.imagesDropped > 0 || outbound.imagesMissing === true,
-              batchBudgetInsufficient: true,
+              ...outbound.coverageInput,
+              batchSkipReason: skippedPlan.reason ?? 'planning_failed',
+              plannedBatches: skippedPlan.plannedBatches,
+              maxBatches: skippedPlan.maxBatches,
             }),
           }
           : outbound
@@ -552,6 +549,7 @@ export function createTool(
         const replanForRoute = createRouteReplanner({
           lookupCapacity: lookupModelCapacity,
           config,
+          channel: 'tool',
           primaryOutbound: effectiveOutbound,
           reviewProfile,
           advisorMode,
@@ -561,8 +559,11 @@ export function createTool(
 
         if (config.confirmBeforeSend || batchPlan?.feasible === true) runtime.notePrompt(turnKey)
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
+        const warnHighCost = batchPlan?.worstCaseDispatches >= 10
+          && !(config.budgetMaxCallsPerSession > 0 || config.budgetMaxCallsPerDay > 0)
         const batchConfirmNotice = batchPlan
-          ? `多批审阅计划：将分 ${batchPlan.plannedBatches} 批发送必要证据并综合 1 次（合计 ${batchPlan.plannedCalls} 次计划调用，最坏物理派发 ${batchPlan.worstCaseDispatches ?? batchPlan.plannedCalls} 次，约 ${batchPlan.estimatedTotalTokens} tokens）。`
+          ? (warnHighCost ? `【高调用成本】本次确认含重试和换路，最坏物理派发 ${batchPlan.worstCaseDispatches} 次，未设置会话或每日调用次数上限。\n` : '')
+            + `多批审阅计划预计用量：约 ${batchPlan.estimatedTotalTokens} tokens（按计划调用估算）。`
           : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
@@ -670,6 +671,7 @@ export function createTool(
                 if (meta.kind === 'chunk' && batchRes.dispatched === true) {
                   runtime.recordAdvisorCall?.(sessionId, {
                     status: batchRes.status,
+                    physicalOnly: true,
                     route,
                     proactive: false,
                     channel: 'tool',
@@ -849,12 +851,13 @@ export function createTool(
             imagesMissing: effectiveReq.imagesMissing === true || response.imagesOmitted === true,
             batchSummary: batchOutcome.batchSummary,
           })
-          : effectiveReq.coverage
+          : Object.freeze({ ...effectiveReq.coverage, totalDispatches: response.totalDispatches ?? 1 })
         const effectivePayloadTruncated = batchOutcome?.batchSummary !== undefined
           ? (batchOutcome.coverageCheck?.complete !== true)
           : effectiveReq.payloadTruncated
         const requestForPartial = {
           ...effectiveReq,
+          coverage: finalCoverage,
           payloadTruncated: effectivePayloadTruncated,
         }
         const partialReasons = partialReasonsOf(requestForPartial, response, parsed)
@@ -897,7 +900,8 @@ export function createTool(
           })
           : undefined
 
-        const sanitizedUsage = response.usage === undefined ? undefined : sanitizeUsage(response.usage)
+        const totalUsage = response.totalUsage ?? response.usage
+        const sanitizedUsage = totalUsage === undefined ? undefined : sanitizeUsage(totalUsage)
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'ok',
           verdict,

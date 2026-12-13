@@ -11,7 +11,7 @@
  */
 
 import { normalizeUsage } from '../usage.js'
-import { hasInputTruncation } from '../result.js'
+import { hasInputTruncation, reviewLimits } from '../result.js'
 
 function inputTruncationText(info) {
   const causes = Array.isArray(info?.causes) ? info.causes : []
@@ -37,7 +37,51 @@ function outputTruncationText(info) {
   return `顾问输出已截断：${parts.join('；')}。`
 }
 
-function coverageCardText(coverage, verdict) {
+const BATCH_SKIP_TEXT = Object.freeze({
+  disabled_by_config: '可在插件配置中开启多批审阅（multiBatchEnabled）',
+  disabled_by_strategy: '当前上下文策略仅用单包',
+  exceeds_max_batches: '预计批数超过上限',
+  session_call_budget_exceeded: '会话调用次数不足',
+  daily_call_budget_exceeded: '每日调用次数不足',
+  session_token_budget_exceeded: '会话 token 预算不足',
+  daily_token_budget_exceeded: '每日 token 预算不足',
+  session_budget_exceeded: '会话预算已用尽',
+  daily_budget_exceeded: '每日预算已用尽',
+  user_edited: '用户改稿后按单包发送',
+  insufficient_budget: '分批预算不足',
+  insufficient_turn_quota: '本轮额度不足',
+  insufficient_capacity: '模型可用窗口不足',
+  batch_window_too_small: '单批窗口过小',
+  no_chunks_needed: '无需拆分证据',
+  empty_inventory: '无可审阅证据',
+  planning_failed: '分批规划失败',
+  fallback_single_only: '备用路由仅用单包',
+  automatic_channel: '自动审阅仅用单包',
+})
+
+function coverageCardDetails(coverage) {
+  if (!coverage) return ''
+  const parts = []
+  const add = (label, omitted, clipped) => {
+    const counts = []
+    if (omitted > 0) counts.push(`省略 ${omitted} 条`)
+    if (clipped > 0) counts.push(`裁剪 ${clipped} 条`)
+    if (counts.length) parts.push(label + counts.join('、'))
+  }
+  add('背景', coverage.omittedBackground, coverage.clippedBackground)
+  add('可选历史', coverage.omittedOptional, coverage.clippedOptional)
+  if (coverage.compactedOptional > 0 && !coverage.omittedOptional && !coverage.clippedOptional) {
+    parts.push(`压缩历史 ${coverage.compactedOptional} 条`)
+  }
+  if (Object.hasOwn(BATCH_SKIP_TEXT, coverage.batchSkipReason)) {
+    parts.push(`未分批：${BATCH_SKIP_TEXT[coverage.batchSkipReason]}`)
+    if (coverage.plannedBatches > 0) parts.push(`预计 ${coverage.plannedBatches} 批${coverage.maxBatches > 0 ? `，上限 ${coverage.maxBatches} 批` : ''}`)
+  }
+  if (Number.isSafeInteger(coverage.totalDispatches)) parts.push(`实际派发 ${coverage.totalDispatches} 次`)
+  return parts.length ? ` · ${parts.join(' · ')}` : ''
+}
+
+function coverageCardText(coverage, advisorInsufficient) {
   if (!coverage || typeof coverage !== 'object') return ''
   const synthNote = (coverage.batchesPlanned ?? 1) > 1 ? ' · 综合仅见各批发现' : ''
   const condensedNote = Array.isArray(coverage.gaps) && coverage.gaps.includes('synthesis_condensed')
@@ -46,10 +90,10 @@ function coverageCardText(coverage, verdict) {
   const missingPart = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
     ? ` · 缺 ${coverage.missingRefs.slice(0, 3).join('、')}`
     : ''
-  if (verdict === 'insufficient_evidence') {
-    if (coverage.unknownDenominator) return `证据不足 · 覆盖未知${synthNote}`
-    if (coverage.emptyInventory) return '证据不足 · 无可审阅证据'
-    return `证据不足 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${missingPart}${condensedNote}${synthNote}`
+  if (advisorInsufficient) {
+    if (coverage.unknownDenominator) return `顾问判断证据不足 · 覆盖未知${synthNote}`
+    if (coverage.emptyInventory) return '顾问判断证据不足 · 无可审阅证据'
+    return `顾问判断证据不足 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${missingPart}${condensedNote}${synthNote}`
   }
   if (coverage.emptyInventory) return '无可审阅证据'
   if (coverage.unknownDenominator) return `部分审阅 · 覆盖未知（事件超窗）${synthNote}`
@@ -57,7 +101,7 @@ function coverageCardText(coverage, verdict) {
     return `单次审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
   }
   if (coverage.status === 'compacted') {
-    return `必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 压缩历史 ${coverage.compactedOptional ?? 0} 条`
+    return `必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}`
   }
   if (coverage.status === 'chunked_complete') {
     const chunks = Math.max(1, (coverage.batchesPlanned ?? 2) - 1)
@@ -204,12 +248,21 @@ export function advisorCardView(_args, value) {
   const children = []
 
   if (status === 'ok') {
-    const covLine = coverageCardText(value.coverage, value.verdict)
+    const limits = reviewLimits(value)
+    const covLine = coverageCardText(value.coverage, limits.advisor) + coverageCardDetails(value.coverage)
     if (covLine !== '') children.push({ type: 'text', text: covLine, tone: 'muted' })
-    if (value.partial) children.push({ type: 'text', text: '审阅不完整，仅供参考。', tone: 'muted' })
+    const inputLabels = { privacy_summary: '隐私摘要限制了审阅范围', empty_inventory: '无可审阅证据', images_missing: '未包含全部图片' }
+    const details = []
+    const otherInputs = limits.input.filter(key => key !== 'input_truncated' && !(key === 'empty_inventory' && value.coverage?.emptyInventory))
+    if (otherInputs.length) details.push(`输入缺口：${otherInputs.map(key => inputLabels[key]).join('；')}。`)
     if (hasInputTruncation(value)) {
-      children.push({ type: 'text', text: inputTruncationText(value.inputTruncation), tone: 'muted' })
+      details.push(inputTruncationText(value.inputTruncation))
     }
+    if (limits.output) details.push(outputTruncationText(value.outputTruncation ?? { causes: value.partialReasons }))
+    if (limits.advisor && !covLine) details.push('顾问判断证据不足。')
+    if (limits.unspecified) details.push('证据不足，具体原因未记录。')
+    if (value.partial && !details.length && !covLine) details.push('审阅不完整，仅供参考。')
+    if (details.length) children.push({ type: 'text', text: details.join(' '), tone: 'muted' })
     const clipped = clipAdvice(typeof value.advice === 'string' ? value.advice : '')
     if (clipped.text.length > 0) {
       children.push({
@@ -228,9 +281,6 @@ export function advisorCardView(_args, value) {
       row.children.push({ type: 'metric', label: '顾问 tokens', value: formatCount(usage.totalTokens) })
     }
     if (row.children.length > 0) children.push(row)
-    if (value.truncated === true) {
-      children.push({ type: 'text', text: outputTruncationText(value.outputTruncation), tone: 'muted' })
-    }
   } else {
     // 失败：先给用户一句「这一轮没给出意见」，再给机器可读的原因。
     const failureText = typeof value?.failureText === 'string' && value.failureText !== ''

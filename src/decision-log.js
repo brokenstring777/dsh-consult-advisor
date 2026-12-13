@@ -38,6 +38,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize } from 'node:path'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
+import { BATCH_SKIP_REASONS } from './result.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
 
 /** 默认日志文件名。 */
@@ -101,7 +102,7 @@ const AUDIT_FAMILY = new Set(['same', 'different', 'unknown'])
 const AUDIT_PARTIAL = new Set([
   'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing',
   'insufficient_evidence', 'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
-  'synthesis_condensed',
+  'synthesis_condensed', 'privacy_summary', 'empty_inventory',
 ])
 /** 终态原因码（`delivered` / `resolved` / `unresolved` 与全部「未执行」原因）。 */
 const AUDIT_TERMINALS = new Set([
@@ -150,7 +151,7 @@ export function isDispatchedDecision(record) {
 }
 const LOG_OUTCOMES = new Set([
   'advice', 'partial', 'no_concerns', 'gated', 'audit', 'audit_incomplete',
-  'failed', 'blocked', 'not_confirmed', 'superseded', 'handoff_failed',
+  'failed', 'blocked', 'not_confirmed', 'superseded', 'handoff_failed', 'physical_attempt',
 ])
 const LOG_VERDICTS = new Set([
   'on_track', 'issues_found', 'insufficient_evidence', 'advice', 'no_concerns',
@@ -260,7 +261,10 @@ function normalizeCoverage(value) {
   const out = { status }
   const strategy = enumOf(value.strategy, CONTEXT_STRATEGY_SET)
   if (strategy !== undefined) out.strategy = strategy
-  for (const key of ['requiredTotal', 'requiredCovered', 'compactedOptional', 'batchesPlanned', 'batchesCompleted', 'totalDispatches']) {
+  if (BATCH_SKIP_REASONS.includes(value.batchSkipReason)) out.batchSkipReason = value.batchSkipReason
+  for (const key of ['requiredTotal', 'requiredCovered', 'compactedOptional',
+    'omittedBackground', 'clippedBackground', 'omittedOptional', 'clippedOptional',
+    'plannedBatches', 'maxBatches', 'batchesPlanned', 'batchesCompleted', 'totalDispatches']) {
     const count = nonNegInt(value[key])
     if (count !== undefined) out[key] = count
   }
