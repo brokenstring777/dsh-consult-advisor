@@ -88,7 +88,7 @@ const PARAMETERS = {
     },
     focus: {
       type: 'string',
-      description: `Concise question stating what you want the advisor to look at (expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final). ${FOCUS_LIMIT_HINT}`,
+      description: `Expected for breakthrough non-final and minimax stuck/pivot/solve/decide; optional for minimax plan/final. For breakthrough, briefly state as relevant: question; what you tried and actual vs expected results; evidence pointers; counterevidence or blind spot. ${FOCUS_LIMIT_HINT}`,
     },
     profile: {
       type: 'string',
@@ -372,8 +372,9 @@ export function createTool(
       if ((runtime.declinedCountOf?.(turnKey) ?? 0) >= maxInTurn || runtime.promptCountOf(turnKey) >= maxAttempts) {
         return bail(buildResult('turn_limit', { reason: 'already_prompted_this_turn', route }))
       }
+      // 先复核故障是否已恢复，再判断是否存在尚未跟进的实注提醒。
+      const hadStuckSignal = config.strategy === 'breakthrough' && !!runtime.stuckStateOf?.(agent.session, config)
       const injectedNudge = config.strategy === 'breakthrough' && runtime.wasStuckNudgeInjected?.(agent.session) === true
-      const hadStuckSignal = config.strategy === 'breakthrough' && runtime.stuckStateOf?.(agent.session, config) !== null
       const trigger = injectedNudge ? 'stuck_nudge' : 'manual'
       const nudgeExposure = injectedNudge ? 'injected' : (hadStuckSignal ? 'candidate_only' : 'none')
       const workDelta = Math.max(0, runtime.reviewWorkState?.(agent.session)?.sinceReview ?? 0)
@@ -662,7 +663,15 @@ export function createTool(
         if (beforeRequest) return buildResult(beforeRequest.status, { reason: beforeRequest.reason, route })
         if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
         runtime.noteRequest(turnKey)
-        if (injectedNudge) runtime.consumeStuckNudgeFollow?.(agent.session)
+        // 饱和、取消或准备路由失败均未派发；分块、综合和换路共享同一个逻辑派发点。
+        let dispatchTracked = false
+        let nudgeFollowed = false
+        const onPhysicalDispatch = () => {
+          if (dispatchTracked) return
+          dispatchTracked = true
+          if (protocol === 'solve') runtime.noteSolveDispatch?.(agent.session)
+          if (injectedNudge) nudgeFollowed = runtime.consumeStuckNudgeFollow?.(agent.session) === true
+        }
 
         const startedAt = Date.now()
         const requestWindow = makePhaseSignal([guard.signal], config.requestTimeoutMs, 'request')
@@ -691,6 +700,7 @@ export function createTool(
                 // 分块与综合请求各自独立，禁用单次整包 replanForRoute 防止换路把整段会话写回单块。
                 const batchRes = await requestAdvisor(ctx, {
                   ...prepared.request,
+                  onPhysicalDispatch,
                   replanForRoute: undefined,
                   payloadText: batchPayloadText,
                   images: meta.kind === 'chunk' && meta.batchIndex === 0 ? prepared.request.images : Object.freeze([]),
@@ -739,7 +749,7 @@ export function createTool(
               }
             }
           } else {
-            response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal })
+            response = await requestAdvisor(ctx, { ...prepared.request, onPhysicalDispatch, signal: requestWindow.signal })
             reservations = response.reservations ?? []
             superseded = guard.signal.aborted
           }
@@ -794,6 +804,8 @@ export function createTool(
         const sanitizedRecordUsage = recordRawUsage === undefined ? undefined : sanitizeUsage(recordRawUsage)
         const callMeta = {
           ...baseMeta,
+          dispatchTracked,
+          nudgeFollowed,
           dispatched: recordDispatched,
           ...(recordPayloadBytes === undefined ? {} : { payloadBytes: recordPayloadBytes }),
           edited: prepared.request.edited === true,
