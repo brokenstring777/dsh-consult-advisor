@@ -1,6 +1,6 @@
 {
   "name": "dsh-consult-advisor",
-  "version": "0.11.0",
+  "version": "0.12.0-rc.1",
   "description": "DSH advisor plugin: pair any two models as a main model plus an independent advisor that reads bounded conversation context and only returns written advice.",
   "type": "module",
   "main": "index.js",
@@ -80,7 +80,7 @@
   },
   "engines": {
     "node": ">=20.19.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "dshGo": {
     "v": 1,
@@ -135,6 +135,11 @@
   "peerDependencies": {
     "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
     "@deepseek-ai/schemastery": ">=3.18.4 <4"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@deepseek-ai/schemastery": ">=3.18.4 <4"
