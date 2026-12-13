@@ -1,1 +1,1 @@
-![Advisor review flow: one-click pairing, pre-delivery review, and revision audit trail](../assets/preview.png)
+![Advisor review flow: one-click pairing, turn-end review (initial reply may already be visible), and revision audit trail](../assets/preview.png)

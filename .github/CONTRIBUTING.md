@@ -2,15 +2,15 @@
 
 [English](CONTRIBUTING.md) · [简体中文](../docs/CONTRIBUTING.zh.md)
 
-This is the DSH advisor-mode plugin: pair any two models as a main model plus an independent advisor that reads the whole conversation and only returns written advice. The codebase is small, but cross-vendor routing, redaction, contract observation, and UI hot updates regress easily, so read this page before contributing.
+This is the DSH advisor-mode plugin: pair any two models as a main model plus an independent advisor that reviews conversation context (bounded by byte budget and compaction mode) and only returns written advice. The codebase is small, but cross-vendor routing, redaction, contract observation, and UI hot updates regress easily, so read this page before contributing.
 
 ## Local development
 
 ```bash
 git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
 cd dsh-consult-advisor
-npm install          # devDependencies only; runtime has no third-party dependencies
-npm test             # 226 offline unit tests
+npm install          # required for the full test suite: installs @deepseek-ai/schemastery (peer/runtime dep) + devDependencies
+npm test             # offline unit tests (test files importing index.js fail to load without npm install)
 npm run check        # client bundle sync check + syntax checks
 npm run build:client # regenerate client.js after editing client-src/
 ```
@@ -27,7 +27,7 @@ dsh plugin --profile desktop add "link:$PWD"
 |---|---|
 | `index.js` | Host entry: registers the tool, slash command, system prompt section, proactive patrol, probe and stats routes |
 | `src/` | Logic modules (config normalization, conversation rebuild, redaction, route contract, state, runtime) |
-| `client-src/` | Browser-side source modules (text / styles / catalog / model browser / settings section / model menu / entry) |
+| `client-src/` | 8 browser-side source modules (text / styles / catalog / model browser / settings section / model menu / review row / entry) |
 | `client.js` | **Generated artifact**, assembled by `npm run build:client` from `client-src/`; do not edit by hand |
 | `scripts/build-client.mjs` | Dependency-free frontend bundler; `--check` verifies the artifact matches the sources |
 | `evaluation/` | Evaluation scripts and historical validation records; not part of the runtime |

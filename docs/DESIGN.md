@@ -1,4 +1,4 @@
-# Advisor review: design notes and evolution record (v0.3.0)
+# Advisor review: design notes and evolution record
 
 [English](DESIGN.md) · [简体中文](DESIGN.zh.md)
 
@@ -41,7 +41,7 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 | Source | Borrowed idea | Implementation here | Status |
 |---|---|---|---|
 | MiniMax Code (incl. v3.1.22) | Three-entry hot updates, full conversation forwarding, three-part prose review, `proactive` periodic patrol | `index.js` / `client.js` / `src/policy.js` / `src/proactive.js` | Implemented |
-| MiniMax Code 0.8.5 (now fully open source) | Final review before delivery (`createFinalReviewHook`), the dedicated review prompt family (silence-first + `NO_CONCERNS`), and the `<advisor-review>` tag | `src/final-review.js` / `src/review.js` / `src/policy.js` (`silent-review` mode) | Implemented |
+| MiniMax Code 0.8.5 (now fully open source) | Turn-end review (initial reply may already be visible; counterpart of `createFinalReviewHook`), the dedicated review prompt family (silence-first + `NO_CONCERNS`), and the `<advisor-review>` tag | `src/final-review.js` / `src/review.js` / `src/policy.js` (`silent-review` mode) | Implemented |
 | Claude Code Advisor | In-session `/advisor` management, system prompt at tail to protect prefix cache, user-side brevity hint | `src/advisor-command.js` / `order: 10300` / `advisorBrevityHint` | Implemented |
 | OpenHands Critic | Improvement hints when the advisor's self-rated completeness falls below a threshold | `src/refinement.js` | **Experimental, frozen (off by default)** |
 | aider architect/editor | Separate reasoning and editing models | Not adopted (different responsibility boundary) | Explicitly rejected |
@@ -55,32 +55,35 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 | Module | Responsibility |
 |---|---|
 | `index.js` | Activation; registers tool/command/prompt/patrol/probe routes and cleans up listeners |
-| `client-src/*` + `scripts/build-client.mjs` | 7 browser-side source modules (text/styles/catalog/model browser/settings section/model menu/entry) and the dependency-free bundler |
+| `client-src/*` + `scripts/build-client.mjs` | 8 browser-side source modules (text/styles/catalog/model browser/settings section/model menu/review row/entry) and the dependency-free bundler |
 | `client.js` | Generated artifact: DSH browser-side lazy-CJS bundle (never edit by hand; edit `client-src/` then run `npm run build:client`) |
-| `src/config.js` | Config normalization, preset/native top-level/main-model whitelist/self-consultation checks |
-| `src/conversation.js` | Event stream → full conversation (including `tool/call` arguments), `compact` compression, and window trimming |
-| `src/outbound.js` | Shared snapshot reading, redaction/credential rejection, trimming, and rendering for `tool.js` and `proactive.js` |
+| `src/config.js` / `src/live.js` | Config normalization, volatile ref reading, preset/native top-level/main-model whitelist/self-consultation checks |
+| `src/conversation.js` | Event stream → conversation context (including `tool/call` arguments), `compact` compression, and window trimming |
+| `src/outbound.js` | Shared snapshot reading, redaction/credential rejection, privacy tiers, image gates, trimming, and rendering across channels |
 | `src/policy.js` | Three-strategy system prompts (`minimax` / `breakthrough` / `proactive`) plus the dedicated review prompt family (`silent-review`), security emphasis, and brevity hints |
+| `src/tool.js` / `src/stuck-detector.js` | `consult_advisor` tool entrypoint, staged `phase`/`focus` contract, and multi-signal stuck detector |
 | `src/proactive.js` | `agent/pre-step` periodic patrol engine and `plugin:consult-advisor` notice construction |
 | `src/delivery.js` | Tool semantic classification (`mutating`/`readonly`/`async`/`unknown`), 3-way turn classification (`final`/`answer`/`interim`), false-claim guard, and explicit artifact mutation check for follow-up re-arming |
 | `src/review.js` | The stage notes of the review prompt family (proactive / final / answer / follow-up), `NO_CONCERNS` outcome parsing, the `<advisor-review>` tag, and incremental-correction advice-text construction |
-| `src/final-review.js` | The `agent/turn-stopping` final-review engine (the DSH landing point of upstream `createFinalReviewHook`) and its loop guards |
-| `src/audit.js` | The explicit independent audit channel: registration, turn-close divergence, delivery to the main model, disposition collection, and the visible terminal rows |
-| `src/audit-protocol.js` | The `audit-v1` output contract, strict parsing, and the main-model disposition receipts |
-| `src/evidence-pack.js` | Deterministic selection of the audit evidence pack by source, the pack version, and the visible omission counts |
-| `src/dispatch.js` | The shared single dispatch: confirmation card, version re-check before sending, and budget reservation |
-| `src/turn-guard.js` | The shared cancellation / version guard of the three channels (dispatch check, write check, submit check) |
-| `src/probe.js` | Connectivity probe, `POST /plugins/consult-advisor/test`, and read-only `GET /plugins/consult-advisor/stats` (origin/CSRF checks) |
+| `src/final-review.js` | The `agent/turn-stopping` turn-end review engine (initial reply may already be visible; DSH landing point of upstream `createFinalReviewHook`) and its loop guards |
+| `src/audit.js` | The explicit independent audit channel: registration, turn-close divergence, mandatory whole-pack confirmation, delivery to the main model, disposition collection, and visible terminal rows |
+| `src/audit-protocol.js` | The `audit-v1` output contract, strict parsing, and main-model disposition receipt validation (empty reason & out-of-pack ref checks) |
+| `src/evidence-pack.js` | Deterministic selection of the audit evidence pack by source (first/last human messages + this turn's tool results), pack version, and visible omission counts |
+| `src/dispatch.js` | The shared single dispatch: confirmation card, version re-check before sending, reservation renewal, and budget reservation |
+| `src/turn-guard.js` | The shared cancellation / version guard across channels (dispatch check, write check, submit check) |
+| `src/probe.js` / `src/http-route.js` / `src/review-action.js` | Connectivity probe, `POST /test`, `GET /stats`, and `POST /review-action` (origin/CSRF checks and rate limiting) |
 | `src/advisor-protocol.js` | Prose advice parsing (single outer fence stripping, O(1) byte truncation, Chinese/English verdict classification) |
-| `src/advisor-client.js` | Independent single-dispatch route, bounded consumption, cross-vendor multimodal fallback retry |
+| `src/advisor-client.js` / `src/failure.js` | Independent single-dispatch route, bounded consumption, decidable failure classification, fallback route & multimodal fallback retry |
 | `src/advisor-state.js` | Per-session model override table (`/advisor provider/model`) and the audit registration state machine (mark / claim / deliver / revoke) |
-| `src/advisor-command.js` | `/advisor` slash command (including `test` and per-session lightweight stats) |
+| `src/advisor-command.js` | `/advisor` slash command (including `test`, `audit`, and per-session lightweight stats) |
 | `src/route-observer.js` | `antigravity` single-dispatch / zero-native-tool contract observation |
 | `src/consent.js` | Outbound confirmation preview and hash tamper protection |
 | `src/result.js` | Tool output JSON schema and result rendering |
-| `src/runtime.js` | Concurrency control, per-turn quota, consecutive failure count, patrol step count, session stats, cancellation broadcast |
+| `src/runtime.js` / `src/usage.js` / `src/main-usage.js` / `src/diag.js` | Concurrency control, per-turn quota, stats & usage normalization, main-model 4-bucket folding, in-flight activity tracking, and diagnostics |
+| `src/insights.js` / `src/decision-log.js` / `src/adoption.js` / `src/budget.js` | Observation layer: write-whitelisted decision log, structural adoption inference, single-process budget gate, and reservation renewal |
 | `src/redaction.js` | Path/email/long-number redaction, credential scanning/masking, and O(1) UTF-8 byte truncation |
 | `src/refinement.js` | Experimental completeness reading and improvement hint construction (frozen, off by default) |
+| `src/dsh-go/*` (5 modules) | DSH Go phone native tool card, capsule/panel host bridge, model catalog, and union choice fields |
 
 ---
 
@@ -92,7 +95,7 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 | Strategy prompt injection (`order: 10300`) | Full | Not guaranteed to reach the external main model; falls back to tool description | Depends on the main model |
 | Dynamic consecutive-failure reminder (`breakthrough`) | Full | DSH native tool event stream only | Depends on the main model |
 | `proactive` periodic patrol | Full | DSH native `agent/pre-step` only | Depends on the main model |
-| Final review before delivery (`finalReview`) | Full | DSH native `agent/turn-stopping` only | Depends on the main model |
+| Turn-end review (`finalReview`, initial reply may already be visible) | Full | DSH native `agent/turn-stopping` only | Depends on the main model |
 | Redaction, credential rejection, confirmation preview | Full | Full | Full |
 | Strong single-dispatch contract on the advisor side | `antigravity` + `cli` | `antigravity` + `cli` | Requires `allow-unverified` or a confirmed single-dispatch adapter |
 
@@ -100,18 +103,25 @@ This plugin uses [MiniMax Code advisor mode](https://code.minimax.io/docs/code/a
 
 ## Privacy boundary and fixed route contract
 
-- The advisor receives the **full conversation** (including tool call arguments, tool results, and non-offloaded images). `redactBeforeSend: true` and `secretPolicy: 'mask'` are on by default; sensitive scenarios can switch to `secretPolicy: 'block'` and `confirmBeforeSend: true`.
+- The advisor receives **rebuilt conversation context** (including tool call arguments, tool results, and non-offloaded images, bounded by `maxConversationBytes` and with early read-only output compressed in `compact` mode). `redactBeforeSend: true` and `secretPolicy: 'mask'` are on by default; sensitive scenarios can switch to `secretPolicy: 'block'` and `confirmBeforeSend: true`. Explicit independent audit (`/advisor audit`) always enforces whole-pack confirmation preview regardless of `confirmBeforeSend`.
+- Budget caps (counting actually dispatched failures and known tokens; excluding pre-dispatch early exits) and concurrency reservations are **single-process only**; multi-process/multi-client shared caps are not implemented. Reservation TTL aligns with request timeouts and renews on in-flight stream events.
 - The fixed route contract for the `antigravity` route remains `routeTransport: 'cli'` + `agyOnEvent` observation; the **scope decision (2026-12-06) still applies**: no additional custom constraints for third-party adapter internal retries.
 
 ---
 
 ## Validation status
 
-- **Offline validation**: `npm test` (619/619) and `npm run check` are green, covering three strategies, the final review before delivery (advice handed back / `NO_CONCERNS` silence / no work no review / per-turn cap / read-only follow-up guard / `final`·`answer`·`interim` routing), the explicit independent audit channel (`audit-v1`), ordinary strategy contract checks (staged `phase`/`focus` validation with `legacy_default` compatibility, snapshot-based coverage deduplication, write-side log allowlists, and zero-call turn denominators), the dedicated review prompt family and the `<advisor-review>` tag, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe, global/session stats, in-flight activity tracking, UI interactions, separate failure rows and notice merging, `client.js` build sync, and the dsh-go native tool card, advisor capsule and panel.
+- **Offline validation**: `npm test` (630/630) and `npm run check` are green, covering three strategies, turn-end review (advice handed back / `NO_CONCERNS` silence / no work no review / per-turn cap / read-only follow-up guard / `final`·`answer`·`interim` routing), the explicit independent audit channel (`audit-v1`, including mandatory confirmation preview with omission counts, strict disposition validation, open disagreement display, and isolation semantics), ordinary strategy contract checks (staged `phase`/`focus` validation with `legacy_default` compatibility, snapshot-based coverage deduplication, write-side log allowlists, and zero-call turn denominators), dispatched-failure budget accounting and streaming reservation renewal, the dedicated review prompt family and the `<advisor-review>` tag, tool argument passing and redaction/rejection, O(1) UTF-8 boundary truncation, Chinese verdicts, multimodal fallback, connectivity probe (with pre-body rate limiting and `Retry-After`), global/session stats, in-flight activity tracking, UI interactions, separate failure rows and notice merging, `client.js` build sync, and the dsh-go native tool card, advisor capsule and panel.
 - **Real-machine acceptance (passed 2026-12-07)**: see [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md) — zero-schema-rejection load self-check on `DeepSeek Harness.exe`, plus a human-confirmed per-send `antigravity/gemini-4-hydrogen-medium` single dispatch (`attempts=1`), zero native tools (`toolSteps=0`), and a canary leak check (`canaryHeld=true`).
 - **Final review live validation (passed 2026-12-09)**: see [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md) — `agent/turn-stopping` really fires on a live host, the review request really goes out (`antigravity/gemini-4-neon`, 69.4s), the outcome is classified as `advice`, the `<advisor-review>` message enters the conversation, **the main model really rewrites its reply** (3 assistant messages), the turn is reviewed only once (`finalReviewStarts=1`), and there are no schema errors. The advisor's judgement caught two constraints quoted from the user and the case of file content posing as a user requirement.
   - Known boundary: DSH's `turn-stopping` fires after the reply is committed, so the user sees the first reply and then the rewritten one in the same turn.
 - **Optional follow-up evaluation**: for a long-term effectiveness baseline, record `independent` / `restated` / `missed`, false positives, p90 latency, token usage, and human adoption rate on the main route using `evaluation/samples-v3.json`.
+- **Context rebuild and turn-end review semantics alignment (landed 2026-12-10, 258/258 tests green)**:
+  - **Runtime notices in transcript**: `buildConversation()` admits `schedule` / `tool-jobs` / `subagent-settled` / `agent-message` / `team-message` / `agent-teams` / `goal` / `tool-goal` / `webhook` / `user-question-reply` as `role: 'notice'` (`[runtime notice · <kind>]`), without counting them as human inputs (`requireOwnerSource` unchanged), grounded in 2,218 local real session logs (401,728 events).
+  - **Keep key tool results uncompacted**: task board, timers, teams, todos, user-questions, background jobs, and terminal-output tools enter `COMPACT_TOOL_KEEP` so they are not truncated to 1,200-byte previews (grounded in measured payload sizes such as `task_board_get` up to 18,550 B and `job_output` up to 12,101 B).
+  - **Substantive delivery vs. interim progress**: `src/delivery.js` classifies tools (`mutating` / `readonly` / `async` / `unknown`); high-confidence progress-only turns default to `skip` (`finalReviewInterimMode: 'skip'`) or can switch to `'review'` with the interim rubric without consuming review quota when skipped.
+  - **Dual-anchor trimming**: `trimConversation()` reserves budget for both the first human task instruction and the latest human instruction (degrading latest-first over original task) before packing recent turns.
+  - **Proactive early-stop fallback**: `finalReviewProactiveFallback` (on by default) runs one turn-end review under `proactive` when a short turn closes before reaching the patrol step interval and no patrol has covered it.
 - **Final-review anti-drift and re-arming refinement (landed 2026-12-10, 267/267 tests green)**:
   - **Three-way delivery rubrics**: `classifyTurnDelivery()` now returns `final` / `answer` / `interim`; read-only turns without artifact-change claims use `REVIEW_NOTE_ANSWER` (change rubric rather than disabling the check), while zero-write replies that claim unperformed edits stay on `final` to catch false claims.
   - **Explicit-mutation follow-up re-arming**: `finalReviewMaxPerTurn` stays `2`, but follow-up reviews (`done > 0`) only re-arm when explicit artifact mutations occur after the prior review (`isExplicitArtifactMutation`: mutating tools or shell commands with explicit write/script-write markers), and append `REVIEW_NOTE_FOLLOWUP` so second reviews only inspect new changes or unresolved defects rather than read-only verification scripts.
@@ -152,37 +162,37 @@ The explicit audit is an **entry point orthogonal to the three strategies**: it 
 
 ### Channel and ordering
 
-The audit hook is registered **before** the ordinary final-review hook on `agent/turn-stopping`, and claims the turn in the **synchronous** segment (`createAuditState` in `src/advisor-state.js`). The ordinary final review then yields (`final-review:yield-to-audit`) and does not run in that turn. The audit turn is closed by its own observer: `user/message` claims the mark (a new human message voids the previous turn's audit), `assistant/message` collects the per-item receipts, and `turn/end` posts the disposition report.
+The audit hook is registered **before** the ordinary turn-end review hook on `agent/turn-stopping`, and claims the turn in the **synchronous** segment (`createAuditState` in `src/advisor-state.js`). The ordinary turn-end review then yields (`final-review:yield-to-audit`); **even if the audit fails, times out, or is declined, the ordinary turn-end review does not run as a fallback**. The audit turn is closed by its own observer: `user/message` claims the mark (a new human message voids the previous turn's audit), `assistant/message` collects the per-item receipts, and `turn/end` posts the disposition report.
 
 ### Evidence pack (`src/evidence-pack.js`)
 
-Selection is deterministic and by source only:
+Selection is deterministic and by source only (**first and last human messages plus this turn's tool results only; restate any multi-turn context in this turn's message**):
 
 - this turn's human request = the **last** human message; everything after it belongs to this turn;
 - task anchor = the **first** human message of the session (not selected again when it is this turn's request);
 - this turn's **tool results are included under `privacyTier=full` (dropped as a whole under `summary`); tool call arguments and images never leave the machine** (images are stripped with counts kept even if global image outbound is enabled);
-- the main model's replies and drafts, runtime notices, earlier advisor opinions, earlier human messages and earlier tool results are excluded, and every excluded category is counted.
+- the main model's replies and drafts, runtime notices, earlier advisor opinions, earlier human messages and earlier tool results are excluded, and every excluded category is counted on the confirmation card, in the pack header, and in the review row.
 
-The pack version is `ev1-<12 hex>`: a SHA-256 prefix over the selected items only. It changes when any selected item changes and **does not change when the main model rewrites its reply** (that reply is not in the pack). The pack header states what the pack is and is not and lists the excluded counts; evidence dropped by the context window after selection is listed item by item (`droppedEvidenceIds`).
+The pack version is `ev1-<12 hex>`: a SHA-256 prefix over the selected items only. It changes when any selected item changes and **does not change when the main model rewrites its reply** (that reply is not in the pack). The pack header states what the pack is and is not and lists the excluded counts; evidence dropped by the context window after selection is listed item by item (`droppedEvidenceIds`) and surfaced on the confirmation card.
 
 ### Dispatch and protocol (`src/audit-protocol.js`)
 
 - The dispatch is structurally zero-tool (`tools: []`); a tool call from the advisor makes the output invalid.
 - The advisor must return exactly one JSON object of the `audit-v1` contract (stage `blind`): the preferred reading and the strongest competing explanation, the risks that must not be missed, the decisive gaps, what would overturn the reading, and the time window.
-- The existing confirmation card is reused to preview the whole pack before sending (`src/dispatch.js` + `src/consent.js`); the `confirmBeforeSend` semantics are unchanged.
+- **Mandatory whole-pack confirmation floor** (`src/dispatch.js` + `src/consent.js`): regardless of global `confirmBeforeSend`, an audit always previews the entire pack (including omission counts) via the confirmation card before sending; declining, timing out, or lacking a confirmation surface terminates the audit visibly with `outcome=failed` and never falls back to silent sending.
 - The pack goes out through the shared outbound pipeline (redaction, credential policy, byte budget).
 
 ### Delivery and disposition
 
-The review row is injected into the main model with the requirement of one public receipt per risk id: `[audit-disposition] <ID> accept|partial|maintain|defer | reason | refs=… | check=…`. At turn end a disposition report is posted; an item with no receipt is shown as **not addressed** and stays unresolved, and the turn closes as `resolved` or `unresolved`.
+The review row is injected into the main model with the requirement of one public receipt per risk id: `[audit-disposition] <ID> accept|partial|maintain|defer | reason | refs=… | check=…`. At turn end a disposition report is posted. **A receipt with an empty reason or `refs` outside the evidence pack is rejected and stays unresolved**; missing items are shown as **not addressed** and stay unresolved. Terminal `resolved` means **"all items responded"** (not consensus); when the main model chooses `maintain` or `defer`, the collapsed row and tail explicitly surface the open disagreement count (`disagreed=N`) rather than showing only "all items responded".
 
 ### Unfinished is never endorsed
 
-Every incomplete path closes as a terminal state and hangs a user-visible row with `outcome=failed`, whose body states that no independent opinion was obtained, so it does not constitute a pass: `policy_off`, `advisor_disabled`, `out_of_scope`, `route_missing`, `not_applicable` (the advisor is the main model), `route_blocked`, `family_unverified`, `busy`, `budget_exhausted`, `blocked_content`, `declined`, `confirmation_timeout`, `not_confirmed`, `advisor_failed`, `timeout`, `cancelled`, `superseded`, `invalid_output`, `insufficient_evidence`, `unstructured_output`, `handoff_failed`, `no_evidence`, `interrupted`. When the advisor declares the evidence insufficient, or its output is not structured, the readable text is kept for the user but **not delivered to the main model**, and no risk id is produced.
+Every incomplete path closes as a terminal state and hangs a user-visible row with `outcome=failed`, whose body states that no independent opinion was obtained, the ordinary turn-end review does not run as a fallback, and it does not constitute a pass: `policy_off`, `advisor_disabled`, `out_of_scope`, `route_missing`, `not_applicable` (the advisor is the main model), `route_blocked`, `family_unverified`, `busy`, `budget_exhausted`, `blocked_content`, `declined`, `confirmation_timeout`, `not_confirmed`, `advisor_failed`, `timeout`, `cancelled`, `superseded`, `invalid_output`, `insufficient_evidence`, `unstructured_output`, `handoff_failed`, `no_evidence`, `interrupted`. When the advisor declares the evidence insufficient, or its output is not structured, the readable text is kept for the user but **not delivered to the main model**, and no risk id is produced.
 
 ### Lineage and isolation
 
-The first version always records lineage as `unknown` (the host cannot verify model families) and never claims that both sides formed the judgment independently. Isolation is labelled `assisted_main` (the main model asked the advisor in this turn) / `selected_evidence` (the pack contains tool results) / `input_isolated`.
+The first version always records lineage as `unknown` (the host cannot verify model families; collapsed audit rows label "lineage unverified" in the title) and never claims that both sides formed the judgment independently. Isolation is labelled `assisted_main` (whenever the main model consulted the advisor or received a patrol review in this turn, regardless of later tool calls or rewrites) / `selected_evidence` (the pack contains tool results) / `input_isolated`. Automatic detection of `anchored_source` (when the user pastes an existing conclusion into their prompt) is not implemented in the first version.
 
 ### Decision log
 
@@ -197,4 +207,4 @@ Not in the first version: the A2 verification request, cross-lineage constraints
 ### Status
 
 - Implemented on `main` — not released yet.
-- The offline unit suite is 619/619 (35 in `tests/audit.test.js`) and covers the registration flow, the turn-close divergence and the ordinary final review yielding, the deterministic evidence pack and its version (including `summary` tier, stripped images, window clipping and `agy_tool` unwrapping), the `audit-v1` contract and the disposition receipts, host reentrant `session.append` deferral, and the core incomplete terminal rows and superseding boundaries. Real-host acceptance passed on `advisor-pilot` (`dsh-web-app`) and `advisor-arm` (`HOST_SCHEMA_ERRORS: 0`).
+- The offline unit suite is 630/630 (39 in `tests/audit.test.js`) and covers the registration flow, turn-close divergence and ordinary turn-end review yielding, the deterministic evidence pack and its version (including `summary` tier, stripped images, window clipping and `agy_tool` unwrapping), the mandatory confirmation preview floor, strict `audit-v1` contract and disposition validation (rejecting empty reasons / out-of-pack refs and surfacing open disagreements), isolation semantics, host reentrant `session.append` deferral, and the core incomplete terminal rows and superseding boundaries. Real-host acceptance passed on `advisor-pilot` (`dsh-web-app`) and `advisor-arm` (`HOST_SCHEMA_ERRORS: 0`).

@@ -8,9 +8,9 @@ The direction of this plugin: **give any model combination an independent adviso
 
 - Three entry points (settings page / model menu / `/advisor`) write one live config and take effect immediately.
 - Three collaboration strategies: checkpoint review, hard-case consultation, periodic patrol.
-- **Final review before delivery** (upstream 0.8.5): when a turn is about to close the runtime deterministically asks the advisor to review once; advice goes back to the main model so it rewrites its reply; silence by default (`NO_CONCERNS` does not disturb).
-- **A dedicated review prompt family**: reviews and tool consultations use two different prompts; the mid-turn review and the final review share one byte-identical system prompt, with the stage note written after the transcript so the provider's prefix cache still hits.
-- Full conversation plus tool arguments are sent out through unified redaction and credential policy.
+- **Turn-end review (initial reply may already be visible)** (upstream 0.8.5 counterpart): when a turn is about to close the runtime deterministically asks the advisor to review once; advice goes back to the main model so it follows up or rewrites its reply; silent by default on `NO_CONCERNS`.
+- **A dedicated review prompt family**: reviews and tool consultations use two different prompts; the mid-turn review and the turn-end review share one byte-identical system prompt, with the stage note written after the transcript so the provider's prefix cache still hits.
+- Rebuilt conversation context (bounded by byte budget and optional `compact` compression) plus tool arguments are sent out through unified redaction and credential policy.
 - Single-dispatch contract: observing a second real spawn or a native tool step on the advisor side discards the whole advice.
 - Cross-vendor multimodal fallback, connectivity probe, and lightweight runtime stats.
 - **Decision log**: every advisor call's metadata is written to disk (counts, latency, tokens and an advice hash — never the text) so effects can be aggregated across sessions.
@@ -22,7 +22,12 @@ The direction of this plugin: **give any model combination an independent adviso
 - **Review row actions** (0.9.0): the row's "ignore" writes the user's explicit verdict to the decision log; "quote into composer" stays client-only.
 - **Privacy tiers and image gates** (0.9.0): `privacyTier=summary` sends only user and assistant text turns; images have a master switch, a count cap and a per-image size cap.
 - **Truncation visibility** (0.9.0): per-message / tool-arg / anchor clipping, whole-message omission and edited-payload truncation are all declared in the payload or the result instead of happening silently.
+- **Explicit independent audit & reliability convergence** (0.10.0): adds `/advisor audit` explicit blind review (deterministic first/last + current-turn evidence pack, mandatory whole-pack confirmation preview, open disagreement visibility, and strict disposition receipt validation), unified dispatched-call budget accounting (single-process scope), and hardened evaluation metrics.
 - Zero-dependency modular frontend and a full offline unit-test suite.
+
+## Explicitly deferred (not in 0.10.0)
+
+- Independent audit A2 two-stage comparison, domain templates, risk-based auto-triggering and formal R/S scoring, strict cross-lineage verification, multi-process atomic shared ledgers, and changing the default strategy to `breakthrough` (separate product decision).
 
 ## Next, by priority
 

@@ -2,7 +2,7 @@
 
 [English](../.github/CONTRIBUTING.md) · [简体中文](CONTRIBUTING.zh.md)
 
-这是 DSH 的顾问模式插件：把任意两个模型组成「主力 + 顾问」搭档，顾问只读完整对话、只给书面建议。
+这是 DSH 的顾问模式插件：把任意两个模型组成「主力 + 顾问」搭档，顾问只读对话上下文（受字节预算与压缩模式约束）、只给书面建议。
 代码量不大，但**跨厂商路由、脱敏、契约观测、UI 热更新**这几处很容易出回归，所以贡献前请先读这一页。
 
 ## 本地开发
@@ -10,8 +10,8 @@
 ```bash
 git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
 cd dsh-consult-advisor
-npm install          # 只装 devDependencies，运行时不依赖任何第三方包
-npm test             # 226 个离线单测
+npm install          # 跑全量测试必需：安装 @deepseek-ai/schemastery（peer/runtime 依赖）与 devDependencies
+npm test             # 全量离线单测（缺依赖时导入 index.js 的测试文件无法加载）
 npm run check        # 前端产物同步校验 + 全文件语法检查
 npm run build:client # 改过 client-src/ 之后重新生成 client.js
 ```
@@ -28,7 +28,7 @@ dsh plugin --profile desktop add "link:$PWD"
 |---|---|
 | `index.js` | Host 侧入口：注册工具、斜杠命令、系统提示段、定时巡检、测活与统计路由 |
 | `src/` | 全部逻辑模块（配置归一、对话重建、脱敏、路由契约、状态、运行时） |
-| `client-src/` | 浏览器侧源码模块（文案 / 样式 / 目录 / 模型浏览器 / 设置页 / 模型菜单 / 入口） |
+| `client-src/` | 浏览器侧 8 个源码模块（文案 / 样式 / 目录 / 模型浏览器 / 设置页 / 模型菜单 / 审阅行 / 入口） |
 | `client.js` | **生成产物**，由 `npm run build:client` 从 `client-src/` 拼出，不要手改 |
 | `scripts/build-client.mjs` | 零依赖前端打包器；`--check` 用于校验产物与源码同步 |
 | `evaluation/` | 评测脚本与历史验收记录，不是运行时的一部分 |
