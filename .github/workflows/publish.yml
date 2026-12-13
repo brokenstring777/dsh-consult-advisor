@@ -52,6 +52,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.verify.outputs.version }}
+      prerelease: ${{ steps.verify.outputs.prerelease }}
+      dist_tag: ${{ steps.verify.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -66,12 +68,26 @@ jobs:
         id: verify
         run: |
           version=$(node -p "require('./package.json').version")
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$version" != "$tag" ]; then
-            echo "tag $tag does not match package.json version $version" >&2
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [ "$version" != "$tag" ]; then
+              echo "tag $tag does not match package.json version $version" >&2
+              exit 1
+            fi
           fi
+          case "$version" in
+            *-*)
+              prerelease="true"
+              dist_tag="next"
+              ;;
+            *)
+              prerelease="false"
+              dist_tag="latest"
+              ;;
+          esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
       - name: Check and test
         run: |
           npm run check
@@ -106,9 +122,14 @@ jobs:
           name: tarball
           path: dist
       # Trusted Publishing：setup-node 检测到 OIDC 就用 id-token，不需要 NODE_AUTH_TOKEN。
+      # 预发版本（含连字符，如 0.12.0-rc.1）固定发到 --tag next，绝不覆盖正式 latest 渠道。
       - name: Publish to npm (trusted publishing)
         if: ${{ github.event_name == 'push' || inputs.publish != '' }}
-        run: npm publish ./dist/*.tgz --provenance --access public
+        env:
+          DIST_TAG: ${{ needs.pack.outputs.dist_tag }}
+        run: |
+          echo "Publishing with npm dist-tag: $DIST_TAG"
+          npm publish ./dist/*.tgz --tag "$DIST_TAG" --provenance --access public
 
   release:
     # 依赖 pack、secrets 与 dependencies 门禁，确保发布产物已通过漏洞扫描。
@@ -126,3 +147,4 @@ jobs:
         with:
           files: dist/*.tgz
           generate_release_notes: true
+          prerelease: ${{ needs.pack.outputs.prerelease == 'true' }}

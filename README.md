@@ -40,6 +40,8 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **Use across Desktop & mobile** | Composer capsule / Settings + DSH Go cards & pickers | [DSH Go (phone)](#dsh-go-phone) |
 | **Outbound redaction, secret blocking & preview** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [Data and privacy](#data-and-privacy) |
 
+> **Boundary with DSH 0.3 built-ins**: this plugin focuses on **independent second-model written review** (read-only context, zero tools, no tool-action approval or blocking). It is orthogonal to host action-approval experiments (e.g. `dsh-experimental-auto-review`) and global execution timelines (`dsh-timeline`), and does not replace them.
+
 ## Install
 
 ### Option 1: npm (recommended)

@@ -40,6 +40,8 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **DSH 桌面端与手机端共用** | 桌面胶囊/设置页 + DSH Go 原生卡片与选模面板 | [DSH Go 手机端](#dsh-go-手机端) |
 | **外发脱敏、凭据拦截与预览确认** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [数据与隐私](#数据与隐私) |
 
+> **与 DSH 0.3 内置能力的定位边界**：本插件专注**独立第二模型书面核对**（只读上下文、零工具、不审批或拦截工具动作），与宿主侧的动作审批实验插件（如 `dsh-experimental-auto-review`）和全局执行时间线（`dsh-timeline`）职责正交、互不替代。
+
 ## 安装
 
 ### 方式一：npm（推荐）

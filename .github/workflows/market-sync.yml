@@ -18,8 +18,9 @@ concurrency:
 
 jobs:
   sync:
-    # Publish 的 workflow_dispatch 默认是 dry run（publish 输入为空）；只认 tag push 触发的成功运行。
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
+    # Publish 的 workflow_dispatch 默认是 dry run（publish 输入为空）；只认正式 tag（不含 '-' 的预发后缀）的成功运行，
+    # 避免 v0.12.0-rc.1 等预发版本触发正式市场索引核验或污染 Pages 正式渠道。
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && !contains(github.event.workflow_run.head_branch, '-')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
