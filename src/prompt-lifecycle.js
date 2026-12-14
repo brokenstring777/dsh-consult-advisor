@@ -43,31 +43,50 @@ export function createPromptLifecycle({ ctx, isWanted, buildSection, buildContex
   let sectionDisposer
   /** @type {(() => void)|undefined} */
   let contextDisposer
+  // 孤儿/注销失败标记：宿主已挂载但未返回可用 disposer 或 dispose 抛错时置 true，
+  // 保持 state() 诚实反映仍处于挂载态，并阻止后续 sync() 同名重复注册。
+  let sectionOrphaned = false
+  let contextOrphaned = false
 
   const safeDispose = (fn, label) => {
-    if (typeof fn !== 'function') return
+    if (typeof fn !== 'function') return true
     try {
       fn()
+      return true
     } catch (error) {
-      ctx?.logger?.warn?.('consult-advisor: 注销 %s 失败（已忽略）：%s', label, String(error))
+      ctx?.logger?.warn?.('consult-advisor: 注销 %s 失败（保留残留状态以防重复注册）：%s', label, String(error))
+      return false
     }
   }
 
   const disposeSection = () => {
     const fn = sectionDisposer
-    sectionDisposer = undefined
-    safeDispose(fn, 'systemPrompt.section(consult-advisor)')
+    if (fn === undefined) return !sectionOrphaned
+    if (safeDispose(fn, 'systemPrompt.section(consult-advisor)')) {
+      sectionDisposer = undefined
+      sectionOrphaned = false
+      return true
+    }
+    sectionOrphaned = true
+    return false
   }
 
   const disposeContext = () => {
     const fn = contextDisposer
-    contextDisposer = undefined
-    safeDispose(fn, 'systemPrompt.context(consult-advisor-stuck-nudge)')
+    if (fn === undefined) return !contextOrphaned
+    if (safeDispose(fn, 'systemPrompt.context(consult-advisor-stuck-nudge)')) {
+      contextDisposer = undefined
+      contextOrphaned = false
+      return true
+    }
+    contextOrphaned = true
+    return false
   }
 
   const rollbackAll = () => {
-    disposeSection()
-    disposeContext()
+    const sOk = disposeSection()
+    const cOk = disposeContext()
+    return sOk && cOk
   }
 
   /**
@@ -86,9 +105,7 @@ export function createPromptLifecycle({ ctx, isWanted, buildSection, buildContex
     }
 
     if (!wanted) {
-      disposeSection()
-      disposeContext()
-      return true
+      return rollbackAll()
     }
 
     const systemPrompt = ctx?.systemPrompt
@@ -96,9 +113,11 @@ export function createPromptLifecycle({ ctx, isWanted, buildSection, buildContex
     const hasContextApi = typeof systemPrompt?.context === 'function'
 
     if (hasSectionApi && sectionDisposer === undefined) {
+      if (sectionOrphaned) return false
       try {
         const handle = normalizeDisposer(systemPrompt.section(buildSection()))
         if (handle === undefined) {
+          sectionOrphaned = true
           throw new TypeError('systemPrompt.section() did not return a disposer')
         }
         sectionDisposer = handle
@@ -110,9 +129,11 @@ export function createPromptLifecycle({ ctx, isWanted, buildSection, buildContex
     }
 
     if (hasContextApi && contextDisposer === undefined) {
+      if (contextOrphaned) return false
       try {
         const handle = normalizeDisposer(systemPrompt.context(buildContext()))
         if (handle === undefined) {
+          contextOrphaned = true
           throw new TypeError('systemPrompt.context() did not return a disposer')
         }
         contextDisposer = handle
@@ -124,7 +145,7 @@ export function createPromptLifecycle({ ctx, isWanted, buildSection, buildContex
       }
     }
 
-    return true
+    return !sectionOrphaned && !contextOrphaned
   }
 
   /** 卸载插件时幂等释放全部提示词句柄，后续再调 sync() 静默忽略。 */
@@ -139,8 +160,9 @@ export function createPromptLifecycle({ ctx, isWanted, buildSection, buildContex
     dispose,
     state: () => ({
       disposed,
-      sectionActive: sectionDisposer !== undefined,
-      contextActive: contextDisposer !== undefined,
+      sectionActive: sectionDisposer !== undefined || sectionOrphaned,
+      contextActive: contextDisposer !== undefined || contextOrphaned,
+      ...(sectionOrphaned || contextOrphaned ? { orphaned: true } : {}),
     }),
   }
 }

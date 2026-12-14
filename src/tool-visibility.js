@@ -212,7 +212,11 @@ export function mountToolVisibility({ ctx, tool, isEligible, createRegistry = cr
 
   const applyResult = (agent, token, available) => {
     if (!closed && checks.get(agent) === token) {
-      registry.set(agent, available === true ? [tool.name] : [])
+      try {
+        registry.set(agent, available === true ? [tool.name] : [])
+      } catch (error) {
+        report('error', `consult-advisor: 写入 ${tool.name} 对会话 ${agent?.session?.id ?? agent?.id ?? 'unknown'} 的可见性失败`, error)
+      }
     }
   }
 
@@ -276,8 +280,20 @@ export function mountToolVisibility({ ctx, tool, isEligible, createRegistry = cr
     if (closed) return
     const agents = resolveAgentsService(ctx)
     if (typeof agents?.list !== 'function') return
-    for (const agent of agents.list()) {
-      checkInBackground(agent)
+    let listed
+    try {
+      listed = agents.list()
+    } catch (error) {
+      report('error', `consult-advisor: 枚举活动会话以刷新 ${tool.name} 可见性失败`, error)
+      return
+    }
+    if (!listed || typeof listed[Symbol.iterator] !== 'function') return
+    for (const agent of listed) {
+      try {
+        checkInBackground(agent)
+      } catch (error) {
+        report('error', `consult-advisor: 刷新 ${tool.name} 对会话 ${agent?.session?.id ?? agent?.id ?? 'unknown'} 的可见性异常`, error)
+      }
     }
   }
 
@@ -320,10 +336,18 @@ export function mountToolVisibility({ ctx, tool, isEligible, createRegistry = cr
   const dispose = () => {
     if (closed) return
     closed = true
-    disposeAgentCreated?.()
-    disposeSessionEvent?.()
-    disposeInclude()
-    disposeRegistration()
+    const safeDispose = (label, fn) => {
+      if (typeof fn !== 'function') return
+      try {
+        fn()
+      } catch (error) {
+        ctx?.logger?.warn?.('consult-advisor: 卸载工具可见性 %s 失败（已隔离继续）：%s', label, String(error))
+      }
+    }
+    safeDispose('agent/created', disposeAgentCreated)
+    safeDispose('session/event', disposeSessionEvent)
+    safeDispose('tools.include', disposeInclude)
+    safeDispose('registry.register', disposeRegistration)
   }
 
   return {

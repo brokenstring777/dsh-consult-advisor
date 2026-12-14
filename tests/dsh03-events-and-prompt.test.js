@@ -770,12 +770,18 @@ test('AD-08：单侧注入抛错（context 失败 / section 失败 / dispose 失
     assert.equal(prompt.stats().activeSections, 1)
     assert.equal(prompt.stats().activeContexts, 1)
 
-    // 3) 释放时 section disposer 抛错 → 仍必须把 context 也安全注销，不泄漏且不抛异常
+    // 3) 释放时 section disposer 抛错 → 仍必须把 context 安全注销，且保留诚实残留态（不误报 inactive），
+    //    后续失败解除后再调 sync(false) 可重放 disposer 真正清零并恢复开启。
     prompt.setFailSectionDispose(true)
     wanted = false
+    assert.equal(lifecycle.sync(), false)
+    assert.equal(prompt.stats().activeContexts, 0, 'section 注销抛错不得阻断 context 注销')
+    assert.deepEqual(lifecycle.state(), { disposed: false, sectionActive: true, contextActive: false, orphaned: true })
+
+    // 故障解除后重试关闭：重放保留的 section disposer 彻底清零
+    prompt.setFailSectionDispose(false)
     assert.equal(lifecycle.sync(), true)
     assert.equal(prompt.stats().activeSections, 0)
-    assert.equal(prompt.stats().activeContexts, 0, 'section 注销抛错不得阻断 context 注销')
     assert.deepEqual(lifecycle.state(), { disposed: false, sectionActive: false, contextActive: false })
 
     // 再次开启正常，dispose 后再 sync 静默忽略
