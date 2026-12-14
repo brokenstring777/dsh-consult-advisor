@@ -8,7 +8,14 @@
  *   3. 标记是否像"一切正常"的一句话收尾。
  */
 
-import { cutToBytes } from './redaction.js'
+import {
+  BUDGET_SOURCE_SET,
+  clipAdvisorOutput,
+  LOCAL_CLIP_MARKER,
+  OUTPUT_INCOMPLETE_REASONS,
+} from './output-integrity.js'
+
+export { LOCAL_CLIP_MARKER }
 
 /** 顾问正文返回上限（字节）。约 300 词的建议远小于这个值。 */
 export const MAX_BODY_BYTES = 16384
@@ -22,7 +29,9 @@ export const OUTPUT_TRUNCATION_CAUSES = Object.freeze([
 ])
 
 export const PARTIAL_REASONS = Object.freeze([
-  'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing', 'insufficient_evidence', 'synthesis_condensed',
+  'max_tokens', 'collection_limit', 'local_clip',
+  ...OUTPUT_INCOMPLETE_REASONS,
+  'input_truncated', 'images_missing', 'insufficient_evidence', 'synthesis_condensed',
   'privacy_summary', 'empty_inventory',
 ])
 
@@ -30,7 +39,7 @@ export const PARTIAL_REASONS = Object.freeze([
  * 汇总顾问输出侧截断的量化明细（与 `inputTruncation` 对称，仅含固定枚举与非负整数）。
  * @param {object|undefined} response 路由调用结果。
  * @param {object|undefined} parsed 协议解析结果。
- * @param {{maxOutputTokens?: number, maxResponseBytes?: number}} [options] 配置上限。
+ * @param {{maxOutputTokens?: number, maxOutputTokensSource?: string, maxResponseBytes?: number}} [options] 配置上限。
  * @returns {object|undefined} 输出截断明细；未截断返回 undefined。
  */
 export function buildOutputTruncation(response, parsed, options = {}) {
@@ -44,17 +53,19 @@ export function buildOutputTruncation(response, parsed, options = {}) {
   }
   if (causes.length === 0) return undefined
   const out = { causes: Object.freeze(causes) }
-  if (Number.isSafeInteger(parsed?.outputBytesBefore) && parsed.outputBytesBefore >= 0) {
-    out.outputBytesBefore = parsed.outputBytesBefore
-  }
-  if (Number.isSafeInteger(parsed?.outputBytesAfter) && parsed.outputBytesAfter >= 0) {
-    out.outputBytesAfter = parsed.outputBytesAfter
+  for (const key of ['outputBytesBefore', 'bodyBytesAfterClip', 'markerBytes', 'outputBytesAfter']) {
+    if (Number.isSafeInteger(parsed?.[key]) && parsed[key] >= 0) {
+      out[key] = parsed[key]
+    }
   }
   const maxOutputTokens = Number.isSafeInteger(options?.maxOutputTokens) && options.maxOutputTokens > 0
     ? options.maxOutputTokens
     : (Number.isSafeInteger(response?.maxOutputTokens) && response.maxOutputTokens > 0 ? response.maxOutputTokens : undefined)
   if (maxOutputTokens !== undefined) {
     out.maxOutputTokens = maxOutputTokens
+  }
+  if (typeof options?.maxOutputTokensSource === 'string' && BUDGET_SOURCE_SET.has(options.maxOutputTokensSource)) {
+    out.maxOutputTokensSource = options.maxOutputTokensSource
   }
   const maxResponseBytes = Number.isSafeInteger(parsed?.maxBodyBytes) && parsed.maxBodyBytes > 0
     ? parsed.maxBodyBytes
@@ -72,14 +83,22 @@ export function buildOutputTruncation(response, parsed, options = {}) {
 /** 仅在路由契约通过后评估完整性。一次调用可同时有多项缺失。 */
 export function partialReasonsOf(request, response, parsed) {
   const reasons = []
-  if (response.truncated) reasons.push(response.truncationReason ?? 'max_tokens')
-  if (parsed.truncated) reasons.push('local_clip')
-  if (response.synthesisInputCondensed === true) reasons.push('synthesis_condensed')
-  if (request.payloadTruncated) reasons.push('input_truncated')
-  if (request.coverage?.gaps?.includes('privacy_summary')) reasons.push('privacy_summary')
-  if (request.coverage?.emptyInventory === true) reasons.push('empty_inventory')
-  if (request.imagesMissing || response.imagesOmitted) reasons.push('images_missing')
-  if (INSUFFICIENT_PATTERNS.some(pattern => pattern.test(parsed.text))) reasons.push('insufficient_evidence')
+  const add = reason => {
+    if (typeof reason === 'string' && reason !== '' && !reasons.includes(reason)) reasons.push(reason)
+  }
+  if (response?.truncated) add(response.truncationReason ?? 'max_tokens')
+  if (response?.incompleteOutput === true && OUTPUT_INCOMPLETE_REASONS.includes(response.outputIncompleteReason)) {
+    add(response.outputIncompleteReason)
+  }
+  if (parsed?.truncated) add('local_clip')
+  if (response?.synthesisInputCondensed === true) add('synthesis_condensed')
+  if (request?.payloadTruncated) add('input_truncated')
+  if (request?.coverage?.gaps?.includes('privacy_summary')) add('privacy_summary')
+  if (request?.coverage?.emptyInventory === true) add('empty_inventory')
+  if (request?.imagesMissing || response?.imagesOmitted) add('images_missing')
+  if (typeof parsed?.text === 'string' && INSUFFICIENT_PATTERNS.some(pattern => pattern.test(parsed.text))) {
+    add('insufficient_evidence')
+  }
   return reasons
 }
 
@@ -127,15 +146,13 @@ function stripFence(text) {
 }
 
 /**
- * 按 UTF-8 字节截断，保留已写部分并注明被截断。
+ * 按插件本地 UTF-8 字节上限截断，预扣尾注字节并逐字节精确核算。
  * @param {string} text 文本。
  * @param {number} maxBytes 上限。
- * @returns {{text: string, truncated: boolean}} 结果。
+ * @returns {ReturnType<typeof clipAdvisorOutput>} 结果。
  */
 function clipToBytes(text, maxBytes) {
-  const cut = cutToBytes(text, maxBytes)
-  if (!cut.truncated) return { text: cut.text, truncated: false }
-  return { text: `${cut.text}\n\n[The advice reached the advisor model's output limit and was cut off here.]`, truncated: true }
+  return clipAdvisorOutput(text, maxBytes)
 }
 
 const MD_IMAGE_ALT_ATOM = '(?:\\\\[\\[\\]]|\\[[^\\[\\]\\r\\n]{0,64}\\]|[^\\[\\]\\r\\n]){0,200}'
@@ -428,18 +445,18 @@ export function parseAdvisorOutput(text, options = {}) {
   const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
     ? options.maxBodyBytes
     : MAX_BODY_BYTES
-  const outputBytesBefore = Buffer.byteLength(body, 'utf8')
   const clipped = clipToBytes(body, maxBodyBytes)
-  const outputBytesAfter = clipped.truncated ? Math.min(outputBytesBefore, maxBodyBytes) : outputBytesBefore
   const verdict = classify(clipped.text)
   return {
     ok: true,
     text: clipped.text,
     verdict,
     truncated: clipped.truncated,
-    outputBytesBefore,
-    outputBytesAfter,
-    maxBodyBytes,
+    outputBytesBefore: clipped.outputBytesBefore,
+    bodyBytesAfterClip: clipped.bodyBytesAfterClip,
+    markerBytes: clipped.markerBytes,
+    outputBytesAfter: clipped.outputBytesAfter,
+    maxBodyBytes: clipped.maxBodyBytes,
   }
 }
 

@@ -30,11 +30,19 @@ function inputTruncationText(info) {
 function outputTruncationText(info) {
   const causes = Array.isArray(info?.causes) ? info.causes : []
   const parts = []
+  const hasTrunc = causes.includes('max_tokens') || causes.includes('collection_limit') || causes.includes('local_clip')
+  const hasIncomplete = causes.includes('provider_error') || causes.includes('stream_failed')
+    || causes.includes('no_terminal_state') || causes.includes('unexpected_finish')
   if (causes.includes('max_tokens')) parts.push('达到模型输出上限（max_tokens）')
   if (causes.includes('collection_limit')) parts.push('达到响应流收集上限')
-  if (causes.includes('local_clip')) parts.push('达到本地正文上限')
+  if (causes.includes('local_clip')) parts.push('达到插件本地正文上限')
+  if (causes.includes('provider_error')) parts.push('上游报错中断（已保留部分正文）')
+  if (causes.includes('stream_failed')) parts.push('响应流中途异常（已保留部分正文）')
+  if (causes.includes('no_terminal_state')) parts.push('响应缺少正常终态（已保留部分正文）')
+  if (causes.includes('unexpected_finish')) parts.push('响应返回异常终态（已保留部分正文）')
   if (parts.length === 0) return '顾问输出在上限处被截断。'
-  return `顾问输出已截断：${parts.join('；')}。`
+  const prefix = hasTrunc ? '顾问输出已截断：' : (hasIncomplete ? '顾问输出不完整：' : '顾问输出已截断：')
+  return `${prefix}${parts.join('；')}。`
 }
 
 const BATCH_SKIP_TEXT = Object.freeze({

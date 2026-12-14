@@ -16,7 +16,8 @@ import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { executeMultiBatchReview } from './batch-review.js'
 import { estimateTokens } from './budget.js'
 import { planMultiBatchReview } from './chunk-planner.js'
-import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { toolCard } from './dsh-go/card.js'
 import { readModelMetadata } from './dsh-go/model-catalog.js'
@@ -433,13 +434,15 @@ export function createTool(
         }
 
         const primaryCapacity = await lookupModelCapacity(sessionRoute)
-        const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+        const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
           config,
           routeCapacity,
           reasoningEffort: config.reasoningEffort,
           channel: 'tool',
         })
-        const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
+        const primaryOutputBudget = maxTokensMetaForCapacity(primaryCapacity)
+        const effectiveMaxOutputTokens = primaryOutputBudget.maxTokens
+        const effectiveMaxOutputTokensSource = primaryOutputBudget.source
         const sourceMetaOf = snap => ({
           overflow: snap?.overflow === true,
           droppedEvents: snap?.droppedEvents ?? 0,
@@ -460,7 +463,7 @@ export function createTool(
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
           maxConversationBytesExplicit: config.maxConversationBytesExplicit,
-          maxOutputTokens: maxTokensForCapacity(routeCapacity),
+          maxOutputTokens: maxTokensMetaForCapacity(routeCapacity).maxTokens,
           phase,
           advisorMode,
           focusText,
@@ -816,6 +819,9 @@ export function createTool(
         const effectiveReq = response.effectiveRequest
           ? { ...prepared.request, ...response.effectiveRequest }
           : prepared.request
+        const effectiveProvider = response.fallbackUsed?.provider ?? sessionRoute.provider
+        const resolvedMaxOutputTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
+        const resolvedMaxOutputTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
         // 多批模式下各 chunk 已独立记过单次账，最终记录只计入综合那一次的物理派发与用量，绝不双计 token。
         const recordDispatched = batchOutcome !== undefined
           ? batchOutcome.synthesisDispatch?.dispatched === true
@@ -861,12 +867,22 @@ export function createTool(
           const code = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined
           const failedOutputTruncation = response.status === 'truncated'
             ? buildOutputTruncation(response, undefined, {
-              maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
+              maxOutputTokens: resolvedMaxOutputTokens,
+              maxOutputTokensSource: resolvedMaxOutputTokensSource,
               maxResponseBytes: config.maxResponseBytes,
             })
             : undefined
+          const failedDiagnostics = buildOutputDiagnostics({
+            provider: effectiveProvider,
+            response,
+            partialReasons: failedOutputTruncation?.causes ?? [],
+            maxOutputTokens: resolvedMaxOutputTokens,
+            maxOutputTokensSource: resolvedMaxOutputTokensSource,
+            maxResponseBytes: config.maxResponseBytes,
+            hostVisibility: 'not_delivered',
+          })
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
-            ? `${response.failureText ?? failureText('truncated_output')}（当前输出上限 maxTokens=${effectiveReq.maxTokens ?? effectiveMaxOutputTokens}，思考过程可能占满额度，可在配置中调大 maxOutputTokens 或降低 reasoningEffort）`
+            ? `${response.failureText ?? failureText('truncated_output')}（当前输出上限 maxTokens=${resolvedMaxOutputTokens}，来源=${resolvedMaxOutputTokensSource}，思考过程可能占满额度，可在配置中调大 maxOutputTokens 或移除旧显式上限以启用动态预算）`
             : response.failureText
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
@@ -875,6 +891,7 @@ export function createTool(
             proactive: false,
             failureKind: response.failureKind,
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
+            outputDiagnostics: failedDiagnostics,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
@@ -887,6 +904,7 @@ export function createTool(
             code,
             failureKind: response.failureKind,
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
+            outputDiagnostics: failedDiagnostics,
             httpStatus: Number.isInteger(response.failure?.status) ? response.failure.status : undefined,
             ...response.observation === undefined ? {} : { observation: response.observation },
           })
@@ -909,12 +927,23 @@ export function createTool(
 
         const parsed = batchOutcome?.parsed ?? parseAdvisorOutput(response.text, { maxBodyBytes: config.maxResponseBytes })
         if (!parsed.ok) {
+          const invalidDiagnostics = buildOutputDiagnostics({
+            provider: effectiveProvider,
+            response,
+            parsed,
+            partialReasons: [],
+            maxOutputTokens: resolvedMaxOutputTokens,
+            maxOutputTokensSource: resolvedMaxOutputTokensSource,
+            maxResponseBytes: config.maxResponseBytes,
+            hostVisibility: 'not_delivered',
+          })
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
             route: effectiveRoute,
             durationMs,
             proactive: false,
             failureKind: 'unparsable_output',
+            outputDiagnostics: invalidDiagnostics,
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
@@ -940,8 +969,19 @@ export function createTool(
         }
         const partialReasons = partialReasonsOf(requestForPartial, response, parsed)
         const outputTruncation = buildOutputTruncation(response, parsed, {
-          maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
+          maxOutputTokens: resolvedMaxOutputTokens,
+          maxOutputTokensSource: resolvedMaxOutputTokensSource,
           maxResponseBytes: config.maxResponseBytes,
+        })
+        const outputDiagnostics = buildOutputDiagnostics({
+          provider: effectiveProvider,
+          response,
+          parsed,
+          partialReasons,
+          maxOutputTokens: resolvedMaxOutputTokens,
+          maxOutputTokensSource: resolvedMaxOutputTokensSource,
+          maxResponseBytes: config.maxResponseBytes,
+          hostVisibility: 'unknown',
         })
         const partial = partialReasons.length > 0
         const verdict = partial ? 'insufficient_evidence' : parsed.verdict
@@ -980,12 +1020,15 @@ export function createTool(
 
         const totalUsage = response.totalUsage ?? response.usage
         const sanitizedUsage = totalUsage === undefined ? undefined : sanitizeUsage(totalUsage)
+        const decisionId = runtime.reserveDecisionId?.() ?? ''
         runtime.recordAdvisorCall?.(sessionId, {
+          ...(decisionId === '' ? {} : { id: decisionId }),
           status: 'ok',
           verdict,
           partialReasons,
           inputTruncation: effectivePayloadTruncated ? effectiveReq.inputTruncation : undefined,
           outputTruncation,
+          outputDiagnostics,
           coverage: finalCoverage,
           route: effectiveRoute,
           durationMs,
@@ -1003,12 +1046,14 @@ export function createTool(
           contextMode,
           verdict,
           partialReasons,
+          outputDiagnostics,
           coverageStatus: finalCoverage?.status,
           durationMs,
           ...(sanitizedUsage === undefined ? {} : { usage: sanitizedUsage }),
         })
 
         return buildResult('ok', {
+          ...(decisionId === '' ? {} : { decisionId }),
           verdict,
           partialReasons,
           advice,

@@ -37,7 +37,8 @@ import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
-import { resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { readModelMetadata } from './dsh-go/model-catalog.js'
@@ -420,13 +421,15 @@ export function createFinalReviewHook(deps) {
         return resolveRouteCapacity({ modelInfo, config })
       }
       const primaryCapacity = await lookupModelCapacity(routeInfo)
-      const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+      const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
         routeCapacity,
         reasoningEffort: config.reasoningEffort,
         channel: 'finalReview',
       })
-      const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
+      const primaryOutputBudget = maxTokensMetaForCapacity(primaryCapacity)
+      const effectiveMaxOutputTokens = primaryOutputBudget.maxTokens
+      const effectiveMaxOutputTokensSource = primaryOutputBudget.source
       const sourceMetaOf = snap => ({
         overflow: snap?.overflow === true,
         droppedEvents: snap?.droppedEvents ?? 0,
@@ -447,7 +450,7 @@ export function createFinalReviewHook(deps) {
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
         maxConversationBytesExplicit: config.maxConversationBytesExplicit,
-        maxOutputTokens: maxTokensForCapacity(routeCapacity),
+        maxOutputTokens: maxTokensMetaForCapacity(routeCapacity).maxTokens,
         phase: 'review',
         advisorMode: 'silent-review',
         note: `${note}\n\n${REVIEW_SEVERITY_INSTRUCTION}`,
@@ -651,15 +654,28 @@ export function createFinalReviewHook(deps) {
           return
         }
 
+        const effectiveProvider = response.fallbackUsed?.provider ?? routeInfo.provider
         if (response.status !== 'ok') {
+          const resolvedFailMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
+          const resolvedFailSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
           const failedOutputTruncation = response.status === 'truncated'
             ? buildOutputTruncation(response, undefined, {
-              maxOutputTokens: response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens,
+              maxOutputTokens: resolvedFailMaxTokens,
+              maxOutputTokensSource: resolvedFailSource,
               maxResponseBytes: config.maxResponseBytes,
             })
             : undefined
+          const failedDiagnostics = buildOutputDiagnostics({
+            provider: effectiveProvider,
+            response,
+            partialReasons: failedOutputTruncation?.causes ?? [],
+            maxOutputTokens: resolvedFailMaxTokens,
+            maxOutputTokensSource: resolvedFailSource,
+            maxResponseBytes: config.maxResponseBytes,
+            hostVisibility: 'not_delivered',
+          })
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
-            ? `${response.failureText ?? ''}（当前输出上限 maxTokens=${response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens}，思考过程可能占满额度）`
+            ? `${response.failureText ?? ''}（当前输出上限 maxTokens=${resolvedFailMaxTokens}，来源=${resolvedFailSource}，思考过程可能占满额度）`
             : (response.failureText ?? '')
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
@@ -670,6 +686,7 @@ export function createFinalReviewHook(deps) {
             dispatched: recordDispatched,
             failureKind: response.failureKind,
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
+            outputDiagnostics: failedDiagnostics,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
             ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
@@ -683,6 +700,7 @@ export function createFinalReviewHook(deps) {
             reason: response.reason,
             failureKind: response.failureKind,
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
+            outputDiagnostics: failedDiagnostics,
             durationMs,
           })
           // 失败必须**看得见**：过去这里完全静默，用户会把「顾问没应答」读成
@@ -695,7 +713,22 @@ export function createFinalReviewHook(deps) {
           return
         }
         const parsed = parseReviewFindings(response.text, { maxBodyBytes: config.maxResponseBytes })
+        const effectiveReq = response.effectiveRequest
+          ? { ...prepared.request, ...response.effectiveRequest }
+          : prepared.request
+        const resolvedMaxTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
+        const resolvedMaxTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
         if (!parsed.ok) {
+          const invalidDiagnostics = buildOutputDiagnostics({
+            provider: effectiveProvider,
+            response,
+            parsed,
+            partialReasons: [],
+            maxOutputTokens: resolvedMaxTokens,
+            maxOutputTokensSource: resolvedMaxTokensSource,
+            maxResponseBytes: config.maxResponseBytes,
+            hostVisibility: 'not_delivered',
+          })
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'invalid_output',
             route: effectiveRoute,
@@ -704,12 +737,13 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'failed',
             dispatched: recordDispatched,
             failureKind: 'unparsable_output',
+            outputDiagnostics: invalidDiagnostics,
             ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
             payloadBytes,
             edited: prepared.request.edited === true,
           })
-          void writeDiag('final-review:invalid', { sessionId, turn, durationMs })
+          void writeDiag('final-review:invalid', { sessionId, turn, durationMs, outputDiagnostics: invalidDiagnostics })
           noticeReviewFailure(runtime, agent, {
             route: effectiveRoute,
             kind: 'unparsable_output',
@@ -717,22 +751,31 @@ export function createFinalReviewHook(deps) {
           })
           return
         }
-        const effectiveReq = response.effectiveRequest
-          ? { ...prepared.request, ...response.effectiveRequest }
-          : prepared.request
         const finalCoverage = effectiveReq.coverage
         const effectivePayloadTruncated = effectiveReq.payloadTruncated
         const outputTruncation = buildOutputTruncation(response, parsed, {
-          maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
+          maxOutputTokens: resolvedMaxTokens,
+          maxOutputTokensSource: resolvedMaxTokensSource,
           maxResponseBytes: config.maxResponseBytes,
         })
         const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)
+        const outputDiagnostics = buildOutputDiagnostics({
+          provider: effectiveProvider,
+          response,
+          parsed,
+          partialReasons,
+          maxOutputTokens: resolvedMaxTokens,
+          maxOutputTokensSource: resolvedMaxTokensSource,
+          maxResponseBytes: config.maxResponseBytes,
+          hostVisibility: gate.inject ? 'unknown' : 'not_delivered',
+        })
         void writeDiag('final-review:outcome', {
           sessionId,
           turn,
           outcome,
           verdict,
           partialReasons,
+          outputDiagnostics,
           coverageStatus: finalCoverage?.status,
           gate: gate.gate,
           severity: gate.counts,
@@ -756,6 +799,7 @@ export function createFinalReviewHook(deps) {
             partialReasons,
             inputTruncation: effectivePayloadTruncated ? effectiveReq.inputTruncation : undefined,
             outputTruncation,
+            outputDiagnostics,
             coverage: finalCoverage,
             channel: 'finalReview',
             severity: {
@@ -846,6 +890,7 @@ export function createFinalReviewHook(deps) {
           partialReasons,
           inputTruncation: effectivePayloadTruncated ? effectiveReq.inputTruncation : undefined,
           outputTruncation,
+          outputDiagnostics,
           coverage: finalCoverage,
           channel: 'finalReview',
           advice: gate.advice,
