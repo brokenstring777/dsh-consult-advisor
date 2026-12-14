@@ -16,12 +16,17 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: 'Publish to npm (leave empty for a dry run)'
+        description: 'To publish to npm, enter exact package.json version (leave empty for dry run)'
         required: false
         default: ''
 
 permissions:
   contents: read
+
+# 串行化发布工作流，避免两个版本竞速导致 npm dist-tag 回退或抢锁。
+concurrency:
+  group: publish-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
   secrets:
@@ -52,6 +57,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.verify.outputs.version }}
+      prerelease: ${{ steps.verify.outputs.prerelease }}
+      dist_tag: ${{ steps.verify.outputs.dist_tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -62,16 +69,41 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Verify the tag matches package.json
+      - name: Verify ref, version, and dist-tag isolation
         id: verify
+        env:
+          INPUT_PUBLISH: ${{ inputs.publish }}
         run: |
           version=$(node -p "require('./package.json').version")
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$version" != "$tag" ]; then
-            echo "tag $tag does not match package.json version $version" >&2
-            exit 1
+          case "$version" in
+            *-*)
+              prerelease="true"
+              dist_tag="next"
+              ;;
+            *)
+              prerelease="false"
+              dist_tag="latest"
+              ;;
+          esac
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [ "$version" != "$tag" ]; then
+              echo "tag $tag does not match package.json version $version" >&2
+              exit 1
+            fi
+          elif [ -n "$INPUT_PUBLISH" ]; then
+            if [ "$INPUT_PUBLISH" != "$version" ]; then
+              echo "manual publish input ($INPUT_PUBLISH) must match package.json version ($version)" >&2
+              exit 1
+            fi
+            if [ "$prerelease" = "false" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "manual stable publish to latest is restricted to refs/heads/main (got $GITHUB_REF)" >&2
+              exit 1
+            fi
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
       - name: Check and test
         run: |
           npm run check
@@ -106,13 +138,18 @@ jobs:
           name: tarball
           path: dist
       # Trusted Publishing：setup-node 检测到 OIDC 就用 id-token，不需要 NODE_AUTH_TOKEN。
+      # 预发版本（含连字符，如 0.12.0-rc.2）固定发到 --tag next，绝不覆盖正式 latest 渠道。
       - name: Publish to npm (trusted publishing)
         if: ${{ github.event_name == 'push' || inputs.publish != '' }}
-        run: npm publish ./dist/*.tgz --provenance --access public
+        env:
+          DIST_TAG: ${{ needs.pack.outputs.dist_tag }}
+        run: |
+          echo "Publishing with npm dist-tag: $DIST_TAG"
+          npm publish ./dist/*.tgz --tag "$DIST_TAG" --provenance --access public
 
   release:
-    # 依赖 pack、secrets 与 dependencies 门禁，确保发布产物已通过漏洞扫描。
-    needs: [pack, secrets, dependencies]
+    # 依赖 publish 成功，确保 npm 发布失败时不会产出孤立的 GitHub Release。
+    needs: [pack, secrets, dependencies, publish]
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     permissions:
@@ -126,3 +163,4 @@ jobs:
         with:
           files: dist/*.tgz
           generate_release_notes: true
+          prerelease: ${{ needs.pack.outputs.prerelease == 'true' }}

@@ -21,10 +21,17 @@ const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
 
 const args = process.argv.slice(2)
 const useGit = args.includes('--git')
+const allowPrerelease = args.includes('--allow-prerelease')
 const outIndex = args.includes('--out')
   ? resolve(ROOT, args[args.indexOf('--out') + 1])
   : resolve(ROOT, 'market/index.json')
 const outDir = dirname(outIndex)
+
+if (typeof pkg.version === 'string' && pkg.version.includes('-') && !allowPrerelease) {
+  console.error(`consult-advisor: refusing to build production market/index.json for prerelease version ${pkg.version}.`)
+  console.error('consult-advisor: stable market/index.json must stay on a released stable version (pass --allow-prerelease only for isolated sandbox testing).')
+  process.exit(1)
+}
 
 /** npm registry 的 packument。 */
 const REGISTRY = 'https://registry.npmjs.org'
