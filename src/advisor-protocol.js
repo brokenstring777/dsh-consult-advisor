@@ -90,6 +90,11 @@ export function partialReasonsOf(request, response, parsed) {
   if (response?.incompleteOutput === true && OUTPUT_INCOMPLETE_REASONS.includes(response.outputIncompleteReason)) {
     add(response.outputIncompleteReason)
   }
+  if (Array.isArray(response?.batchIncompleteReasons)) {
+    for (const reason of response.batchIncompleteReasons) {
+      if (OUTPUT_INCOMPLETE_REASONS.includes(reason)) add(reason)
+    }
+  }
   if (parsed?.truncated) add('local_clip')
   if (response?.synthesisInputCondensed === true) add('synthesis_condensed')
   if (request?.payloadTruncated) add('input_truncated')

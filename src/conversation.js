@@ -8,7 +8,15 @@
  */
 
 import { cutToBytes, snapshotStructuredArgs } from './redaction.js'
-import { isHostPrunedToolResultEvent } from './output-integrity.js'
+import {
+  extractReplacedSourceSeq,
+  extractReplaceRange,
+  extractShadowedRange,
+  extractToolResultText,
+  HOST_PRUNE_MARKER,
+  isHostPrunedToolResultEvent,
+  isSeqInRanges,
+} from './output-integrity.js'
 import { ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 
 /** 一条消息最多保留的文本字节（单条超长时截断，避免一条日志吃掉整个窗口）。 */
@@ -357,10 +365,14 @@ export function buildConversation(events) {
   if (!Array.isArray(events)) return { messages, userMessages, toolResultCount }
 
   // 工具调用名与调用参数按 callId 索引，配对到对应的 tool/result；
-  // 同时识别 DSH compaction/prune 与 surfaceOp.replace 替换链，避免同一工具结果重复入队并准确标注宿主修剪状态。
+  // 同时识别 DSH compaction/prune 与 surfaceOp.replace（含 startSeq/endSeq 与 range.fromSeq/toSeq）
+  // 以及无 linkage 仅 shadowedSeqs 的替换链，用区间数组 O(ranges) 匹配避免无界循环 DoS。
   const callMeta = new Map()
   const shadowedSeqs = new Set()
+  const shadowedRanges = []
   const replacedToolResultSeqs = new Set()
+  const replacedRanges = []
+  const toolResultEventsByCall = new Map()
   for (const event of events) {
     if (event.type === 'tool/call' && typeof event.data?.callId === 'string') {
       const rawArgs = event.data.arguments ?? event.data.args ?? event.data.input
@@ -375,19 +387,52 @@ export function buildConversation(events) {
         argsData,
         rawArgsText,
       })
-    } else if (event.type === 'compaction/prune' && Array.isArray(event.data?.shadowedSeqs)) {
-      for (const seq of event.data.shadowedSeqs) {
-        if (Number.isSafeInteger(seq)) shadowedSeqs.add(seq)
+    } else if (event.type === 'compaction/prune') {
+      if (Array.isArray(event.data?.shadowedSeqs)) {
+        for (const seq of event.data.shadowedSeqs) {
+          if (Number.isSafeInteger(seq)) shadowedSeqs.add(seq)
+        }
       }
-    } else if (event.type === 'tool/result' && event.surfaceOp !== null && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
-      if (Array.isArray(event.sourceEventSeqs)) {
-        for (const seq of event.sourceEventSeqs) {
-          if (Number.isSafeInteger(seq)) replacedToolResultSeqs.add(seq)
+      const sr = extractShadowedRange(event.data)
+      if (sr !== undefined) shadowedRanges.push(sr)
+    } else if (event.type === 'tool/result') {
+      const cid = event.data?.message?.source?.callId
+      if (typeof cid === 'string' && cid !== '') {
+        let list = toolResultEventsByCall.get(cid)
+        if (!list) {
+          list = []
+          toolResultEventsByCall.set(cid, list)
         }
-      } else if (Number.isSafeInteger(event.surfaceOp.startSeq) && Number.isSafeInteger(event.surfaceOp.endSeq)) {
-        for (let seq = event.surfaceOp.startSeq; seq <= event.surfaceOp.endSeq; seq += 1) {
-          replacedToolResultSeqs.add(seq)
+        list.push(event)
+      }
+      if (event.surfaceOp !== null && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+        if (Array.isArray(event.sourceEventSeqs)) {
+          for (const seq of event.sourceEventSeqs) {
+            if (Number.isSafeInteger(seq)) replacedToolResultSeqs.add(seq)
+          }
         }
+        const range = extractReplaceRange(event.surfaceOp)
+        if (range !== undefined) replacedRanges.push({ ...range, replacerEvent: event })
+      }
+    }
+  }
+
+  // 无 linkage（缺 surfaceOp.replace / sourceEventSeqs）兜底：若同 callId 存在已被 compaction/prune 遮蔽的原件，
+  // 且后面出现含修剪标记的新 tool/result，则跳过旧原件并把新结果关联到原 seq。
+  const shadowedReplacementOriginalByEvent = new WeakMap()
+  const markerTrimmed = HOST_PRUNE_MARKER.trim()
+  for (const list of toolResultEventsByCall.values()) {
+    if (list.length < 2) continue
+    let lastShadowedOrigSeq
+    for (const ev of list) {
+      const isReplace = ev.surfaceOp !== null && typeof ev.surfaceOp === 'object' && ev.surfaceOp.op === 'replace'
+      const seq = ev.seq
+      const isShadowed = Number.isSafeInteger(seq) && (shadowedSeqs.has(seq) || isSeqInRanges(seq, shadowedRanges))
+      if (!isReplace && isShadowed) {
+        lastShadowedOrigSeq = seq
+      } else if (!isReplace && lastShadowedOrigSeq !== undefined && extractToolResultText(ev).includes(markerTrimmed)) {
+        replacedToolResultSeqs.add(lastShadowedOrigSeq)
+        shadowedReplacementOriginalByEvent.set(ev, lastShadowedOrigSeq)
       }
     }
   }
@@ -462,7 +507,13 @@ export function buildConversation(events) {
       continue
     }
     if (event.type === 'tool/result') {
-      if (Number.isSafeInteger(event.seq) && replacedToolResultSeqs.has(event.seq)) continue
+      const replacedByRange = Number.isSafeInteger(event.seq) && replacedRanges.some(r => (
+        r.replacerEvent !== event
+        && (!Number.isSafeInteger(r.replacerEvent?.seq) || event.seq < r.replacerEvent.seq)
+        && event.seq >= r.start
+        && event.seq <= r.end
+      ))
+      if ((Number.isSafeInteger(event.seq) && replacedToolResultSeqs.has(event.seq)) || replacedByRange) continue
       const message = event.data?.message
       const callId = message?.source?.callId
       const sourceKind = message?.source?.kind
@@ -480,11 +531,12 @@ export function buildConversation(events) {
       if (text.trim().length === 0 && images.length === 0 && args.length === 0 && rawArgsText === undefined) continue
       toolResultCount += 1
       const clipped = clip(text)
-      const hostCompacted = isHostPrunedToolResultEvent(event, shadowedSeqs)
+      const fallbackShadowedOrig = shadowedReplacementOriginalByEvent.get(event)
+      const hostCompacted = isHostPrunedToolResultEvent(event, shadowedSeqs, {
+        replacesShadowedSeq: fallbackShadowedOrig !== undefined,
+      })
       const originalSeq = hostCompacted
-        ? (Array.isArray(event.sourceEventSeqs) && Number.isSafeInteger(event.sourceEventSeqs[0])
-          ? event.sourceEventSeqs[0]
-          : (Number.isSafeInteger(event.surfaceOp?.startSeq) ? event.surfaceOp.startSeq : undefined))
+        ? extractReplacedSourceSeq(event, fallbackShadowedOrig)
         : undefined
       messages.push({
         role: 'tool',
