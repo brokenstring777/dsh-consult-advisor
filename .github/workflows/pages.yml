@@ -26,6 +26,19 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Guard stable branch and non-prerelease version
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Pages market index deployment is restricted to refs/heads/main (got $GITHUB_REF)" >&2
+            exit 1
+          fi
+          version=$(node -p "require('./package.json').version")
+          case "$version" in
+            *-*)
+              echo "Refusing to deploy prerelease version ($version) to stable Pages market index" >&2
+              exit 1
+              ;;
+          esac
       - name: Build the index
         run: node scripts/build-index.mjs
       - name: Validate the index
