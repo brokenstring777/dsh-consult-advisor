@@ -46,7 +46,7 @@ import {
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
-import { buildOutputDiagnostics, OUTPUT_INCOMPLETE_REASONS } from './output-integrity.js'
+import { buildOutputDiagnostics, clipAdvisorOutput, OUTPUT_INCOMPLETE_REASONS } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
@@ -929,18 +929,34 @@ export function createAuditHook(deps) {
         evidenceIds,
         maxBodyBytes: config.maxResponseBytes,
       })
-      const partialSet = new Set(parsed.partialReasons ?? [])
+      // P1-6: 结构化意见渲染为可读正文后同样严格受 maxResponseBytes 约束并做逐字节核算，
+      // 防止合法大 JSON 绕过本地上限、输出超限且诊断误报 localDelivery='complete'。
+      const renderedClipped = parsed.ok && parsed.structured
+        ? clipAdvisorOutput(renderAuditOpinionText(parsed), config.maxResponseBytes)
+        : undefined
+      const effectiveParsed = renderedClipped !== undefined
+        ? {
+          ...parsed,
+          clipped: parsed.clipped === true || renderedClipped.truncated === true,
+          outputBytesBefore: renderedClipped.outputBytesBefore,
+          bodyBytesAfterClip: renderedClipped.bodyBytesAfterClip,
+          markerBytes: renderedClipped.markerBytes,
+          outputBytesAfter: renderedClipped.outputBytesAfter,
+          maxBodyBytes: renderedClipped.maxBodyBytes,
+        }
+        : parsed
+      const partialSet = new Set(effectiveParsed.partialReasons ?? [])
       if (isEdited) partialSet.add('unverified_edited_evidence')
       if (response.truncated === true) partialSet.add(response.truncationReason ?? 'max_tokens')
       if (response.incompleteOutput === true && OUTPUT_INCOMPLETE_REASONS.includes(response.outputIncompleteReason)) {
         partialSet.add(response.outputIncompleteReason)
       }
-      if (parsed.clipped === true) partialSet.add('local_clip')
+      if (effectiveParsed.clipped === true) partialSet.add('local_clip')
       if (effectiveReq.payloadTruncated === true) partialSet.add('input_truncated')
       if (effectiveReq.imagesMissing === true) partialSet.add('images_missing')
       meta.partial = [...partialSet]
       inputTruncation = effectiveReq.inputTruncation
-      outputTruncation = buildOutputTruncation(response, parsed, {
+      outputTruncation = buildOutputTruncation(response, effectiveParsed, {
         maxOutputTokens: resolvedMaxTokens,
         maxOutputTokensSource: resolvedMaxTokensSource,
         maxResponseBytes: config.maxResponseBytes,
@@ -948,17 +964,17 @@ export function createAuditHook(deps) {
       outputDiagnostics = buildOutputDiagnostics({
         provider: effectiveProvider,
         response,
-        parsed,
+        parsed: effectiveParsed,
         partialReasons: meta.partial,
         maxOutputTokens: resolvedMaxTokens,
         maxOutputTokensSource: resolvedMaxTokensSource,
         maxResponseBytes: config.maxResponseBytes,
-        hostVisibility: (!parsed.ok || parsed.status === 'insufficient' || parsed.status === 'unstructured') ? 'not_delivered' : 'unknown',
+        hostVisibility: (!effectiveParsed.ok || effectiveParsed.status === 'insufficient' || effectiveParsed.status === 'unstructured') ? 'not_delivered' : 'unknown',
       })
       coverage = effectiveReq.coverage
 
-      if (!parsed.ok) {
-        return finish('invalid_output', `the advisor output did not satisfy the ${AUDIT_PROTOCOL} contract (${parsed.reason ?? 'unknown'}), so no independent opinion was obtained.`, {
+      if (!effectiveParsed.ok) {
+        return finish('invalid_output', `the advisor output did not satisfy the ${AUDIT_PROTOCOL} contract (${effectiveParsed.reason ?? 'unknown'}), so no independent opinion was obtained.`, {
           status: 'invalid_output',
           failureKind: 'unparsable_output',
           durationMs,
@@ -969,16 +985,17 @@ export function createAuditHook(deps) {
       }
 
       // 证据不足 / 未结构化：保留可读原意，但**不交付给主模型**，也不算完成的复核。
-      if (parsed.status === 'insufficient' || parsed.status === 'unstructured') {
-        const text = parsed.status === 'insufficient'
-          ? renderAuditOpinionText(parsed)
-          : parsed.text
-        const lead = parsed.status === 'insufficient'
-          ? 'The advisor reported that the evidence pack is insufficient for a judgment, so this audit is not complete and nothing was handed to the main model.'
-          : 'The advisor output did not follow the audit contract, so this audit is not complete and nothing was handed to the main model. The text below is kept as written; it was not checked item by item.'
-        return finish(parsed.status === 'insufficient' ? 'insufficient_evidence' : 'unstructured_output', `${lead}\n\n${text}`, {
+      if (effectiveParsed.status === 'insufficient' || effectiveParsed.status === 'unstructured') {
+        const text = effectiveParsed.status === 'insufficient'
+          ? (renderedClipped?.text ?? renderAuditOpinionText(effectiveParsed))
+          : effectiveParsed.text
+        const partialNote = meta.partial.length > 0 ? ` (partial: ${meta.partial.join(', ')})` : ''
+        const lead = effectiveParsed.status === 'insufficient'
+          ? `The advisor reported that the evidence pack is insufficient for a judgment${partialNote}, so this audit is not complete and nothing was handed to the main model.`
+          : `The advisor output did not follow the audit contract${partialNote}, so this audit is not complete and nothing was handed to the main model. The text below is kept as written; it was not checked item by item.`
+        return finish(effectiveParsed.status === 'insufficient' ? 'insufficient_evidence' : 'unstructured_output', `${lead}\n\n${text}`, {
           status: 'ok',
-          kind: parsed.status === 'insufficient' ? 'insufficient_evidence' : 'unstructured_output',
+          kind: effectiveParsed.status === 'insufficient' ? 'insufficient_evidence' : 'unstructured_output',
           durationMs,
           payloadBytes,
           route: effectiveRoute,
@@ -988,8 +1005,8 @@ export function createAuditHook(deps) {
       }
 
       // ---- 交付准备：真正提交成功之后才标 delivered，避免交回失败或作废时残留风险条目 ----
-      const opinionText = renderAuditOpinionText(parsed)
-      const riskIds = parsed.risks.map(risk => risk.id)
+      const opinionText = renderedClipped?.text ?? renderAuditOpinionText(effectiveParsed)
+      const riskIds = effectiveParsed.risks.map(risk => risk.id)
       meta.risks = riskIds.length
       meta.unresolved = riskIds.length
       const decisionId = runtime.reserveDecisionId?.() ?? ''
@@ -1011,10 +1028,25 @@ export function createAuditHook(deps) {
       }
       omissionLines.push(`Isolation: ${meta.isolation}. Model lineage between the two routes is unverified.`)
 
-      const headline = riskIds.length === 0
-        ? 'Independent audit: the advisor raised no risk item to compare.'
-        : `Independent audit: ${riskIds.length} item(s) to compare — ${parsed.risks[0].id} [${parsed.risks[0].severity}] ${firstLine(parsed.risks[0].consequence)}`
-      const advice = [headline, '', opinionText, '', ...omissionLines].join('\n')
+      const isPartialAudit = meta.partial.length > 0
+      const partialBanner = isPartialAudit
+        ? `[Partial audit: ${meta.partial.join(', ')}. Output or evidence was incomplete — do not treat this result as complete clearance.]`
+        : ''
+      const headline = isPartialAudit
+        ? (riskIds.length === 0
+          ? `Independent audit (partial: ${meta.partial.join(', ')}): no risk item parsed, but this audit is incomplete and does not constitute clearance.`
+          : `Independent audit (partial: ${meta.partial.join(', ')}): ${riskIds.length} item(s) to compare — ${effectiveParsed.risks[0].id} [${effectiveParsed.risks[0].severity}] ${firstLine(effectiveParsed.risks[0].consequence)}`)
+        : (riskIds.length === 0
+          ? 'Independent audit: the advisor raised no risk item to compare.'
+          : `Independent audit: ${riskIds.length} item(s) to compare — ${effectiveParsed.risks[0].id} [${effectiveParsed.risks[0].severity}] ${firstLine(effectiveParsed.risks[0].consequence)}`)
+      const advice = [
+        headline,
+        ...(partialBanner !== '' ? [partialBanner] : []),
+        '',
+        opinionText,
+        '',
+        ...omissionLines,
+      ].join('\n')
 
       const message = buildAuditMessage({
         advice,

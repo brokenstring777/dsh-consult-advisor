@@ -507,13 +507,21 @@ export function renderResult(_args, value) {
       ? `\n\n${value.refinement}`
       : ''
     const baseText = `${header}\n\n${value.advice}${refine}${footer}${payloadNote}`
-    // 当渲染正文可能触发 DSH 工具结果修剪器（默认 8192 码点，保留头 4096 + 尾 1024）时，
-    // 把紧凑恢复锚点放在最末尾保护区（远小于 1024 码点），确保修剪标记与恢复引用不被切掉且不被二次修剪。
-    if (Array.from(baseText).length > HOST_PRUNE_DEFAULT_THRESHOLD_CHARS - 512) {
+    // 仅在渲染正文**已经超过** DSH 工具结果修剪器默认阈值（8192 码点）时才追加紧凑尾锚点，
+    // 绝不因追加锚点把原本不超阈的正文推过 8192 反而触发修剪；锚点落在 1024 码点尾保护区内，
+    // 如实标注整体完整态（state=partial/complete）与本地裁剪态，绝不把上游残缺写成 complete。
+    if (Array.from(baseText).length > HOST_PRUNE_DEFAULT_THRESHOLD_CHARS) {
       const idPart = typeof value.decisionId === 'string' && value.decisionId !== '' ? ` id=${value.decisionId}` : ''
       const localState = value.truncated === true && causes.includes('local_clip') ? 'clipped' : 'complete'
+      const partialList = Array.isArray(value.partialReasons) && value.partialReasons.length > 0
+        ? value.partialReasons
+        : (value.truncated === true ? causes : [])
+      const isPartial = value.partial === true || partialList.length > 0 || value.truncated === true
+      const statePart = isPartial
+        ? `state=partial${partialList.length > 0 ? ` reasons=${partialList.join(',')}` : ''}`
+        : 'state=complete'
       const byteLen = Buffer.byteLength(value.advice, 'utf8')
-      const anchor = `\n\n[advisor-meta:${idPart} local=${localState} bytes=${byteLen} — if middle was pruned by host compaction, do not treat this result as complete; recover the full output from the original session tool/result event]`
+      const anchor = `\n\n[advisor-meta:${idPart} ${statePart} local=${localState} bytes=${byteLen} — if middle was pruned by host compaction, do not treat this result as complete; recover the full output from the original session tool/result event]`
       return [{ type: 'text', text: `${baseText}${anchor}` }]
     }
     return [{ type: 'text', text: baseText }]

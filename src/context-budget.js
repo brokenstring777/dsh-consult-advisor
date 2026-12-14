@@ -250,6 +250,8 @@ export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
     dynamicTarget = Math.max(dynamicBase, 8192)
   }
 
+  // 256 仅作隐式默认下限；模型硬顶、窗口钳制与显式 maxInputTokens 上限必须具有更高优先级，绝不被反超。
+  dynamicTarget = Math.max(256, dynamicTarget)
   let dynamicClampedBy = 'none'
   if (modelCap > 0 && modelCap < dynamicTarget) {
     dynamicTarget = modelCap
@@ -265,11 +267,10 @@ export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
     }
   }
   if (explicitInputCap > 0 && explicitInputCap < dynamicTarget) {
-    dynamicTarget = Math.max(1, explicitInputCap)
+    dynamicTarget = explicitInputCap
     dynamicClampedBy = 'max_input_tokens'
-  } else {
-    dynamicTarget = Math.max(256, dynamicTarget)
   }
+  dynamicTarget = Math.max(1, dynamicTarget)
 
   if (config.maxOutputTokensExplicit === true) {
     let fixed = base

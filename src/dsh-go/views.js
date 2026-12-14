@@ -266,7 +266,13 @@ export function advisorCardView(_args, value) {
     if (hasInputTruncation(value)) {
       details.push(inputTruncationText(value.inputTruncation))
     }
-    if (limits.output) details.push(outputTruncationText(value.outputTruncation ?? { causes: value.partialReasons }))
+    if (limits.output) {
+      const mergedCauses = [
+        ...(Array.isArray(value.outputTruncation?.causes) ? value.outputTruncation.causes : []),
+        ...(Array.isArray(value.partialReasons) ? value.partialReasons : []),
+      ]
+      details.push(outputTruncationText({ ...(value.outputTruncation ?? {}), causes: [...new Set(mergedCauses)] }))
+    }
     if (limits.advisor && !covLine) details.push('顾问判断证据不足。')
     if (limits.unspecified) details.push('证据不足，具体原因未记录。')
     if (value.partial && !details.length && !covLine) details.push('审阅不完整，仅供参考。')

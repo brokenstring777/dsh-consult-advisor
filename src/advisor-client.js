@@ -555,7 +555,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
         continue
       }
       if (chunk.type === 'finish') {
-        finish = chunk.reason
+        finish = chunk.reason ?? undefined
         break
       }
     }
@@ -590,7 +590,9 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
   const hasText = text.trim().length > 0
 
   if (streamError !== undefined) {
-    const violation = contractViolation(false)
+    // 只要将保留已收正文以 status='ok' 交付，单次派发观测契约必须按完成态校验（要求 attempts >= 1），
+    // 防止零观测非正常终态绕过 antigravity 契约；空正文错误仍走 contractViolation(false) 保留原错误码。
+    const violation = contractViolation(hasText)
     if (violation !== undefined) {
       return {
         ...violation,
@@ -635,7 +637,11 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
     || finish?.kind === 'incomplete'
   const limit = overflow ? 'response_too_large' : isMaxTokensFinish ? 'max_tokens' : undefined
   const usable = limit !== undefined && hasText
-  const violation = contractViolation(finish?.kind === 'stop' || usable)
+  const willDeliverText = !sawToolCall
+    && finish?.kind !== 'tool-calls'
+    && finish?.kind !== 'aborted'
+    && (finish?.kind === 'stop' || hasText)
+  const violation = contractViolation(willDeliverText)
   if (violation !== undefined) {
     return {
       ...violation,
@@ -729,7 +735,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
       ...observation === undefined ? {} : { observation },
     }
   }
-  if (!limit && finish.kind !== 'stop') {
+  if (!limit && finish?.kind !== 'stop') {
     if (hasText) {
       return {
         status: 'ok',

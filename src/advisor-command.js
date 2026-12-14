@@ -135,7 +135,7 @@ export function renderAdvisorStatus(state, isDefault = true) {
     })
     const hintSuffix = budgetMeta.source === 'legacy_persisted_2048'
       ? '; legacy persisted cap — remove maxOutputTokens to use dynamic defaults'
-      : ''
+      : '; config baseline (route capacity applied per call)'
     effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (${budgetMeta.source}${hintSuffix})`)
   }
   if (effectiveParts.length > 0) {
