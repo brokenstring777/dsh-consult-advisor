@@ -31,12 +31,11 @@
         routeTransport: 'cli'
         # Optional defense in depth for antigravity: pass agySandbox:true per call.
         routeSandbox: false
-        maxInputTokens: 6000
-        maxOutputTokens: 2048
-        # Omit maxConversationBytes: explicit tool calls with a verified window adapt
-        # up to 320000 bytes. Other channels and unknown windows keep 120000.
-        # Set maxConversationBytes to 120000 to retain the fixed cap everywhere.
-        maxEvents: 2000
+        # Omit maxInputTokens, maxOutputTokens, maxConversationBytes, and maxEvents so
+        # built-in adaptive defaults apply: tool and audit calls with a verified window
+        # adapt up to 320000 bytes (automatic channels and unknown windows keep 120000),
+        # thinking models auto-reserve output headroom (8192-16384), and maxEvents uses 4000.
+        # Set any of these keys explicitly to pin a fixed cap.
         # true = preview confirmation before each send; false = direct send.
         confirmBeforeSend: false
         confirmationTimeoutMs: 900000

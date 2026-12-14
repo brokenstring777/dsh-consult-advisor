@@ -76,6 +76,9 @@ const ARGS_FRAMING_BYTES = 16
 /** 单条必需项被裁剪时的最小可用载荷下限（字节）。 */
 const MIN_REQUIRED_BODY_BYTES = 128
 
+/** 最新人工消息之前保留在必要集中的有界最近历史工具条数（防短跟进漏审刚完成的变更/部署，同时避免历史长链撑爆分母）。 */
+const RECENT_HISTORY_REQUIRED_LIMIT = 3
+
 /** 单条借用剩余预算的硬天花板（512 KiB，防止调大 maxConversationBytes 后单项膨胀到 ~1 MiB）。 */
 export const HARD_MAX_SINGLE_ITEM_BYTES = 524_288
 
@@ -176,6 +179,18 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
   const firstHuman = humanIndices.length > 0 ? humanIndices[0] : -1
   const lastHuman = humanIndices.length > 0 ? humanIndices[humanIndices.length - 1] : -1
   const recentToolIndices = new Set(toolIndices.slice(-2))
+  // 有界最近历史必要集：保留最新人工消息之前最近 K 条非只读/失败/未知工具，
+  // 既防止 50 轮历史把分母撑爆，又防止上一轮关键 edit/deploy 在用户回一句 "continue?" 后被静默当背景省略。
+  const recentHistoryRequiredIndices = new Set()
+  if (!isAudit && lastHuman > 0) {
+    for (let i = lastHuman - 1; i >= 0 && recentHistoryRequiredIndices.size < RECENT_HISTORY_REQUIRED_LIMIT; i -= 1) {
+      const msg = list[i]
+      if (msg?.role !== 'tool' || isPriorAdviceTool(msg)) continue
+      if (msg.isError === true || isKeepTool(msg) || !isKnownReadOnlyTool(msg)) {
+        recentHistoryRequiredIndices.add(i)
+      }
+    }
+  }
 
   // 相同内容去重索引：仅对非错误、非写/命令类的只读工具按 (toolName + args + content) 精确哈希匹配，
   // 保留最晚出现的那一条，把更早的完全相同副本标为 duplicateOf；不同版本内容哈希不同，绝不误合并。
@@ -266,6 +281,10 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
         // 上游配对 tool/call 丢失导致工具身份不明：保留在必要集以暴露 source_clipped 缺口。
         level = 'required_evidence'
         priority = 72
+      } else if (recentHistoryRequiredIndices.has(i)) {
+        // 最新人工消息之前的有界最近历史关键工具（写/命令/失败/未知）：留必要集防短跟进漏审。
+        level = 'required_evidence'
+        priority = msg.isError === true ? 75 : 74
       } else if (msg.isError === true || isKeepTool(msg)) {
         level = 'relevant_background'
         priority = msg.isError === true ? 70 : 55

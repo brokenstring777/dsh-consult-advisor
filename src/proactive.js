@@ -455,6 +455,12 @@ export function createProactivePreStep(deps) {
       if (superseded || response?.status !== 'ok') {
         const failStatus = superseded ? afterResponse.status : (response?.status ?? 'unavailable')
         const failCount = superseded ? 0 : (runtime.noteProactiveFailure?.(agent.session) ?? 1)
+        const failedOutputTruncation = !superseded && response?.status === 'truncated'
+          ? buildOutputTruncation(response, undefined, {
+            maxOutputTokens: response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens,
+            maxResponseBytes: config.maxResponseBytes,
+          })
+          : undefined
         runtime.recordAdvisorCall?.(sessionId, {
           status: failStatus,
           route: effectiveRoute,
@@ -465,6 +471,7 @@ export function createProactivePreStep(deps) {
           failureKind: superseded
             ? (afterResponse.status === 'timeout' ? 'timeout' : 'cancelled')
             : response?.failureKind,
+          ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
           ...response?.usage === undefined ? {} : { usage: response.usage },
           ...proactiveMeta,
           payloadBytes,
@@ -477,6 +484,7 @@ export function createProactivePreStep(deps) {
           status: failStatus,
           reason: superseded ? afterResponse.reason : response?.reason,
           failureKind: response?.failureKind,
+          ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
           consecutiveFailures: failCount,
           durationMs,
         })
