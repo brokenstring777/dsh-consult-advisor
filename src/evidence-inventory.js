@@ -256,22 +256,26 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
       } else if (inCurrentTurn && (strategy === 'complete' || !knownReadOnly)) {
         level = 'required_evidence'
         priority = knownReadOnly ? 76 : 78
-      } else if (!knownReadOnly) {
-        // 未知工具宁可进必要集并在超限时标 partial，也绝不误杀后标 complete。
-        level = 'required_evidence'
-        priority = msg.isError === true ? 75 : 72
       } else if (inCurrentTurn && contextMode === 'compact') {
         level = 'optional_history'
         priority = 20
       } else if (inCurrentTurn && lastHuman >= 0) {
         level = 'relevant_background'
         priority = 65
+      } else if (msg.callArgsMissing === true) {
+        // 上游配对 tool/call 丢失导致工具身份不明：保留在必要集以暴露 source_clipped 缺口。
+        level = 'required_evidence'
+        priority = 72
       } else if (msg.isError === true || isKeepTool(msg)) {
         level = 'relevant_background'
         priority = msg.isError === true ? 70 : 55
       } else if (recentToolIndices.has(i)) {
         level = 'relevant_background'
         priority = 60
+      } else if (!knownReadOnly) {
+        // 历史未知工具：complete 策略下保守进必要集，smart/economy 下归相关背景，避免历史长链虚撑必要分母。
+        level = strategy === 'complete' ? 'required_evidence' : 'relevant_background'
+        priority = strategy === 'complete' ? 72 : 52
       } else {
         level = 'optional_history'
         priority = 20

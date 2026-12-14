@@ -45,11 +45,11 @@ import {
 } from './audit-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
-import { resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
-import { readProviderModels } from './dsh-go/model-catalog.js'
+import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { buildEvidencePack, droppedEvidenceIds, renderPackHeader } from './evidence-pack.js'
 import { failureText } from './failure.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
@@ -644,7 +644,7 @@ export function createAuditHook(deps) {
         return undefined
       }
 
-      const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal)
+      const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal, undefined, config.maxEvents)
       const conversation = buildConversation(snapshot.events)
       if (conversation.messages.length === 0) {
         return finish('no_evidence', 'the session has no conversation to audit.')
@@ -672,14 +672,20 @@ export function createAuditHook(deps) {
       const lookupModelCapacity = async targetRoute => {
         let modelInfo
         try {
-          const models = await readProviderModels(ctx, targetRoute.provider)
-          modelInfo = models.find(m => m.id === targetRoute.model)
+          modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
         } catch {
           modelInfo = undefined
         }
         return resolveRouteCapacity({ modelInfo, config })
       }
       const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+        config,
+        routeCapacity,
+        reasoningEffort: config.reasoningEffort,
+        channel: 'audit',
+      })
+      const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
       const sourceMetaOf = snap => ({
         overflow: snap?.overflow === true,
         droppedEvents: snap?.droppedEvents ?? 0,
@@ -709,7 +715,8 @@ export function createAuditHook(deps) {
           secretPolicy: config.secretPolicy,
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
-          maxOutputTokens: config.maxOutputTokens,
+          maxConversationBytesExplicit: config.maxConversationBytesExplicit,
+          maxOutputTokens: maxTokensForCapacity(routeCapacity),
           phase: 'audit',
           advisorMode: 'audit',
           sourceMeta: sourceMetaOf(snap),
@@ -752,7 +759,7 @@ export function createAuditHook(deps) {
       const pendingBudget = runtime.budgetCheck?.(sessionId, {
         pendingTokens: estimateTokens({
           bytes: Buffer.byteLength(outbound.payloadText, 'utf8'),
-          maxTokens: config.maxOutputTokens,
+          maxTokens: effectiveMaxOutputTokens,
         }),
       }) ?? { allowed: true }
       if (pendingBudget.allowed !== true) {
@@ -762,6 +769,7 @@ export function createAuditHook(deps) {
       const replanForRoute = createRouteReplanner({
         lookupCapacity: lookupModelCapacity,
         config,
+        channel: 'audit',
         primaryOutbound: outbound,
         reviewProfile: config.reviewProfile,
         advisorMode: 'audit',
@@ -777,6 +785,7 @@ export function createAuditHook(deps) {
         readRoute: () => routeOf(sessionId),
         mainModel,
         outbound,
+        maxOutputTokens: effectiveMaxOutputTokens,
         signal: guard.signal,
         versionCheck: check,
         advisorMode: 'audit',
@@ -797,7 +806,7 @@ export function createAuditHook(deps) {
         renewReservation: handle => { runtime.renewDispatch?.(handle) },
         settleReservation: handle => { runtime.settleDispatch?.(handle) },
         rebuild: async active => {
-          const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
+          const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active, undefined, config.maxEvents)
           return prepareFrom(fresh.events, fresh)
         },
       })
@@ -870,6 +879,12 @@ export function createAuditHook(deps) {
         })
       }
       if (response.status !== 'ok') {
+        if (response.status === 'truncated') {
+          outputTruncation = buildOutputTruncation(response, undefined, {
+            maxOutputTokens: response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens,
+            maxResponseBytes: config.maxResponseBytes,
+          })
+        }
         // 取消 / 超时 / 上游失败：绝不显示通过。
         return finish(
           response.status === 'timeout' ? 'timeout' : response.status === 'cancelled' ? 'cancelled' : 'advisor_failed',
@@ -921,7 +936,7 @@ export function createAuditHook(deps) {
       meta.partial = [...partialSet]
       inputTruncation = effectiveReq.inputTruncation
       outputTruncation = buildOutputTruncation(response, parsed, {
-        maxOutputTokens: config.maxOutputTokens,
+        maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
         maxResponseBytes: config.maxResponseBytes,
       })
       coverage = effectiveReq.coverage

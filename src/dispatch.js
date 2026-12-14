@@ -34,7 +34,7 @@ export const DISPATCH_SCOPE_KEYS = Object.freeze([
   'contextMode', 'contextModeExplicit', 'contextStrategy', 'contextStrategyExplicit',
   'multiBatchEnabled', 'maxBatchesPerReview', 'maxChunkRetries', 'modelContextWindow',
   'outboundImagesEnabled', 'maxOutboundImages',
-  'maxOutboundImageBytes', 'maxConversationBytes', 'maxConversationBytesExplicit', 'maxOutputTokens', 'maxResponseBytes', 'reasoningEffort',
+  'maxOutboundImageBytes', 'maxConversationBytes', 'maxConversationBytesExplicit', 'maxOutputTokens', 'maxOutputTokensExplicit', 'maxResponseBytes', 'reasoningEffort',
   'requireOwnerSource', 'finalReview', 'finalReviewProactiveFallback',
 ])
 
@@ -70,7 +70,7 @@ export function isUserDeclined(status, reason) {
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
     versionCheck, reserve, settleReservation, renewReservation, activity, replanForRoute,
-    batchPlan,
+    batchPlan, maxOutputTokens,
     requireConfirm = false, confirmNotice = '', confirmationTimeoutMs,
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
@@ -175,7 +175,7 @@ export async function prepareDispatch(ctx, options) {
     system: buildAdvisorPolicy(reviewProfile, advisorMode),
     routeContract: config.routeContract, routeTransport: config.routeTransport,
     routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
-    maxTokens: config.maxOutputTokens,
+    maxTokens: Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : config.maxOutputTokens,
     ...(effectiveMaxCollectedChars !== undefined ? { maxCollectedChars: effectiveMaxCollectedChars } : {}),
     fallbackRoute: config.fallbackRoute,
     payloadText: outbound.payloadText, images: snapshot(outbound.images),

@@ -37,10 +37,10 @@ import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
-import { resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
-import { readProviderModels } from './dsh-go/model-catalog.js'
+import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { classifyTurnDelivery } from './delivery.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
@@ -379,7 +379,7 @@ export function createFinalReviewHook(deps) {
         timeoutMs: config.finalReviewTimeoutMs,
         phase: 'final-review',
       })
-      const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal)
+      const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal, undefined, config.maxEvents)
       if (isAuditBlocked(sessionId, turn, payload)) {
         runtime.noteTurnSkipReason?.(agent.session, 'audit_only')
         void writeDiag('final-review:yield-to-audit', { sessionId, turn, stage: 'after-snapshot' })
@@ -413,14 +413,20 @@ export function createFinalReviewHook(deps) {
       const lookupModelCapacity = async targetRoute => {
         let modelInfo
         try {
-          const models = await readProviderModels(ctx, targetRoute.provider)
-          modelInfo = models.find(m => m.id === targetRoute.model)
+          modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
         } catch {
           modelInfo = undefined
         }
         return resolveRouteCapacity({ modelInfo, config })
       }
       const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+        config,
+        routeCapacity,
+        reasoningEffort: config.reasoningEffort,
+        channel: 'finalReview',
+      })
+      const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
       const sourceMetaOf = snap => ({
         overflow: snap?.overflow === true,
         droppedEvents: snap?.droppedEvents ?? 0,
@@ -440,7 +446,8 @@ export function createFinalReviewHook(deps) {
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
-        maxOutputTokens: config.maxOutputTokens,
+        maxConversationBytesExplicit: config.maxConversationBytesExplicit,
+        maxOutputTokens: maxTokensForCapacity(routeCapacity),
         phase: 'review',
         advisorMode: 'silent-review',
         note: `${note}\n\n${REVIEW_SEVERITY_INSTRUCTION}`,
@@ -524,7 +531,7 @@ export function createFinalReviewHook(deps) {
         const pendingBudget = runtime.budgetCheck?.(sessionId, {
           pendingTokens: estimateTokens({
             bytes: Buffer.byteLength(payloadText, 'utf8'),
-            maxTokens: config.maxOutputTokens,
+            maxTokens: effectiveMaxOutputTokens,
           }),
         }) ?? { allowed: true }
         if (pendingBudget.allowed !== true) {
@@ -545,6 +552,7 @@ export function createFinalReviewHook(deps) {
         const replanForRoute = createRouteReplanner({
           lookupCapacity: lookupModelCapacity,
           config,
+          channel: 'finalReview',
           primaryOutbound: effectiveOutbound,
           reviewProfile: config.reviewProfile,
           advisorMode: 'silent-review',
@@ -553,7 +561,7 @@ export function createFinalReviewHook(deps) {
         })
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
-          mainModel, outbound: effectiveOutbound, signal: guard.signal, versionCheck: guard.check,
+          mainModel, outbound: effectiveOutbound, maxOutputTokens: effectiveMaxOutputTokens, signal: guard.signal, versionCheck: guard.check,
           replanForRoute,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与收尾复核超时对齐，并在流式传输中按事件续期。
@@ -569,7 +577,7 @@ export function createFinalReviewHook(deps) {
           renewReservation: handle => { runtime.renewDispatch?.(handle) },
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async active => {
-            const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
+            const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active, undefined, config.maxEvents)
             return prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
           },
         })
@@ -644,6 +652,15 @@ export function createFinalReviewHook(deps) {
         }
 
         if (response.status !== 'ok') {
+          const failedOutputTruncation = response.status === 'truncated'
+            ? buildOutputTruncation(response, undefined, {
+              maxOutputTokens: response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens,
+              maxResponseBytes: config.maxResponseBytes,
+            })
+            : undefined
+          const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
+            ? `${response.failureText ?? ''}（当前输出上限 maxTokens=${response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens}，思考过程可能占满额度）`
+            : (response.failureText ?? '')
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
             route: effectiveRoute,
@@ -652,6 +669,7 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'failed',
             dispatched: recordDispatched,
             failureKind: response.failureKind,
+            ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
             ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
@@ -664,6 +682,7 @@ export function createFinalReviewHook(deps) {
             status: response.status,
             reason: response.reason,
             failureKind: response.failureKind,
+            ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             durationMs,
           })
           // 失败必须**看得见**：过去这里完全静默，用户会把「顾问没应答」读成
@@ -671,7 +690,7 @@ export function createFinalReviewHook(deps) {
           noticeReviewFailure(runtime, agent, {
             route: effectiveRoute,
             kind: response.failureKind ?? 'unknown',
-            text: response.failureText ?? '',
+            text: effectiveFailureText,
           })
           return
         }
@@ -704,7 +723,7 @@ export function createFinalReviewHook(deps) {
         const finalCoverage = effectiveReq.coverage
         const effectivePayloadTruncated = effectiveReq.payloadTruncated
         const outputTruncation = buildOutputTruncation(response, parsed, {
-          maxOutputTokens: config.maxOutputTokens,
+          maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
           maxResponseBytes: config.maxResponseBytes,
         })
         const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)

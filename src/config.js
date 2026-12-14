@@ -30,9 +30,10 @@ export const DEFAULTS = Object.freeze({
   // 历史校验兼容项（仅在用户显式配置时约束 maxOutputTokens <= maxInputTokens）；
   // 实际模型上下文窗口由路由/目录探测或 modelContextWindow 声明，外发对话字节上限由 maxConversationBytes 控制。
   maxInputTokens: 6000,
-  maxOutputTokens: 2048,
-  // 顾问返回正文的本地字节上限（默认 16 KiB 对齐 MAX_BODY_BYTES，可配范围 4 KiB–128 KiB；支持按需放宽减少中文、代码与综合结论截断）。
-  maxResponseBytes: 16384,
+  // 基础输出 Token 默认值（未显式配置且命中思考/推理模型或 audit 通道时，会按模型容量自动预留推理空间，避免思考耗尽正文）。
+  maxOutputTokens: 4096,
+  // 顾问返回正文的本地字节上限（默认 32 KiB，可配范围 4 KiB–128 KiB；减少中文、代码与综合结论被本地硬截）。
+  maxResponseBytes: 32768,
   // 可选：显式声明顾问模型的上下文窗口（Token，0 表示优先读宿主/路由元数据，未知时保守估算）。
   modelContextWindow: 0,
   // 顾问看的是完整对话；这是送给顾问的对话字节预算（总预算充足时单条正文与参数不再先按 24KB/2KB 硬截）。
@@ -47,8 +48,8 @@ export const DEFAULTS = Object.freeze({
   maxChunkRetries: 1,
   // focus 提问文本上限（去首尾空白后的 Unicode 码点数，允许范围 256–8192，默认 2048；超限显式拒发并回报精确码点数）。
   maxFocusCodePoints: 2048,
-  // 会话事件窗口上限：只影响本地内存，不影响发送内容。
-  maxEvents: 2000,
+  // 会话事件窗口上限：有界读取最近事件并保留首条人工锚点，减少长会话触发 source_overflow。
+  maxEvents: 4000,
   // 外发前是否弹一次确认预览。MiniMax 只在开启时提示一次；本机保留逐次确认
   // 作为默认（本机外发闸门），需要完全对齐 MiniMax 行为时设为 false。
   confirmBeforeSend: true,
@@ -257,8 +258,9 @@ function bool(value, fallback) {
   return typeof value === 'boolean' ? value : fallback
 }
 
-// 只信任本模块生成的缺省值。复制后显式写回 120000 与缺省同值，也必须按硬上限处理。
+// 只信任本模块生成的缺省值。复制后显式写回与缺省同值，也必须按用户显式配置处理。
 const implicitConversationBudgets = new WeakSet()
+const implicitOutputBudgets = new WeakSet()
 
 /**
  * 归一化插件行配置。
@@ -338,7 +340,14 @@ export function normalizeConfig(raw) {
 
   const rawMaxInputTokens = read('maxInputTokens', undefined)
   config.maxInputTokens = positiveInt(rawMaxInputTokens, DEFAULTS.maxInputTokens)
-  config.maxOutputTokens = positiveInt(read('maxOutputTokens', DEFAULTS.maxOutputTokens), DEFAULTS.maxOutputTokens)
+  const rawMaxOutputTokens = read('maxOutputTokens', undefined)
+  config.maxOutputTokensExplicit = rawMaxOutputTokens !== undefined
+    && !(rawMaxOutputTokens === DEFAULTS.maxOutputTokens && implicitOutputBudgets.has(source))
+  if (!config.maxOutputTokensExplicit) implicitOutputBudgets.add(config)
+  config.maxOutputTokens = positiveInt(rawMaxOutputTokens, DEFAULTS.maxOutputTokens)
+  if (rawMaxInputTokens !== undefined && !config.maxOutputTokensExplicit && config.maxOutputTokens > config.maxInputTokens) {
+    config.maxOutputTokens = config.maxInputTokens
+  }
   config.maxResponseBytes = Math.min(131072, Math.max(4096, positiveInt(read('maxResponseBytes', DEFAULTS.maxResponseBytes), DEFAULTS.maxResponseBytes)))
   config.modelContextWindow = nonNegativeInt(read('modelContextWindow', DEFAULTS.modelContextWindow), DEFAULTS.modelContextWindow)
   const rawConversationBytes = read('maxConversationBytes', undefined)

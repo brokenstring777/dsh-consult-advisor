@@ -21,6 +21,55 @@ export const CATALOG_MODEL = Object.freeze({
   description: undefined,
 })
 
+const MODEL_CAP_KEYS = Object.freeze([
+  'contextWindow',
+  'maxContextTokens',
+  'contextLength',
+  'context_length',
+  'max_context_tokens',
+  'inputTokenLimit',
+  'maxInputTokens',
+  'maxOutputTokens',
+  'max_output_tokens',
+  'outputTokenLimit',
+  'defaultMaxTokens',
+  'maxTokens',
+])
+
+function extractModelCapabilities(model) {
+  const cap = {}
+  if (model === null || typeof model !== 'object') return cap
+  for (const key of MODEL_CAP_KEYS) {
+    const val = model[key]
+    if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) cap[key] = val
+  }
+  const nestedWindow = model.context?.contextWindow
+  if (typeof nestedWindow === 'number' && Number.isSafeInteger(nestedWindow) && nestedWindow > 0) {
+    cap.context = Object.freeze({ contextWindow: nestedWindow })
+    if (cap.contextWindow === undefined) cap.contextWindow = nestedWindow
+  }
+  if (model.supportsThinking === true) cap.supportsThinking = true
+  if (model.reasoning !== null && typeof model.reasoning === 'object') {
+    const efforts = Array.isArray(model.reasoning.efforts)
+      ? Object.freeze(
+        model.reasoning.efforts
+          .map(entry => (typeof entry === 'string' ? entry.trim() : (typeof entry?.id === 'string' ? entry.id.trim() : '')))
+          .filter(Boolean),
+      )
+      : Object.freeze([])
+    const defaultEffort = typeof model.reasoning.defaultEffort === 'string'
+      ? model.reasoning.defaultEffort.trim()
+      : ''
+    if (efforts.length > 0 || defaultEffort !== '') {
+      cap.reasoning = Object.freeze({
+        efforts,
+        ...(defaultEffort === '' ? {} : { defaultEffort }),
+      })
+    }
+  }
+  return cap
+}
+
 /**
  * 读取单个 provider 的模型列表。
  *
@@ -41,11 +90,7 @@ export async function readProviderModels(ctx, providerId, providerName = provide
       listed
         .filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id.length > 0)
         .map(model => {
-          const cap = {}
-          for (const key of ['contextWindow', 'maxContextTokens', 'contextLength', 'maxInputTokens', 'maxOutputTokens']) {
-            const val = model[key]
-            if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) cap[key] = val
-          }
+          const cap = extractModelCapabilities(model)
           return Object.freeze({
             provider: providerId,
             providerName: name,
@@ -60,6 +105,48 @@ export async function readProviderModels(ctx, providerId, providerName = provide
     // 一个 provider 的目录读不到就留空组，不让整份目录失败。
     return Object.freeze([])
   }
+}
+
+/**
+ * 解析单条精确路由的模型容量与思考元数据。
+ *
+ * DSH 宿主的 `listModels()` 仅返回展示字段，真实的 `context.contextWindow`、
+ * `defaultMaxTokens` 与 `reasoning` 由 `ctx.llm.resolveModelInfo(provider, model)` 提供；
+ * 宿主不支持或解析失败时自动回退到 `readProviderModels()`，兼容旧宿主与测试桩。
+ * @param {object} ctx 宿主上下文。
+ * @param {string} providerId 提供方 id。
+ * @param {string} modelId 模型 id。
+ * @param {AbortSignal} [signal] 可选取消信号。
+ * @returns {Promise<object|undefined>} 归一化模型元数据。
+ */
+export async function readModelMetadata(ctx, providerId, modelId, signal) {
+  if (typeof providerId !== 'string' || providerId === '' || typeof modelId !== 'string' || modelId === '') {
+    return undefined
+  }
+  const llm = ctx?.llm
+  if (llm !== undefined && llm !== null) {
+    const resolver = typeof llm.resolveModelInfo === 'function'
+      ? llm.resolveModelInfo.bind(llm)
+      : (typeof llm.resolveModel === 'function' ? llm.resolveModel.bind(llm) : undefined)
+    if (resolver !== undefined) {
+      try {
+        const resolved = await resolver(providerId, modelId, signal)
+        if (resolved !== null && typeof resolved === 'object') {
+          const cap = extractModelCapabilities(resolved)
+          return Object.freeze({
+            provider: typeof resolved.provider === 'string' && resolved.provider !== '' ? resolved.provider : providerId,
+            id: typeof resolved.id === 'string' && resolved.id !== '' ? resolved.id : modelId,
+            name: typeof resolved.name === 'string' && resolved.name.length > 0 ? resolved.name : modelId,
+            ...cap,
+          })
+        }
+      } catch {
+        // 精确解析失败时回退到目录列表，不阻断后续外发与旧宿主兼容路径。
+      }
+    }
+  }
+  const models = await readProviderModels(ctx, providerId)
+  return models.find(model => model.id === modelId)
 }
 
 /**
