@@ -45,7 +45,8 @@ import {
 } from './audit-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
-import { resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { buildOutputDiagnostics, OUTPUT_INCOMPLETE_REASONS } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
@@ -515,6 +516,7 @@ export function createAuditHook(deps) {
     let dispatched = false
     let inputTruncation
     let outputTruncation
+    let outputDiagnostics
     let coverage
 
     /**
@@ -551,6 +553,7 @@ export function createAuditHook(deps) {
         ...extra.advice === undefined ? {} : { advice: extra.advice },
         inputTruncation,
         outputTruncation,
+        ...(outputDiagnostics === undefined ? {} : { outputDiagnostics }),
         coverage,
         turn,
         audit: { ...meta, terminal: effectiveTerminal },
@@ -661,13 +664,15 @@ export function createAuditHook(deps) {
         return resolveRouteCapacity({ modelInfo, config })
       }
       const primaryCapacity = await lookupModelCapacity(routeInfo)
-      const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+      const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
         routeCapacity,
         reasoningEffort: config.reasoningEffort,
         channel: 'audit',
       })
-      const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
+      const primaryOutputBudget = maxTokensMetaForCapacity(primaryCapacity)
+      const effectiveMaxOutputTokens = primaryOutputBudget.maxTokens
+      const effectiveMaxOutputTokensSource = primaryOutputBudget.source
       const sourceMetaOf = snap => ({
         overflow: snap?.overflow === true,
         droppedEvents: snap?.droppedEvents ?? 0,
@@ -698,7 +703,7 @@ export function createAuditHook(deps) {
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
           maxConversationBytesExplicit: config.maxConversationBytesExplicit,
-          maxOutputTokens: maxTokensForCapacity(routeCapacity),
+          maxOutputTokens: maxTokensMetaForCapacity(routeCapacity).maxTokens,
           phase: 'audit',
           advisorMode: 'audit',
           sourceMeta: sourceMetaOf(snap),
@@ -860,13 +865,26 @@ export function createAuditHook(deps) {
           ...response.usage === undefined ? {} : { usage: response.usage },
         })
       }
+      const effectiveProvider = response.fallbackUsed?.provider ?? routeInfo.provider
       if (response.status !== 'ok') {
+        const resolvedFailMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
+        const resolvedFailSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
         if (response.status === 'truncated') {
           outputTruncation = buildOutputTruncation(response, undefined, {
-            maxOutputTokens: response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens,
+            maxOutputTokens: resolvedFailMaxTokens,
+            maxOutputTokensSource: resolvedFailSource,
             maxResponseBytes: config.maxResponseBytes,
           })
         }
+        outputDiagnostics = buildOutputDiagnostics({
+          provider: effectiveProvider,
+          response,
+          partialReasons: outputTruncation?.causes ?? [],
+          maxOutputTokens: resolvedFailMaxTokens,
+          maxOutputTokensSource: resolvedFailSource,
+          maxResponseBytes: config.maxResponseBytes,
+          hostVisibility: 'not_delivered',
+        })
         // 取消 / 超时 / 上游失败：绝不显示通过。
         return finish(
           response.status === 'timeout' ? 'timeout' : response.status === 'cancelled' ? 'cancelled' : 'advisor_failed',
@@ -885,6 +903,8 @@ export function createAuditHook(deps) {
       const effectiveReq = response.effectiveRequest
         ? { ...prepared.request, ...response.effectiveRequest }
         : prepared.request
+      const resolvedMaxTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
+      const resolvedMaxTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
       const packIds = pack.items.map(item => item.id)
       const isEdited = effectiveReq.edited === true
       // 未改稿路径直接取结构化 trim 结果（与 droppedEvidenceIds 同源），彻底杜绝工具结果内嵌伪造 `### [E5 ...]` 复活被裁证据；
@@ -912,14 +932,28 @@ export function createAuditHook(deps) {
       const partialSet = new Set(parsed.partialReasons ?? [])
       if (isEdited) partialSet.add('unverified_edited_evidence')
       if (response.truncated === true) partialSet.add(response.truncationReason ?? 'max_tokens')
+      if (response.incompleteOutput === true && OUTPUT_INCOMPLETE_REASONS.includes(response.outputIncompleteReason)) {
+        partialSet.add(response.outputIncompleteReason)
+      }
       if (parsed.clipped === true) partialSet.add('local_clip')
       if (effectiveReq.payloadTruncated === true) partialSet.add('input_truncated')
       if (effectiveReq.imagesMissing === true) partialSet.add('images_missing')
       meta.partial = [...partialSet]
       inputTruncation = effectiveReq.inputTruncation
       outputTruncation = buildOutputTruncation(response, parsed, {
-        maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
+        maxOutputTokens: resolvedMaxTokens,
+        maxOutputTokensSource: resolvedMaxTokensSource,
         maxResponseBytes: config.maxResponseBytes,
+      })
+      outputDiagnostics = buildOutputDiagnostics({
+        provider: effectiveProvider,
+        response,
+        parsed,
+        partialReasons: meta.partial,
+        maxOutputTokens: resolvedMaxTokens,
+        maxOutputTokensSource: resolvedMaxTokensSource,
+        maxResponseBytes: config.maxResponseBytes,
+        hostVisibility: (!parsed.ok || parsed.status === 'insufficient' || parsed.status === 'unstructured') ? 'not_delivered' : 'unknown',
       })
       coverage = effectiveReq.coverage
 
@@ -1062,6 +1096,7 @@ export function createAuditHook(deps) {
         audit: { ...meta, terminal: 'delivered' },
         inputTruncation,
         outputTruncation,
+        ...(outputDiagnostics === undefined ? {} : { outputDiagnostics }),
         coverage,
         ...response.usage === undefined ? {} : { usage: response.usage },
       })

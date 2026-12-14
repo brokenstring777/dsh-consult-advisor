@@ -18,7 +18,7 @@
  */
 
 import { MAX_BODY_BYTES, sanitizeAdvisorResponse } from './advisor-protocol.js'
-import { cutToBytes } from './redaction.js'
+import { clipAdvisorOutput } from './output-integrity.js'
 
 /** 协议版本：契约字段变了就换版本，解析侧按版本拒绝。 */
 export const AUDIT_PROTOCOL = 'audit-v1'
@@ -306,6 +306,8 @@ export function parseAuditOpinion(text, options = {}) {
     clipped,
     text: '',
     outputBytesBefore,
+    bodyBytesAfterClip: outputBytesBefore,
+    markerBytes: 0,
     outputBytesAfter: outputBytesBefore,
     maxBodyBytes,
   }
@@ -330,16 +332,14 @@ function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
       clipped: false,
       text: '',
       outputBytesBefore: 0,
+      bodyBytesAfterClip: 0,
+      markerBytes: 0,
       outputBytesAfter: 0,
       maxBodyBytes,
     }
   }
-  // 字节上限按审阅族同一口径（按 UTF-8 字节对齐，避免切断多字节字符/代理对）：保留已写部分并注明被截。
-  const outputBytesBefore = Buffer.byteLength(body, 'utf8')
-  const cut = cutToBytes(body, maxBodyBytes)
-  const outText = cut.truncated
-    ? `${cut.text}\n\n[The advisor output reached the size limit and was cut off here.]`
-    : cut.text
+  // 字节上限按审阅族同一口径（按 UTF-8 字节对齐并预扣尾注字节）：保留已写部分并注明插件本地裁剪。
+  const clipped = clipAdvisorOutput(body, maxBodyBytes)
   return {
     ok: true,
     status: 'unstructured',
@@ -347,11 +347,13 @@ function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
     structured: false,
     risks: [],
     partialReasons: [],
-    clipped: cut.truncated,
-    text: outText,
-    outputBytesBefore,
-    outputBytesAfter: cut.bytes,
-    maxBodyBytes,
+    clipped: clipped.truncated,
+    text: clipped.text,
+    outputBytesBefore: clipped.outputBytesBefore,
+    bodyBytesAfterClip: clipped.bodyBytesAfterClip,
+    markerBytes: clipped.markerBytes,
+    outputBytesAfter: clipped.outputBytesAfter,
+    maxBodyBytes: clipped.maxBodyBytes,
   }
 }
 

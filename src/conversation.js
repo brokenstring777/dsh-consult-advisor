@@ -8,6 +8,7 @@
  */
 
 import { cutToBytes, snapshotStructuredArgs } from './redaction.js'
+import { isHostPrunedToolResultEvent } from './output-integrity.js'
 import { ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 
 /** 一条消息最多保留的文本字节（单条超长时截断，避免一条日志吃掉整个窗口）。 */
@@ -355,8 +356,11 @@ export function buildConversation(events) {
   let toolResultCount = 0
   if (!Array.isArray(events)) return { messages, userMessages, toolResultCount }
 
-  // 工具调用名与调用参数按 callId 索引，配对到对应的 tool/result。
+  // 工具调用名与调用参数按 callId 索引，配对到对应的 tool/result；
+  // 同时识别 DSH compaction/prune 与 surfaceOp.replace 替换链，避免同一工具结果重复入队并准确标注宿主修剪状态。
   const callMeta = new Map()
+  const shadowedSeqs = new Set()
+  const replacedToolResultSeqs = new Set()
   for (const event of events) {
     if (event.type === 'tool/call' && typeof event.data?.callId === 'string') {
       const rawArgs = event.data.arguments ?? event.data.args ?? event.data.input
@@ -371,6 +375,20 @@ export function buildConversation(events) {
         argsData,
         rawArgsText,
       })
+    } else if (event.type === 'compaction/prune' && Array.isArray(event.data?.shadowedSeqs)) {
+      for (const seq of event.data.shadowedSeqs) {
+        if (Number.isSafeInteger(seq)) shadowedSeqs.add(seq)
+      }
+    } else if (event.type === 'tool/result' && event.surfaceOp !== null && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+      if (Array.isArray(event.sourceEventSeqs)) {
+        for (const seq of event.sourceEventSeqs) {
+          if (Number.isSafeInteger(seq)) replacedToolResultSeqs.add(seq)
+        }
+      } else if (Number.isSafeInteger(event.surfaceOp.startSeq) && Number.isSafeInteger(event.surfaceOp.endSeq)) {
+        for (let seq = event.surfaceOp.startSeq; seq <= event.surfaceOp.endSeq; seq += 1) {
+          replacedToolResultSeqs.add(seq)
+        }
+      }
     }
   }
 
@@ -444,6 +462,7 @@ export function buildConversation(events) {
       continue
     }
     if (event.type === 'tool/result') {
+      if (Number.isSafeInteger(event.seq) && replacedToolResultSeqs.has(event.seq)) continue
       const message = event.data?.message
       const callId = message?.source?.callId
       const sourceKind = message?.source?.kind
@@ -461,6 +480,12 @@ export function buildConversation(events) {
       if (text.trim().length === 0 && images.length === 0 && args.length === 0 && rawArgsText === undefined) continue
       toolResultCount += 1
       const clipped = clip(text)
+      const hostCompacted = isHostPrunedToolResultEvent(event, shadowedSeqs)
+      const originalSeq = hostCompacted
+        ? (Array.isArray(event.sourceEventSeqs) && Number.isSafeInteger(event.sourceEventSeqs[0])
+          ? event.sourceEventSeqs[0]
+          : (Number.isSafeInteger(event.surfaceOp?.startSeq) ? event.surfaceOp.startSeq : undefined))
+        : undefined
       messages.push({
         role: 'tool',
         name,
@@ -468,6 +493,11 @@ export function buildConversation(events) {
         ...(argsData !== undefined ? { argsData } : {}),
         ...(rawArgsText !== undefined ? { rawArgsText } : {}),
         ...(callArgsMissing ? { callArgsMissing: true } : {}),
+        ...(hostCompacted ? {
+          hostVisibility: 'compacted',
+          ...(originalSeq !== undefined ? { originalSeq } : {}),
+          ...(Number.isSafeInteger(event.seq) ? { replacementSeq: event.seq } : {}),
+        } : {}),
         content: clipped.text,
         ...(clipped.truncated ? { rawContent: text } : {}),
         isError: message.isError === true,

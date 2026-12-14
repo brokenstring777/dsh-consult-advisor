@@ -207,6 +207,7 @@ export function createInsights(deps) {
       ...(partialReasons.length ? { partialReasons } : {}),
       ...entry?.inputTruncation === undefined ? {} : { inputTruncation: entry.inputTruncation },
       ...entry?.outputTruncation === undefined ? {} : { outputTruncation: entry.outputTruncation },
+      ...entry?.outputDiagnostics === undefined ? {} : { outputDiagnostics: entry.outputDiagnostics },
       ...entry?.coverage === undefined ? {} : { coverage: entry.coverage },
       ...entry?.verdict === undefined ? {} : { verdict: entry.verdict },
       ...entry?.route === undefined ? {} : { route: entry.route },
@@ -490,11 +491,37 @@ export function createInsights(deps) {
     }
   }
 
+  /**
+   * 记录宿主修剪对主模型可见性的变更（与插件本地完整返回分开记录，绝不落正文）。
+   * @param {{id?: string, sessionId?: string, callId?: string, channel?: string, hostVisibility: string,
+   *   originalSeq?: number, replacementSeq?: number, fullChars?: number, visibleChars?: number}} entry
+   * @returns {boolean} 是否写入。
+   */
+  const recordHostVisibility = entry => {
+    const config = readConfig() ?? {}
+    if (config.decisionLogEnabled === false) return false
+    if (entry === null || typeof entry !== 'object') return false
+    return decisionLog.writer().append({
+      kind: 'host-visibility',
+      ...(typeof entry.id === 'string' && entry.id !== '' ? { id: entry.id } : {}),
+      sessionId: typeof entry.sessionId === 'string' ? entry.sessionId : '',
+      ...(typeof entry.callId === 'string' && entry.callId !== '' ? { callId: entry.callId } : {}),
+      channel: typeof entry.channel === 'string' ? entry.channel : CHANNEL.TOOL,
+      hostVisibility: entry.hostVisibility,
+      ...(Number.isSafeInteger(entry.originalSeq) ? { originalSeq: entry.originalSeq } : {}),
+      ...(Number.isSafeInteger(entry.replacementSeq) ? { replacementSeq: entry.replacementSeq } : {}),
+      ...(Number.isSafeInteger(entry.fullChars) ? { fullChars: entry.fullChars } : {}),
+      ...(Number.isSafeInteger(entry.visibleChars) ? { visibleChars: entry.visibleChars } : {}),
+      day: dayKey(now()),
+    })
+  }
+
   return {
     record,
     // 与逻辑审阅共享预算账本，但不触发建议采纳追踪。
     recordPhysicalAttempt: entry => record({ ...entry, outcome: 'physical_attempt' }),
     recordDelivery,
+    recordHostVisibility,
     recordAuditDisposition,
     /**
      * 预留一个决策 id（不落盘）：注入消息里的令牌必须先于提交存在。

@@ -10,6 +10,12 @@ import { createSessionStuckTracker } from './stuck-detector.js'
 import { classifyToolCall, classifyTurnDelivery, isExplicitArtifactMutation } from './delivery.js'
 import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
+import { writeDiag } from './diag.js'
+import {
+  extractAdvisorMetaDecisionId,
+  extractToolResultText,
+  isHostPrunedToolResultEvent,
+} from './output-integrity.js'
 import { normalizeUsage } from './usage.js'
 import { estimateTokens } from './budget.js'
 
@@ -150,6 +156,10 @@ function newSessionState(now) {
     failureNotice: { task: '', kind: '', count: 0 },
     // 用户明确「不发」：同一任务内自动通道（巡检 / 收尾审阅）不再追问。
     declined: { task: '', channel: '', reason: '' },
+    // 宿主工具结果修剪可见性追踪（有界缓存，仅元数据/seq/字数，绝不存正文）。
+    advisorCallIds: new Set(),
+    shadowedSeqs: new Set(),
+    hostVisibilityByCall: new Map(),
   }
 }
 
@@ -451,6 +461,15 @@ export function createRuntime(options = {}) {
         const rawCallArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
         const effective = unwrapToolCall(event.data?.name, rawCallArgs)
         if (effective.name === 'consult_advisor') {
+          const cid = event.data?.callId
+          if (typeof cid === 'string' && cid !== '') {
+            if (!current.advisorCallIds) current.advisorCallIds = new Set()
+            if (current.advisorCallIds.size >= 256) {
+              const oldest = current.advisorCallIds.values().next().value
+              if (oldest !== undefined) current.advisorCallIds.delete(oldest)
+            }
+            current.advisorCallIds.add(cid)
+          }
           // 咨询工具本身不计为主模型工作量；成功覆盖水位与巡检步数只在顾问真正成功返回后由 noteConsultCovered 推进，
           // 避免超时、路由不可用、拒绝确认或 focus 超限时把未看成的工作误判为「顾问已看过」。
         } else {
@@ -500,6 +519,77 @@ export function createRuntime(options = {}) {
               sessionId,
               channel: pending.channel,
               state: 'confirmed',
+            })
+          }
+        }
+      } else if (event.type === 'compaction/prune') {
+        if (!current.shadowedSeqs) current.shadowedSeqs = new Set()
+        if (Array.isArray(event.data?.shadowedSeqs)) {
+          for (const seq of event.data.shadowedSeqs) {
+            if (Number.isSafeInteger(seq)) current.shadowedSeqs.add(seq)
+          }
+        }
+      } else if (event.type === 'tool/result') {
+        const cid = event.data?.message?.source?.callId
+        const resultText = extractToolResultText(event)
+        const metaId = extractAdvisorMetaDecisionId(resultText)
+        const trackedAdvisorCall = (typeof cid === 'string' && cid !== '' && current.advisorCallIds?.has(cid))
+          || metaId !== undefined
+        if (trackedAdvisorCall && typeof cid === 'string' && cid !== '') {
+          if (!current.hostVisibilityByCall) current.hostVisibilityByCall = new Map()
+          const existing = current.hostVisibilityByCall.get(cid)
+          const chars = Array.from(resultText).length
+          const pruned = isHostPrunedToolResultEvent(event, current.shadowedSeqs)
+          if (!pruned) {
+            if (!existing) {
+              if (current.hostVisibilityByCall.size >= 256) {
+                const oldest = current.hostVisibilityByCall.keys().next().value
+                if (oldest !== undefined) current.hostVisibilityByCall.delete(oldest)
+              }
+              current.hostVisibilityByCall.set(cid, {
+                callId: cid,
+                hostVisibility: 'full',
+                ...(Number.isSafeInteger(event.seq) ? { originalSeq: event.seq } : {}),
+                ...(metaId !== undefined ? { decisionId: metaId } : {}),
+                fullChars: chars,
+                visibleChars: chars,
+              })
+            }
+          } else {
+            const sourceSeq = Array.isArray(event.sourceEventSeqs) && Number.isSafeInteger(event.sourceEventSeqs[0])
+              ? event.sourceEventSeqs[0]
+              : (Number.isSafeInteger(event.surfaceOp?.startSeq) ? event.surfaceOp.startSeq : existing?.originalSeq)
+            const decisionId = existing?.decisionId ?? metaId
+            const fullChars = existing?.fullChars ?? chars
+            const updated = {
+              callId: cid,
+              hostVisibility: 'compacted',
+              ...(sourceSeq !== undefined ? { originalSeq: sourceSeq } : {}),
+              ...(Number.isSafeInteger(event.seq) ? { replacementSeq: event.seq } : {}),
+              ...(decisionId !== undefined ? { decisionId } : {}),
+              fullChars,
+              visibleChars: chars,
+            }
+            current.hostVisibilityByCall.set(cid, updated)
+            insights?.recordHostVisibility?.({
+              id: decisionId,
+              sessionId,
+              callId: cid,
+              channel: 'tool',
+              hostVisibility: 'compacted',
+              originalSeq: sourceSeq,
+              replacementSeq: event.seq,
+              fullChars,
+              visibleChars: chars,
+            })
+            void writeDiag('host_visibility:compacted', {
+              sessionId,
+              callId: cid,
+              decisionId,
+              originalSeq: sourceSeq,
+              replacementSeq: event.seq,
+              fullChars,
+              visibleChars: chars,
             })
           }
         }
@@ -1167,6 +1257,7 @@ export function createRuntime(options = {}) {
         partialReasons: entry.partialReasons,
         inputTruncation: entry.inputTruncation,
         outputTruncation: entry.outputTruncation,
+        outputDiagnostics: entry.outputDiagnostics,
         coverage: entry.coverage,
         durationMs: entry.durationMs,
         tokens: usage?.totalTokens,
@@ -1535,6 +1626,23 @@ export function createRuntime(options = {}) {
           if (set.size === 0) watches.delete(agent)
         },
       }
+    },
+
+    /**
+     * 读取指定会话与工具调用的宿主可见性记录（区分插件完整返回与宿主修剪后可见状态）。
+     * @param {string|undefined} sessionId 会话 id。
+     * @param {string|undefined} callId 工具调用 id。
+     * @returns {object|undefined} 可见性快照。
+     */
+    hostVisibilityOf(sessionId, callId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      const current = sessionById.get(sessionId)
+      if (!current?.hostVisibilityByCall) return undefined
+      if (typeof callId === 'string' && callId !== '') {
+        const entry = current.hostVisibilityByCall.get(callId)
+        return entry ? { ...entry } : undefined
+      }
+      return undefined
     },
 
     /**

@@ -17,6 +17,7 @@
  * 因此不需要重启，设置页与模型菜单会同时跟着变。
  */
 
+import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
 
 /** 命令名（不含斜杠）。 */
@@ -120,6 +121,23 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (state.strictPhaseContract === true) {
     effectiveParts.push('phaseContract=strict')
   }
+  if (typeof state.maxOutputTokens === 'number' && Number.isSafeInteger(state.maxOutputTokens) && state.maxOutputTokens > 0) {
+    const budgetMeta = resolveEffectiveMaxOutputTokensWithMeta({
+      config: {
+        maxOutputTokens: state.maxOutputTokens,
+        maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
+        maxInputTokens: state.maxInputTokens,
+        maxInputTokensExplicit: state.maxInputTokensExplicit === true,
+        reasoningEffort: state.reasoningEffort,
+      },
+      reasoningEffort: state.reasoningEffort,
+      channel: 'tool',
+    })
+    const hintSuffix = budgetMeta.source === 'legacy_persisted_2048'
+      ? '; legacy persisted cap — remove maxOutputTokens to use dynamic defaults'
+      : ''
+    effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (${budgetMeta.source}${hintSuffix})`)
+  }
   if (effectiveParts.length > 0) {
     lines.push(`Effective settings: ${effectiveParts.join(' · ')}`)
   }
@@ -215,6 +233,11 @@ export function createAdvisorCommand(io) {
         auditPolicy: global.auditPolicy,
         fallbackRoute: global.fallbackRoute,
         strictPhaseContract: global.strictPhaseContract,
+        reasoningEffort: global.reasoningEffort,
+        maxOutputTokens: global.maxOutputTokens,
+        maxOutputTokensExplicit: global.maxOutputTokensExplicit,
+        maxInputTokens: global.maxInputTokens,
+        maxInputTokensExplicit: global.maxInputTokensExplicit,
         runtimeStatus,
         auditStatus,
         stats,

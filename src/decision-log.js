@@ -41,6 +41,15 @@ import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-pro
 import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { BATCH_SKIP_REASONS } from './result.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
+import {
+  BRIDGE_VIS_SET,
+  BUDGET_SOURCE_SET,
+  COLLECTION_SET,
+  GENERATION_SET,
+  HOST_VIS_SET,
+  LOCAL_SET,
+  OUTPUT_INCOMPLETE_REASONS,
+} from './output-integrity.js'
 
 /** 默认日志文件名。 */
 const LOG_NAME = 'decisions.jsonl'
@@ -101,7 +110,8 @@ const AUDIT_ISOLATION = new Set(['input_isolated', 'assisted_main', 'anchored_so
 const AUDIT_FAMILY = new Set(['same', 'different', 'unknown'])
 /** 复核未完成的原因码。 */
 const AUDIT_PARTIAL = new Set([
-  'max_tokens', 'collection_limit', 'local_clip', 'input_truncated', 'images_missing',
+  'max_tokens', 'collection_limit', 'local_clip', ...OUTPUT_INCOMPLETE_REASONS,
+  'input_truncated', 'images_missing',
   'insufficient_evidence', 'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
   'synthesis_condensed', 'privacy_summary', 'empty_inventory',
 ])
@@ -257,12 +267,35 @@ function normalizeOutputTruncation(value) {
   const causes = OUTPUT_TRUNCATION_CAUSES.filter(cause => value.causes.includes(cause))
   if (!causes.length) return undefined
   const out = { causes }
-  for (const key of ['outputBytesBefore', 'outputBytesAfter', 'maxResponseBytes', 'collectedChars', 'maxCollectedChars']) {
+  for (const key of ['outputBytesBefore', 'bodyBytesAfterClip', 'markerBytes', 'outputBytesAfter', 'maxResponseBytes', 'collectedChars', 'maxCollectedChars']) {
     const bytes = nonNegInt(value[key], MAX_LOG_BYTES)
     if (bytes !== undefined) out[key] = bytes
   }
   const maxOutputTokens = nonNegInt(value.maxOutputTokens, MAX_LOG_TOKENS)
   if (maxOutputTokens !== undefined) out.maxOutputTokens = maxOutputTokens
+  const maxOutputTokensSource = enumOf(value.maxOutputTokensSource, BUDGET_SOURCE_SET)
+  if (maxOutputTokensSource !== undefined) out.maxOutputTokensSource = maxOutputTokensSource
+  return out
+}
+
+function normalizeOutputDiagnostics(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  // 只允许固定枚举与非负数字；任何未知枚举统一回落为 unknown，正文/凭据/工具参数绝不落盘。
+  const out = {
+    generationIntegrity: enumOf(value.generationIntegrity, GENERATION_SET) ?? 'unknown',
+    collectionIntegrity: enumOf(value.collectionIntegrity, COLLECTION_SET) ?? 'unknown',
+    localDelivery: enumOf(value.localDelivery, LOCAL_SET) ?? 'unknown',
+    hostVisibility: enumOf(value.hostVisibility, HOST_VIS_SET) ?? 'unknown',
+    bridgeInputVisibility: enumOf(value.bridgeInputVisibility, BRIDGE_VIS_SET) ?? 'unknown',
+    partialReasons: normalizePartialList(value.partialReasons),
+    maxOutputTokensSource: enumOf(value.maxOutputTokensSource, BUDGET_SOURCE_SET) ?? 'unknown',
+  }
+  const maxOutputTokens = nonNegInt(value.maxOutputTokens, MAX_LOG_TOKENS)
+  if (maxOutputTokens !== undefined) out.maxOutputTokens = maxOutputTokens
+  for (const key of ['maxResponseBytes', 'outputBytesBefore', 'bodyBytesAfterClip', 'markerBytes', 'outputBytesAfter']) {
+    const bytes = nonNegInt(value[key], MAX_LOG_BYTES)
+    if (bytes !== undefined) out[key] = bytes
+  }
   return out
 }
 
@@ -332,6 +365,8 @@ export function sanitizeLogEntry(entry, ts) {
     if (inputTruncation !== undefined) out.inputTruncation = inputTruncation
     const outputTruncation = normalizeOutputTruncation(entry.outputTruncation)
     if (outputTruncation !== undefined) out.outputTruncation = outputTruncation
+    const outputDiagnostics = normalizeOutputDiagnostics(entry.outputDiagnostics)
+    if (outputDiagnostics !== undefined) out.outputDiagnostics = outputDiagnostics
     const coverage = normalizeCoverage(entry.coverage)
     if (coverage !== undefined) out.coverage = coverage
     const verdict = enumOf(entry.verdict, LOG_VERDICTS)
@@ -456,6 +491,23 @@ export function sanitizeLogEntry(entry, ts) {
       partial: nonNegInt(rawActions.partial) ?? 0,
       maintain: nonNegInt(rawActions.maintain) ?? 0,
       defer: nonNegInt(rawActions.defer) ?? 0,
+    }
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'host-visibility') {
+    const out = { ts: baseTs, kind: 'host-visibility' }
+    if (id !== undefined) out.id = id
+    if (sessionId !== undefined) out.sessionId = sessionId
+    const callId = safeToken(entry.callId)
+    if (callId !== undefined) out.callId = callId
+    const channel = enumOf(entry.channel, LOG_CHANNELS)
+    if (channel !== undefined) out.channel = channel
+    out.hostVisibility = enumOf(entry.hostVisibility, HOST_VIS_SET) ?? 'unknown'
+    for (const key of ['originalSeq', 'replacementSeq', 'fullChars', 'visibleChars']) {
+      const value = nonNegInt(entry[key], MAX_LOG_BYTES)
+      if (value !== undefined) out[key] = value
     }
     if (day !== undefined) out.day = day
     return out

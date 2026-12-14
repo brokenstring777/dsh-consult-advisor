@@ -19,6 +19,12 @@ import { FAILURE_KIND, failureText } from './failure.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } from './advisor-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
+import {
+  BUDGET_SOURCE_SET,
+  HOST_PRUNE_DEFAULT_THRESHOLD_CHARS,
+  MAX_OUTPUT_TOKEN_SOURCES,
+  OUTPUT_INCOMPLETE_REASONS,
+} from './output-integrity.js'
 
 /** 结果、工具卡与决策日志共用，禁止透传规划器的自由文本。 */
 export const BATCH_SKIP_REASONS = Object.freeze([
@@ -114,8 +120,11 @@ function sanitizeOutputTruncation(raw) {
     : []
   if (causes.length === 0) return undefined
   const out = { causes }
-  for (const key of ['outputBytesBefore', 'outputBytesAfter', 'maxOutputTokens', 'maxResponseBytes', 'collectedChars', 'maxCollectedChars']) {
+  for (const key of ['outputBytesBefore', 'bodyBytesAfterClip', 'markerBytes', 'outputBytesAfter', 'maxOutputTokens', 'maxResponseBytes', 'collectedChars', 'maxCollectedChars']) {
     if (Number.isInteger(raw[key]) && raw[key] >= 0) out[key] = raw[key]
+  }
+  if (typeof raw.maxOutputTokensSource === 'string' && BUDGET_SOURCE_SET.has(raw.maxOutputTokensSource)) {
+    out.maxOutputTokensSource = raw.maxOutputTokensSource
   }
   return out
 }
@@ -169,7 +178,10 @@ function formatOutputTruncationDetail(info) {
     const after = info.outputBytesAfter
     const limit = info.maxResponseBytes
     if (Number.isInteger(before) && Number.isInteger(after) && Number.isInteger(limit) && limit > 0) {
-      parts.push(`response clipped locally ${before}B -> ${after}B / limit ${limit}B`)
+      const markerPart = Number.isInteger(info.bodyBytesAfterClip) && Number.isInteger(info.markerBytes)
+        ? ` (body ${info.bodyBytesAfterClip}B + marker ${info.markerBytes}B)`
+        : ''
+      parts.push(`response clipped locally ${before}B -> ${after}B${markerPart} / limit ${limit}B`)
     } else {
       parts.push('response clipped at local byte limit')
     }
@@ -185,7 +197,10 @@ export function reviewLimits(value) {
   if (hasInputTruncation(value)) reasons.add('input_truncated')
   return {
     input: ['privacy_summary', 'empty_inventory', 'images_missing', 'input_truncated'].filter(key => reasons.has(key)),
-    output: value.truncated === true || OUTPUT_TRUNCATION_CAUSES.some(key => reasons.has(key)) || reasons.has('synthesis_truncated'),
+    output: value.truncated === true
+      || OUTPUT_TRUNCATION_CAUSES.some(key => reasons.has(key))
+      || OUTPUT_INCOMPLETE_REASONS.some(key => reasons.has(key))
+      || reasons.has('synthesis_truncated'),
     advisor: reasons.has('insufficient_evidence'),
     unspecified: value.verdict === 'insufficient_evidence' && reasons.size === 0 && !value.truncated,
   }
@@ -337,6 +352,9 @@ export function buildResult(status, extra = {}) {
       if (outputTruncation !== undefined) result.outputTruncation = outputTruncation
     }
   }
+  if (typeof extra.decisionId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(extra.decisionId)) {
+    result.decisionId = extra.decisionId
+  }
   if (typeof extra.route === 'string' && extra.route.length > 0) result.route = extra.route
   if (typeof extra.durationMs === 'number') result.durationMs = extra.durationMs
   if (extra.usage !== undefined) result.usage = extra.usage
@@ -396,8 +414,11 @@ export const OUTPUT_SCHEMA = {
       properties: {
         causes: { type: 'array', items: { type: 'string', enum: [...OUTPUT_TRUNCATION_CAUSES] } },
         outputBytesBefore: { type: 'number' },
+        bodyBytesAfterClip: { type: 'number' },
+        markerBytes: { type: 'number' },
         outputBytesAfter: { type: 'number' },
         maxOutputTokens: { type: 'number' },
+        maxOutputTokensSource: { type: 'string', enum: [...MAX_OUTPUT_TOKEN_SOURCES] },
         maxResponseBytes: { type: 'number' },
         collectedChars: { type: 'number' },
         maxCollectedChars: { type: 'number' },
@@ -433,6 +454,7 @@ export const OUTPUT_SCHEMA = {
     },
     confidence: { type: 'number' },
     refinement: { type: 'string' },
+    decisionId: { type: 'string' },
     route: { type: 'string' },
     durationMs: { type: 'number' },
     usage: {
@@ -473,8 +495,10 @@ export function renderResult(_args, value) {
       ...(value.partial ? [`[Partial review: ${value.partialReasons.join(', ')}. No clearance.]`] : []),
       ...(coverageLine !== '' ? [coverageLine] : []),
     ].join('\n')
+    const causes = Array.isArray(value.outputTruncation?.causes) ? value.outputTruncation.causes : []
+    const localClipOnly = causes.length === 1 && causes[0] === 'local_clip'
     const footer = value.truncated === true
-      ? `\n\n(advice was cut off at the output limit${formatOutputTruncationDetail(value.outputTruncation)})`
+      ? `\n\n(${localClipOnly ? 'advice was clipped locally at the plugin response byte limit' : 'advice was cut off at the output limit'}${formatOutputTruncationDetail(value.outputTruncation)})`
       : ''
     const payloadNote = hasInputTruncation(value)
       ? `\n\n(the request package sent to the advisor was cut off at the size limit, so its advice may rest on incomplete input${formatInputTruncationDetail(value.inputTruncation) || ' — truncation cause unknown; details not recorded.'})`
@@ -482,7 +506,17 @@ export function renderResult(_args, value) {
     const refine = typeof value.refinement === 'string' && value.refinement.length > 0
       ? `\n\n${value.refinement}`
       : ''
-    return [{ type: 'text', text: `${header}\n\n${value.advice}${footer}${payloadNote}${refine}` }]
+    const baseText = `${header}\n\n${value.advice}${refine}${footer}${payloadNote}`
+    // 当渲染正文可能触发 DSH 工具结果修剪器（默认 8192 码点，保留头 4096 + 尾 1024）时，
+    // 把紧凑恢复锚点放在最末尾保护区（远小于 1024 码点），确保修剪标记与恢复引用不被切掉且不被二次修剪。
+    if (Array.from(baseText).length > HOST_PRUNE_DEFAULT_THRESHOLD_CHARS - 512) {
+      const idPart = typeof value.decisionId === 'string' && value.decisionId !== '' ? ` id=${value.decisionId}` : ''
+      const localState = value.truncated === true && causes.includes('local_clip') ? 'clipped' : 'complete'
+      const byteLen = Buffer.byteLength(value.advice, 'utf8')
+      const anchor = `\n\n[advisor-meta:${idPart} local=${localState} bytes=${byteLen} — if middle was pruned by host compaction, do not treat this result as complete; recover the full output from the original session tool/result event]`
+      return [{ type: 'text', text: `${baseText}${anchor}` }]
+    }
+    return [{ type: 'text', text: baseText }]
   }
   // 失败：先说人话，再给机器可读的细节。
   const text = typeof value?.failureText === 'string' && value.failureText !== ''

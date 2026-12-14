@@ -19,7 +19,7 @@
  */
 
 import { partialReasonsOf, sanitizeAdvisorResponse } from './advisor-protocol.js'
-import { cutToBytes } from './redaction.js'
+import { clipAdvisorOutput } from './output-integrity.js'
 
 /** 审阅开标签（上游 `ADVISOR_REVIEW_OPENING_TAG`）。 */
 export const ADVISOR_REVIEW_OPENING_TAG = '<advisor-review>'
@@ -239,11 +239,7 @@ export function parseReviewFindings(text, options = {}) {
   const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
     ? options.maxBodyBytes
     : MAX_REVIEW_BYTES
-  const outputBytesBefore = Buffer.byteLength(body, 'utf8')
-  const cut = cutToBytes(body, maxBodyBytes)
-  const clipped = cut.truncated
-    ? { text: `${cut.text}\n\n[The advice reached the advisor model's output limit and was cut off here.]`, truncated: true }
-    : { text: cut.text, truncated: false }
+  const clipped = clipAdvisorOutput(body, maxBodyBytes)
   if (isNoConcerns(clipped.text)) {
     return {
       ok: true,
@@ -253,25 +249,29 @@ export function parseReviewFindings(text, options = {}) {
       counts: zeroSeverityCounts(),
       text: '',
       truncated: false,
-      outputBytesBefore,
-      outputBytesAfter: cut.bytes,
-      maxBodyBytes,
+      outputBytesBefore: clipped.outputBytesBefore,
+      bodyBytesAfterClip: clipped.bodyBytesAfterClip,
+      markerBytes: clipped.markerBytes,
+      outputBytesAfter: clipped.outputBytesAfter,
+      maxBodyBytes: clipped.maxBodyBytes,
     }
   }
   // 截断可能正好切掉后面的 blocker：截断一律按未结构化处理（保守整段打回）。
-  const findings = cut.truncated ? null : parseSeverityLines(cut.text.split(/\r?\n/))
+  const findings = clipped.truncated ? null : parseSeverityLines(clipped.bodyText.split(/\r?\n/))
   if (findings === null) {
     return {
       ok: true,
       silent: false,
       structured: false,
-      findings: [{ severity: SEVERITY_DEFAULT, body: cut.text, raw: cut.text }],
+      findings: [{ severity: SEVERITY_DEFAULT, body: clipped.bodyText, raw: clipped.bodyText }],
       counts: { blocker: 0, concern: 0, nit: 0, unknown: 1 },
       text: clipped.text,
       truncated: clipped.truncated,
-      outputBytesBefore,
-      outputBytesAfter: cut.bytes,
-      maxBodyBytes,
+      outputBytesBefore: clipped.outputBytesBefore,
+      bodyBytesAfterClip: clipped.bodyBytesAfterClip,
+      markerBytes: clipped.markerBytes,
+      outputBytesAfter: clipped.outputBytesAfter,
+      maxBodyBytes: clipped.maxBodyBytes,
     }
   }
   return {
@@ -280,11 +280,13 @@ export function parseReviewFindings(text, options = {}) {
     structured: true,
     findings,
     counts: countSeverities(findings),
-    text: cut.text,
+    text: clipped.bodyText,
     truncated: clipped.truncated,
-    outputBytesBefore,
-    outputBytesAfter: cut.bytes,
-    maxBodyBytes,
+    outputBytesBefore: clipped.outputBytesBefore,
+    bodyBytesAfterClip: clipped.bodyBytesAfterClip,
+    markerBytes: clipped.markerBytes,
+    outputBytesAfter: clipped.outputBytesAfter,
+    maxBodyBytes: clipped.maxBodyBytes,
   }
 }
 
