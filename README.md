@@ -101,7 +101,7 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 - **Config** (not exposed in the settings page yet — the defaults and a profile patch are the only ways to change it): `auditPolicy` (`off`|`explicit`, default `explicit`), `auditDepth` (fixed `blind` in the first version), `auditTemplate` (fixed `general` in the first version), `auditFamilyPolicy` (`require_verified_different`|`prefer_different`, default `prefer_different`; `require_verified_different` does not send when the lineage cannot be verified locally and closes as `family_unverified`), `auditTimeoutMs` (default `100000`) and `auditMarkTtlMs` (default `1800000`).
 - **Not in the first version**: the A2 verification request, cross-lineage constraints, domain templates and automatic queueing by risk.
 
-Status: 0.12.0-rc.4 prerelease (DSH 0.3.0-rc.1 track, including all 0.11.3 output integrity classification, exact local UTF-8 byte accounting, persisted maxOutputTokens budget source diagnostics, DSH host-prune visibility/recovery, minimal allowlisted output diagnostics and 0.3 lifecycle isolation hardening).
+Status: 0.12.0-rc.5 prerelease (DSH 0.3.0-rc.1 track, including all 0.11.4 CT-06 output-integrity P1/P2 fixes: partial-audit clearance warnings, structured audit byte clipping, host-prune deduplication and anchor hardening, antigravity zero-observation route guard, input floor clamping and 0.3 lifecycle isolation hardening).
 
 ## Three collaboration strategies
 

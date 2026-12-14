@@ -103,7 +103,7 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 - **配置**（**尚未暴露到设置页**，只能靠默认值与 profile patch 生效）：`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。
 - **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
-状态：0.12.0-rc.4 预发（面向 DSH 0.3.0-rc.1，含 0.11.3 全量插件/宿主输出完整性收口：7 类输出终态分类与有正文失败保留、本地响应逐字节核算、持久化 maxOutputTokens 预算来源与只读迁移提示、DSH 宿主修剪可见性与恢复锚点、最小白名单诊断及 0.3 生命周期异常安全）。
+状态：0.12.0-rc.5 预发（面向 DSH 0.3.0-rc.1，含 0.11.4 全量 CT-06 输出完整性与独立审查 7 项 P1 + 高价值 P2 修复：残缺盲审零风险显式告警、结构化盲审字节裁剪记账、宿主修剪替换去重与尾锚点防伪造、antigravity 零观测丢弃守卫、输入预算硬顶钳制及 0.3 生命周期异常安全）。
 
 ## 三档协作模式
 
