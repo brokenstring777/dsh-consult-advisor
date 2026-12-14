@@ -261,6 +261,7 @@ function bool(value, fallback) {
 // 只信任本模块生成的缺省值。复制后显式写回与缺省同值，也必须按用户显式配置处理。
 const implicitConversationBudgets = new WeakSet()
 const implicitOutputBudgets = new WeakSet()
+const implicitInputBudgets = new WeakSet()
 
 /**
  * 归一化插件行配置。
@@ -339,13 +340,16 @@ export function normalizeConfig(raw) {
   // （例如 SDK profile）里所有原生顶层会话都在范围内。
 
   const rawMaxInputTokens = read('maxInputTokens', undefined)
+  config.maxInputTokensExplicit = rawMaxInputTokens !== undefined
+    && !(rawMaxInputTokens === DEFAULTS.maxInputTokens && implicitInputBudgets.has(source))
+  if (!config.maxInputTokensExplicit) implicitInputBudgets.add(config)
   config.maxInputTokens = positiveInt(rawMaxInputTokens, DEFAULTS.maxInputTokens)
   const rawMaxOutputTokens = read('maxOutputTokens', undefined)
   config.maxOutputTokensExplicit = rawMaxOutputTokens !== undefined
     && !(rawMaxOutputTokens === DEFAULTS.maxOutputTokens && implicitOutputBudgets.has(source))
   if (!config.maxOutputTokensExplicit) implicitOutputBudgets.add(config)
   config.maxOutputTokens = positiveInt(rawMaxOutputTokens, DEFAULTS.maxOutputTokens)
-  if (rawMaxInputTokens !== undefined && !config.maxOutputTokensExplicit && config.maxOutputTokens > config.maxInputTokens) {
+  if (config.maxInputTokensExplicit && !config.maxOutputTokensExplicit && config.maxOutputTokens > config.maxInputTokens) {
     config.maxOutputTokens = config.maxInputTokens
   }
   config.maxResponseBytes = Math.min(131072, Math.max(4096, positiveInt(read('maxResponseBytes', DEFAULTS.maxResponseBytes), DEFAULTS.maxResponseBytes)))
