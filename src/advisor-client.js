@@ -453,6 +453,21 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
       }
     }
   }
+  const streamAbort = new AbortController()
+  const onCallerAbort = () => {
+    streamAbort.abort(signal.reason)
+  }
+  if (signal?.aborted) {
+    streamAbort.abort(signal.reason)
+  } else if (typeof signal?.addEventListener === 'function') {
+    signal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  const detachCallerAbort = () => {
+    if (typeof signal?.removeEventListener === 'function') {
+      signal.removeEventListener('abort', onCallerAbort)
+    }
+  }
+
   let stream
   try {
     request.onDispatch(payloadText)
@@ -462,13 +477,14 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
       messages: [{ role: 'user', content: userContent }],
       tools: [],
       purpose: 'advisor',
-      signal,
+      signal: streamAbort.signal,
       // 以下三项只对 antigravity 适配器有意义；其它适配器不传未知字段。
       ...observed ? { agyOnEvent: event => { observer.onEvent(event); activity?.onEvent('agy'); request.renewReservation?.(reservationHandle) } } : {},
       ...observed && routeTransport === 'cli' ? { agyTransport: 'cli' } : {},
       ...observed && routeSandbox === true ? { agySandbox: true } : {},
     })
   } catch (error) {
+    detachCallerAbort()
     if (signal.aborted) return { status: abortStatus(signal) }
     const thrown = buildThrownFailure(error)
     return {
@@ -504,6 +520,8 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
         if (delta.length > room) {
           overflow = true
           collected = maxCollectedChars
+          // 主动中止上游流，避免适配器未在 iterator.return() 时停流导致后台持续计费。
+          streamAbort.abort('collection_limit')
           break
         }
         collected += delta.length
@@ -512,12 +530,14 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
       if (chunk.type === 'tool-call-start' || chunk.type === 'tool-call-delta'
         || (chunk.type === 'block-start' && chunk.block?.type === 'tool-call')) {
         sawToolCall = true
+        streamAbort.abort('advisor_emitted_tool_call')
         break
       }
       if (chunk.type === 'block-end') {
         const block = chunk.block
         if (block?.type === 'tool-call') {
           sawToolCall = true
+          streamAbort.abort('advisor_emitted_tool_call')
           break
         }
         continue
@@ -535,16 +555,21 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
   } catch (error) {
     // 已派发的调用被取消时，用量照记：请求确实发出去了，token 确实花了。
     if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
-    const violation = contractViolation(false)
-    if (violation !== undefined) return violation
-    const thrown = buildThrownFailure(error)
-    return {
-      status: 'unavailable',
-      reason: 'stream_failed',
-      ...thrown.code === undefined ? {} : { code: thrown.code },
-      ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
-      ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+    // 内部主动 abort（collection_limit / sawToolCall）触发的流中断不按上游失败处理，交由下方终态分支结算。
+    if (!overflow && !sawToolCall) {
+      const violation = contractViolation(false)
+      if (violation !== undefined) return violation
+      const thrown = buildThrownFailure(error)
+      return {
+        status: 'unavailable',
+        reason: 'stream_failed',
+        ...thrown.code === undefined ? {} : { code: thrown.code },
+        ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+        ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+      }
     }
+  } finally {
+    detachCallerAbort()
   }
 
   if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }

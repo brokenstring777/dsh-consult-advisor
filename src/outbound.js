@@ -379,13 +379,17 @@ export function applyEditedPayload(edited, options) {
   const marker = '[Your edited request package was cut off here at the conversation size limit; the tail was not sent.]'
   const missingTail = requiredTail.filter(segment => !cut.text.includes(segment))
   if (missingTail.length === 0) {
-    const outText = `${cut.text}\n\n${marker}`
+    // 预扣截断标记与换行字节，确保无尾注分支的最终外发正文同样严格不超过 maxBytes。
+    const reserveBytes = Buffer.byteLength(marker, 'utf8') + 2
+    const bodyBudget = Math.max(0, maxBytes - reserveBytes)
+    const trimmedBody = bodyBudget > 0 ? cutToBytes(cleaned, bodyBudget).text : ''
+    const outText = trimmedBody.length > 0 ? `${trimmedBody}\n\n${marker}` : marker
     return {
       blocked: false,
       text: outText,
       truncated: true,
       originalBytes,
-      sentBytes: Buffer.byteLength(cut.text, 'utf8'),
+      sentBytes: Buffer.byteLength(trimmedBody, 'utf8'),
       maxBytes,
     }
   }
