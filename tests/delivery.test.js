@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  MUTATING_TOOLS,
+  READONLY_TOOLS,
   TOOL_CLASS,
   classifyToolCall,
   classifyToolCalls,
@@ -242,4 +244,13 @@ test('二审重武装判定（isExplicitArtifactMutation）：显式写产物为
   assert.equal(isExplicitArtifactMutation('pwsh', { command: 'git commit -m "fix"' }), true)
   assert.equal(isExplicitArtifactMutation('pwsh', { command: 'py -3.12 -c "open(\'a.txt\', \'w\').write(\'x\')"' }), true)
   assert.equal(isExplicitArtifactMutation('pwsh', { command: 'node -e "fs.writeFileSync(\'a.txt\', \'x\')"' }), true)
+})
+
+test('P0-1 回归：MUTATING_TOOLS 与 READONLY_TOOLS 严格互斥，ego_tabs 只归属写类', () => {
+  for (const name of MUTATING_TOOLS) {
+    assert.equal(READONLY_TOOLS.has(name), false, `${name} 不得同时出现在 MUTATING_TOOLS 与 READONLY_TOOLS`)
+  }
+  assert.equal(MUTATING_TOOLS.has('ego_tabs'), true)
+  assert.equal(READONLY_TOOLS.has('ego_tabs'), false)
+  assert.equal(classifyToolCall('ego_tabs'), TOOL_CLASS.MUTATING)
 })

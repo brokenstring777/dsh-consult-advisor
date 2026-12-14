@@ -32,8 +32,9 @@
         # Optional defense in depth for antigravity: pass agySandbox:true per call.
         routeSandbox: false
         # Omit maxInputTokens, maxOutputTokens, maxConversationBytes, and maxEvents so
-        # built-in adaptive defaults apply: tool and audit calls with a verified window
-        # adapt up to 320000 bytes (automatic channels and unknown windows keep 120000),
+        # built-in adaptive defaults apply: tool, explicit audit, and finalReview calls
+        # with a verified window adapt up to 320000 bytes (proactive and unknown windows
+        # keep 120000; explicit values including 120000 always act as the upper bound),
         # thinking models auto-reserve output headroom (8192-16384), and maxEvents uses 4000.
         # Set any of these keys explicitly to pin a fixed cap.
         # true = preview confirmation before each send; false = direct send.

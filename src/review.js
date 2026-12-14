@@ -104,6 +104,12 @@ const FINAL_REVIEW_PREAMBLE = [
   'If your firsthand evidence refutes the advice and no change is needed, give the user a one- or two-sentence confirmation that your check stood up and the original conclusion holds.',
 ].join(' ')
 
+/** 残缺审阅且顾问未提出实质建议（NO_CONCERNS）时的本地状态说明：只留会话供用户可见，不唤醒主模型。 */
+const FINAL_REVIEW_PARTIAL_SILENT_PREAMBLE = [
+  'The runtime ran a final review after your reply, and it ended partially without substantive findings from the advisor.',
+  'This is a runtime status notice, not a message from the user and not a clearance: verify any unverified scope independently.',
+].join(' ')
+
 /**
  * 判断一段文本是不是静默结局（`NO_CONCERNS`）。
  *
@@ -378,7 +384,9 @@ export function buildReviewAdviceText(input) {
   const header = typeof input?.header === 'string' ? input.header.trim() : ''
   const preamble = input?.final === false
     ? 'A stronger reviewer model looked at your work so far and wrote the advice below. The runtime asked for this review; it is not a message or instruction from the user. Weigh each point against your own evidence and act on the ones that hold.'
-    : FINAL_REVIEW_PREAMBLE
+    : input?.partialSilent === true
+      ? FINAL_REVIEW_PARTIAL_SILENT_PREAMBLE
+      : FINAL_REVIEW_PREAMBLE
   return [
     ADVISOR_REVIEW_OPENING_TAG,
     ...(header.length > 0 ? [header] : []),

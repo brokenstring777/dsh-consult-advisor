@@ -111,7 +111,11 @@ function readMainModel(agent) {
  * @returns {object} 一条 user 角色消息。
  */
 export function buildFinalReviewMessage(input) {
-  const text = buildReviewAdviceText({ advice: input.advice, final: true })
+  const text = buildReviewAdviceText({
+    advice: input.advice,
+    final: true,
+    partialSilent: input?.partialSilent === true,
+  })
   const decisionId = typeof input?.decisionId === 'string' ? input.decisionId : ''
   return {
     id: randomUUID(),
@@ -202,6 +206,52 @@ function noticeReviewFailure(runtime, agent, info) {
     session.append('user/message', message, { surfaceOp: 'append' })
   } catch {
     // 提示失败不影响回合关闭。
+  }
+}
+
+/**
+ * 构造「残缺审阅但顾问零实质建议（NO_CONCERNS）」的用户可见折叠通知行。
+ *
+ * 与 `buildReviewFailureMessage` 相同，不通过 `agent.inject()` 唤醒主模型，
+ * 仅写入一条用户可见的折叠行，防止主模型被强制再跑一轮生成尴尬尾巴回复。
+ * @param {{advice: string, route: string}} input 提示正文与路由。
+ * @returns {object} 一条 user 角色消息。
+ */
+export function buildPartialReviewNoticeMessage(input) {
+  const text = buildReviewAdviceText({
+    advice: input?.advice ?? '',
+    final: true,
+    partialSilent: true,
+  })
+  return {
+    id: randomUUID(),
+    role: 'user',
+    source: {
+      kind: FINAL_REVIEW_SOURCE_KIND,
+      channel: 'finalReview',
+      outcome: 'partial',
+      form: 'notice',
+      summary: buildReviewSummary({ outcome: 'partial', route: input?.route ?? 'unknown' }),
+    },
+    content: [{ type: 'text', text }],
+  }
+}
+
+/**
+ * 把「残缺审阅但零实质建议」的用户可见 notice 挂进会话，不唤醒主模型。
+ * @param {object} agent 宿主 agent。
+ * @param {{route: string, advice: string}} info 路由与提示正文。
+ * @returns {boolean} 是否成功写入会话。
+ */
+function noticePartialReview(agent, info) {
+  try {
+    const session = agent?.session
+    if (!session || typeof session.append !== 'function') return false
+    const message = buildPartialReviewNoticeMessage(info)
+    session.append('user/message', message, { surfaceOp: 'append' })
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -759,6 +809,7 @@ export function createFinalReviewHook(deps) {
           maxResponseBytes: config.maxResponseBytes,
         })
         const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)
+        const partialSilentNotice = outcome === 'partial' && parsed.silent === true
         const outputDiagnostics = buildOutputDiagnostics({
           provider: effectiveProvider,
           response,
@@ -767,7 +818,7 @@ export function createFinalReviewHook(deps) {
           maxOutputTokens: resolvedMaxTokens,
           maxOutputTokensSource: resolvedMaxTokensSource,
           maxResponseBytes: config.maxResponseBytes,
-          hostVisibility: gate.inject ? 'unknown' : 'not_delivered',
+          hostVisibility: (gate.inject && !partialSilentNotice) ? 'unknown' : 'not_delivered',
         })
         void writeDiag('final-review:outcome', {
           sessionId,
@@ -781,12 +832,25 @@ export function createFinalReviewHook(deps) {
           severity: gate.counts,
           dropped: gate.dropped,
           durationMs,
-          adviceChars: gate.inject ? gate.advice.length : 0,
+          adviceChars: (gate.inject && !partialSilentNotice) ? gate.advice.length : 0,
           usage: response.usage ?? null,
         })
 
-        // 静默 / 门限丢弃：没有东西要送达。顾问确实看过了 → 照常记结局并推进覆盖。
-        if (!gate.inject) {
+        // 静默 / 门限丢弃 / 残缺零实质建议：不唤醒主模型；后者挂一条用户可见折叠 notice。
+        if (!gate.inject || partialSilentNotice) {
+          if (partialSilentNotice) {
+            const beforeNotice = guard.check()
+            if (beforeNotice) {
+              recordSuperseded(beforeNotice, {
+                dispatched: recordDispatched,
+                durationMs,
+                payloadBytes,
+                ...recordUsage === undefined ? {} : { usage: recordUsage },
+              })
+              return
+            }
+            noticePartialReview(agent, { route: effectiveRoute, advice: gate.advice })
+          }
           runtime.recordAdvisorCall?.(sessionId, {
             status: 'ok',
             verdict,
@@ -815,6 +879,9 @@ export function createFinalReviewHook(deps) {
           if (outcome !== 'partial' && prepared.request.edited !== true) {
             runtime.noteReviewAttempted(agent.session, { coverage: snapshotCoverage, scope: effectiveOutbound.tier ?? 'full' })
           }
+          if (partialSilentNotice) {
+            void writeDiag('final-review:partial-notice', { sessionId, turn, route: effectiveRoute, partialReasons })
+          }
           return
         }
 
@@ -823,7 +890,12 @@ export function createFinalReviewHook(deps) {
         // 过去是「先记 injected:true + 推进覆盖基线，再去注入」：注入失败、宿主没有注入入口、
         // 或这一步被取消时，日志说已送达、采纳推断在等一条从未送达的建议，覆盖基线也白推了（B3）。
         const decisionId = runtime.reserveDecisionId?.() ?? ''
-        const message = buildFinalReviewMessage({ advice: gate.advice, route: effectiveRoute, decisionId, outcome })
+        const message = buildFinalReviewMessage({
+          advice: gate.advice,
+          route: effectiveRoute,
+          decisionId,
+          outcome,
+        })
         // 提交消息前再复核一次：这是「返回后、注入前」那段窗口的最后一道路闸。
         const beforeInject = guard.check()
         if (beforeInject) {

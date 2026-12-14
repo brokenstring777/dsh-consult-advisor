@@ -101,7 +101,7 @@ export function partialReasonsOf(request, response, parsed) {
   if (request?.coverage?.gaps?.includes('privacy_summary')) add('privacy_summary')
   if (request?.coverage?.emptyInventory === true) add('empty_inventory')
   if (request?.imagesMissing || response?.imagesOmitted) add('images_missing')
-  if (typeof parsed?.text === 'string' && INSUFFICIENT_PATTERNS.some(pattern => pattern.test(parsed.text))) {
+  if (hasInsufficientEvidenceSignal(parsed?.text, parsed)) {
     add('insufficient_evidence')
   }
   return reasons
@@ -124,14 +124,67 @@ const ISSUE_OVERRIDE_PATTERNS = [
   /(?:但是|不过|存在(?:以下|如下)?(?:风险|问题)|需要(?:修复|修正|修改|排查))/,
 ]
 
-/** 判定"证据不足"的短语（中英双语）。 */
-const INSUFFICIENT_PATTERNS = [
-  /\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\b/i,
-  /\bnot enough (?:information|evidence|context)\b/i,
-  /\binsufficient (?:information|evidence|context)\b/i,
-  /\bno (?:tool results?|evidence) (?:is |are )?(?:visible|available)\b/i,
-  /(?:无法判断|难以判断|无法评估|无法验证|信息不足|证据不足|上下文不足|看不到(?:任何)?(?:工具结果|测试输出|日志|文件内容))/,
+const EN_INSUFFICIENT_ANCHOR = '(?:transcript|conversation|context|tool\\s*(?:results?|outputs?)|test\\s*outputs?|logs?|code|materials?|provided|visible|available)'
+const ZH_INSUFFICIENT_ANCHOR = '(?:转录|对话|上下文|工具结果|工具输出|测试输出|日志|代码|材料|信息不足|证据不足|上下文不足)'
+
+/** 明确声明因评审转录/工具输出不可见而无法审阅（即使同时附带“请先运行测试”也应判 insufficient_evidence）。 */
+const EXPLICIT_TRANSCRIPT_MISSING_PATTERNS = [
+  /\b(?:not enough|insufficient) (?:information|evidence|context) in (?:the )?(?:conversation|transcript|context)\b/i,
+  /\bno (?:tool (?:results?|outputs?)|evidence|test output|logs?) (?:is |are )?(?:visible|available|provided)\b/i,
+  /\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\b[^.\n]{0,80}\b(?:(?:in|from) (?:the |this )?(?:provided )?(?:transcript|conversation)|without (?:seeing |any )?(?:the )?(?:transcript|conversation|tool\s*(?:results?|outputs?)|test\s*outputs?))\b|\b(?:from|in) (?:the |this )?(?:provided )?(?:transcript|conversation)\b[^.\n]{0,80}\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\b/i,
+  /(?:看不到|缺少|缺乏)(?:任何)?(?:工具结果|工具输出|测试输出|日志|文件内容|对话上下文)/,
+  /(?:对话|转录|上下文)(?:里|中)?(?:看不到|缺少|缺乏|没有)(?:任何)?(?:工具|测试|日志|文件|代码|信息|输出)/,
+  /(?:信息不足|证据不足|上下文不足)[^。\n]{0,12}(?:缺少|缺乏|看不到)(?:工具|测试|日志|文件|对话|上下文)/,
 ]
+
+/** 判定"证据不足"的短语（中英双语，仅匹配评审材料/转录缺失，避免误伤业务文本里的“病例/需求缺口”）。 */
+const INSUFFICIENT_PATTERNS = [
+  new RegExp(
+    `\\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\\b[^.\\n]{0,80}\\b${EN_INSUFFICIENT_ANCHOR}\\b|\\b${EN_INSUFFICIENT_ANCHOR}\\b[^.\\n]{0,80}\\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\\b`,
+    'i',
+  ),
+  /\b(?:not enough|insufficient) (?:information|evidence|context) (?:in (?:the )?(?:conversation|transcript|context)|to (?:judge|assess|tell|verify|review))\b/i,
+  /\bno (?:tool (?:results?|outputs?)|evidence|test output|logs?) (?:is |are )?(?:visible|available|provided)\b/i,
+  new RegExp(
+    `${ZH_INSUFFICIENT_ANCHOR}[^。\\n]{0,40}(?:无法判断|难以判断|无法评估|无法验证)|(?:无法判断|难以判断|无法评估|无法验证)[^。\\n]{0,40}${ZH_INSUFFICIENT_ANCHOR}`,
+  ),
+  /(?:看不到|缺少|缺乏)(?:任何)?(?:工具结果|工具输出|测试输出|日志|文件内容|对话上下文)/,
+  /(?:信息不足|证据不足|上下文不足)[^。\n]{0,20}(?:无法|难以)(?:判断|评估|验证)|(?:信息不足|证据不足|上下文不足)[^。\n]{0,12}(?:缺少|缺乏|看不到)(?:工具|测试|日志|文件|对话|上下文)/,
+]
+
+/** 判定自由散文里是否包含明确的风险分析或检查建议，用于豁免非转录缺失类的业务缺口措辞。 */
+const CONCRETE_PROSE_FINDING_PATTERNS = [
+  /(?:^|\n)\s*2\.\s*(?:Risks?\b|风险)/i,
+  /(?:^|\n)\s*(?:\d+\.\s*)?(?:Risks?\b|风险|Check\b|检查|排查|建议)\s*[:：—-]/i,
+  /\bCheck(?:\s+with)?\s*:/i,
+  /(?:建议先|建议(?:复查|核查|检查|排查|补充|修改|修复|停用|调整|加测)|需要(?:修复|修正|修改|排查|复查|核查)|存在(?:以下|如下)?(?:风险|问题))/,
+  /\b(?:recommend|suggest)\s+(?:checking|verifying|testing|adding|repeating|reviewing|inspecting|avoiding)\b/i,
+]
+
+function hasConcreteProseFindings(text) {
+  if (typeof text !== 'string' || text.trim() === '') return false
+  return CONCRETE_PROSE_FINDING_PATTERNS.some(pattern => pattern.test(text))
+}
+
+/**
+ * 统一判定 `classify()` 与 `partialReasonsOf()` 的「评审材料不足」口径：
+ * - 结构化审阅含有效 findings 时不判定为不足；
+ * - 明确声明转录/工具输出不可见时判定为不足；
+ * - 散文包含明确风险分析或检查建议时，豁免普通业务缺口措辞。
+ */
+function hasInsufficientEvidenceSignal(sampleText, parsed, fullText = sampleText) {
+  if (typeof sampleText !== 'string' || sampleText.trim() === '') return false
+  if (parsed?.structured === true && parsed?.silent !== true && Array.isArray(parsed?.findings) && parsed.findings.length > 0) {
+    return false
+  }
+  if (EXPLICIT_TRANSCRIPT_MISSING_PATTERNS.some(pattern => pattern.test(sampleText))) {
+    return true
+  }
+  if (hasConcreteProseFindings(fullText)) {
+    return false
+  }
+  return INSUFFICIENT_PATTERNS.some(pattern => pattern.test(sampleText))
+}
 
 /**
  * 去掉包裹整段正文的外层代码围栏（顾问偶尔会把整份建议包在单个 ``` 里）。
@@ -472,7 +525,7 @@ export function parseAdvisorOutput(text, options = {}) {
  */
 function classify(text) {
   const head = text.slice(0, 2000)
-  if (INSUFFICIENT_PATTERNS.some(pattern => pattern.test(head))) return 'insufficient_evidence'
+  if (hasInsufficientEvidenceSignal(head, undefined, text)) return 'insufficient_evidence'
   if (ON_TRACK_PATTERNS.some(pattern => pattern.test(head))
     && !ISSUE_OVERRIDE_PATTERNS.some(pattern => pattern.test(head))) {
     return 'on_track'

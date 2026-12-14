@@ -31,7 +31,7 @@ export const MAX_SAFETY_MARGIN_TOKENS = 16384
 /** 模型上下文窗口未知时采用的保守默认窗口（Token），用于预留输出与安全余量。 */
 export const CONSERVATIVE_UNKNOWN_WINDOW_TOKENS = 128_000
 
-/** 主动 tool 在可信窗口下的自适应对话字节上限。 */
+/** `tool`、显式 `audit` 与 `finalReview` 在可信窗口下的自适应对话字节上限。 */
 export const ADAPTIVE_MAX_CONVERSATION_BYTES = 320_000
 
 /** 支持的上下文策略（独立于协作模式与 compact/full）。 */
@@ -404,7 +404,7 @@ export function computeEvidenceBudget(options = {}) {
   const fixedTokens = systemAndProtocolTokens + imageTokens + outputReserve + safetyMargin
   const availableEvidenceTokens = windowTokens - fixedTokens
   const tokenDerivedBytes = Math.max(0, availableEvidenceTokens) * BYTES_PER_TOKEN_CONSERVATIVE
-  const adaptive = (options?.channel === 'tool' || options?.channel === 'audit')
+  const adaptive = (options?.channel === 'tool' || options?.channel === 'audit' || options?.channel === 'finalReview')
     && (options.maxConversationBytes === undefined
       || (options.maxConversationBytesExplicit === false && options.maxConversationBytes === 120_000))
     && !estimated && capacity.estimated !== true

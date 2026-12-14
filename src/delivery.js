@@ -56,7 +56,7 @@ export const TOOL_CLASS = Object.freeze({
  */
 
 /** 写类工具：产出了东西或改变了状态。 */
-const MUTATING_TOOLS = new Set([
+export const MUTATING_TOOLS = new Set([
   'write', 'edit', 'apply_patch', 'patch', 'str_replace_editor', 'write_file', 'edit_file', 'multiedit',
   'ops_write', 'ops_edit', 'ops_apply_patch',
   'present', 'archive_pack', 'config_backup', 'plugin_manager', 'purge_apply',
@@ -83,12 +83,13 @@ const MUTATING_TOOLS = new Set([
 ])
 
 /** 只读工具：看一眼，不改变任何东西。 */
-const READONLY_TOOLS = new Set([
+export const READONLY_TOOLS = new Set([
   'read', 'grep', 'glob', 'file_search', 'list_dir', 'ls', 'read_image', 'markitdown',
-  'read_file', 'ops_read', 'ops_inspect_local_file', 'terminal_read',
+  'read_file', 'view_file', 'read_slices', 'cat', 'head', 'tail', 'rg', 'find', 'search', 'batch_search',
+  'ops_read', 'ops_inspect_local_file', 'terminal_read',
   'vision_analyze', 'skill_view',
   'excel_read', 'word_read',
-  'web_fetch', 'web_search', 'read_page', 'x_search',
+  'web_fetch', 'webfetch', 'fetch', 'web_search', 'search_web', 'read_page', 'x_search',
   'list_papers', 'search_paper', 'study_progress', 'transcribe_pdf',
   'obsidian_info', 'obsidian_list', 'obsidian_read', 'obsidian_query', 'obsidian_search',
   'list_mcp_resources', 'read_mcp_resource', 'list_mcp_resource_templates',
@@ -105,7 +106,7 @@ const READONLY_TOOLS = new Set([
   'canvas_state', 'view_canvas',
   'find_inspiration', 'skill',
   'job_list', 'job_output', 'wait_agent', 'ask_user_question',
-  'ego_snapshot', 'ego_page_info', 'ego_read_element', 'ego_tabs', 'ego_status',
+  'ego_snapshot', 'ego_page_info', 'ego_read_element', 'ego_status',
   'ego_doctor', 'ego_verify', 'ego_help', 'ego_captcha', 'ego_login_import',
 ])
 

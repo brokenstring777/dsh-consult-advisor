@@ -24,6 +24,7 @@ import {
   isHumanMessage,
 } from './conversation.js'
 import { SOFT_MESSAGE_BYTES, SOFT_TOOL_ARGS_BYTES } from './context-budget.js'
+import { READONLY_TOOLS } from './delivery.js'
 import { cutToBytes } from './redaction.js'
 
 /** 覆盖状态固定枚举。 */
@@ -82,12 +83,8 @@ const RECENT_HISTORY_REQUIRED_LIMIT = 3
 /** 单条借用剩余预算的硬天花板（512 KiB，防止调大 maxConversationBytes 后单项膨胀到 ~1 MiB）。 */
 export const HARD_MAX_SINGLE_ITEM_BYTES = 524_288
 
-/** 明确确认为只读且无副作用的工具名集合；未列入的未知工具默认按必要证据处理，绝不误判为只读。 */
-export const KNOWN_READONLY_TOOLS = new Set([
-  'read', 'read_file', 'view_file', 'read_slices', 'cat', 'head', 'tail',
-  'grep', 'rg', 'glob', 'find', 'search', 'batch_search', 'list_dir', 'ls',
-  'search_web', 'fetch', 'webfetch', 'web_search',
-])
+/** 明确确认为只读且无副作用的工具名集合（复用 delivery.js 单一数据源）；未列入的未知工具默认按必要证据处理。 */
+export const KNOWN_READONLY_TOOLS = READONLY_TOOLS
 
 /** 顾问历史意见的工具名集合（属于可选历史）。 */
 const PRIOR_ADVICE_TOOL_NAMES = new Set(['consult_advisor', 'advisor_review'])

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { normalizeConfig } from '../src/config.js'
-import { buildFinalReviewMessage, buildReviewFailureMessage, createFinalReviewHook } from '../src/final-review.js'
+import { buildFinalReviewMessage, buildPartialReviewNoticeMessage, buildReviewFailureMessage, createFinalReviewHook } from '../src/final-review.js'
 import { buildProactiveFailureMessage, createProactivePreStep } from '../src/proactive.js'
 import { buildReviewFailureText } from '../src/review.js'
 import { failureText } from '../src/failure.js'
@@ -211,6 +211,22 @@ test('客户端：建议行与不完整行各自如实标注，不给「已按�
   assert.ok(partialTailText.includes('审阅不完整'))
   assert.ok(!partialTailText.includes('已按顾问意见修订'))
   assert.equal(partialTail.props['data-outcome'], 'partial')
+  harness.unmount()
+
+  // 3) 残缺且零实质建议（方案 A notice）：同样渲染为 partial 行且不带「忽略」按钮。
+  const partialSilentNotice = buildPartialReviewNoticeMessage({
+    advice: '[Partial review: input_truncated. No clearance; verify independently.]',
+    route: ROUTE,
+  })
+  const { state: silentState, node: silentNode } = nodeOf(mod, toEvent(partialSilentNotice, 45), 'node-part-silent')
+  assert.equal(silentState.outcome, 'partial')
+  assert.equal(silentState.partial, true)
+  assert.equal(silentState.failed, false)
+  assert.equal(silentState.decisionId, '')
+  assert.match(silentState.advice, /\[Partial review: input_truncated/)
+  tree = harness.render(nodeReg.component, { node: silentNode })
+  assert.ok(collectText(tree).join(' ').includes('审阅不完整'))
+  assert.equal(tree.props['data-advisor-review-outcome'], 'partial')
   harness.unmount()
 })
 
