@@ -13,10 +13,10 @@ import { randomUUID } from 'node:crypto'
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
-import { resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
-import { readProviderModels } from './dsh-go/model-catalog.js'
+import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { writeDiag } from './diag.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
@@ -194,7 +194,7 @@ export function createProactivePreStep(deps) {
     try {
       let snapshot
       try {
-        snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal)
+        snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal, undefined, config.maxEvents)
       } catch {
         return decision
       }
@@ -221,14 +221,23 @@ export function createProactivePreStep(deps) {
         },
         ...snapshot.turn === undefined ? {} : { turn: snapshot.turn },
       }
-      let primaryModelInfo
-      try {
-        const models = await readProviderModels(ctx, routeInfo.provider)
-        primaryModelInfo = models.find(m => m.id === routeInfo.model)
-      } catch {
-        primaryModelInfo = undefined
+      const lookupModelCapacity = async targetRoute => {
+        let modelInfo
+        try {
+          modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
+        } catch {
+          modelInfo = undefined
+        }
+        return resolveRouteCapacity({ modelInfo, config })
       }
-      const primaryCapacity = resolveRouteCapacity({ modelInfo: primaryModelInfo, config })
+      const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+        config,
+        routeCapacity,
+        reasoningEffort: config.reasoningEffort,
+        channel: 'proactive',
+      })
+      const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
       const sourceMetaOf = snap => ({
         overflow: snap?.overflow === true,
         droppedEvents: snap?.droppedEvents ?? 0,
@@ -238,16 +247,6 @@ export function createProactivePreStep(deps) {
       // 阶段说明与严重度格式段写在转录之后：审阅族 system prompt 逐字不变，保住前缀缓存；
       // 同时与收尾审阅共用严重度门限，避免低严重度 nit 在中途打断主模型。
       const note = `${REVIEW_NOTE_PROACTIVE}\n\n${REVIEW_SEVERITY_INSTRUCTION}`
-      const lookupModelCapacity = async targetRoute => {
-        let modelInfo
-        try {
-          const models = await readProviderModels(ctx, targetRoute.provider)
-          modelInfo = models.find(m => m.id === targetRoute.model)
-        } catch {
-          modelInfo = undefined
-        }
-        return resolveRouteCapacity({ modelInfo, config })
-      }
       const prepareOutbound = (messages, snap = snapshot, routeCapacity = primaryCapacity) => prepareAdvisorOutbound(messages, {
         channel: 'proactive',
         contextMode,
@@ -259,7 +258,8 @@ export function createProactivePreStep(deps) {
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
-        maxOutputTokens: config.maxOutputTokens,
+        maxConversationBytesExplicit: config.maxConversationBytesExplicit,
+        maxOutputTokens: maxTokensForCapacity(routeCapacity),
         phase: 'review',
         advisorMode: 'silent-review',
         note,
@@ -317,7 +317,7 @@ export function createProactivePreStep(deps) {
       const budget = runtime.budgetCheck?.(sessionId, {
         pendingTokens: estimateTokens({
           bytes: Buffer.byteLength(payloadText, 'utf8'),
-          maxTokens: config.maxOutputTokens,
+          maxTokens: effectiveMaxOutputTokens,
         }),
       }) ?? { allowed: true }
       if (budget.allowed !== true) {
@@ -337,6 +337,7 @@ export function createProactivePreStep(deps) {
       const replanForRoute = createRouteReplanner({
         lookupCapacity: lookupModelCapacity,
         config,
+        channel: 'proactive',
         primaryOutbound: outbound,
         reviewProfile: config.reviewProfile,
         advisorMode: 'silent-review',
@@ -346,7 +347,7 @@ export function createProactivePreStep(deps) {
 
       const prepared = await prepareDispatch(ctx, {
         agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
-        mainModel: modelSelection, outbound, signal: guard.signal, versionCheck: guard.check,
+        mainModel: modelSelection, outbound, maxOutputTokens: effectiveMaxOutputTokens, signal: guard.signal, versionCheck: guard.check,
         replanForRoute,
         // 巡检确认窗设通道上限：不超过 proactiveTimeoutMs，避免 pre-step 无限阻塞主循环。
         confirmationTimeoutMs: Math.min(
@@ -367,7 +368,7 @@ export function createProactivePreStep(deps) {
         renewReservation: handle => { runtime.renewDispatch?.(handle) },
         settleReservation: handle => { runtime.settleDispatch?.(handle) },
         rebuild: async active => {
-          const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active)
+          const fresh = await readSessionSnapshot(ctx, runtime, agent.session, active, undefined, config.maxEvents)
           return prepareOutbound(buildConversation(fresh.events).messages, fresh)
         },
       })
@@ -526,7 +527,7 @@ export function createProactivePreStep(deps) {
         ? { ...prepared.request, ...response.effectiveRequest }
         : prepared.request
       const outputTruncation = buildOutputTruncation(response, parsed, {
-        maxOutputTokens: config.maxOutputTokens,
+        maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
         maxResponseBytes: config.maxResponseBytes,
       })
       const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)

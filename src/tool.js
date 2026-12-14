@@ -16,10 +16,10 @@ import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { executeMultiBatchReview } from './batch-review.js'
 import { estimateTokens } from './budget.js'
 import { planMultiBatchReview } from './chunk-planner.js'
-import { resolveEffectiveContextStrategy, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { toolCard } from './dsh-go/card.js'
-import { readProviderModels } from './dsh-go/model-catalog.js'
+import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { advisorCardView } from './dsh-go/views.js'
 import { buildCoverageSummary } from './evidence-inventory.js'
 import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
@@ -150,7 +150,7 @@ export function createTool(
 ) {
   const read = typeof readConfig === 'function' ? readConfig : () => readConfig
   const initial = read()
-  const loadSnapshot = (session, signal) => readSessionSnapshot(ctx, runtime, session, signal, observeTurn)
+  const loadSnapshot = (session, signal, maxEvents) => readSessionSnapshot(ctx, runtime, session, signal, observeTurn, maxEvents)
   return {
     name: 'consult_advisor',
     description: DESCRIPTION,
@@ -330,7 +330,7 @@ export function createTool(
       let snapshot
       let conversation
       try {
-        snapshot = await loadSnapshot(agent.session, guard.signal)
+        snapshot = await loadSnapshot(agent.session, guard.signal, config.maxEvents)
         conversation = buildConversation(snapshot.events)
       } catch {
         if (guard.signal.aborted) return bail(buildResult('cancelled'))
@@ -399,8 +399,7 @@ export function createTool(
         const lookupModelCapacity = async targetRoute => {
           let modelInfo
           try {
-            const models = await readProviderModels(ctx, targetRoute.provider)
-            modelInfo = models.find(m => m.id === targetRoute.model)
+            modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
           } catch {
             modelInfo = undefined
           }
@@ -408,6 +407,13 @@ export function createTool(
         }
 
         const primaryCapacity = await lookupModelCapacity(sessionRoute)
+        const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+          config,
+          routeCapacity,
+          reasoningEffort: config.reasoningEffort,
+          channel: 'tool',
+        })
+        const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
         const sourceMetaOf = snap => ({
           overflow: snap?.overflow === true,
           droppedEvents: snap?.droppedEvents ?? 0,
@@ -428,7 +434,7 @@ export function createTool(
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
           maxConversationBytesExplicit: config.maxConversationBytesExplicit,
-          maxOutputTokens: config.maxOutputTokens,
+          maxOutputTokens: maxTokensForCapacity(routeCapacity),
           phase,
           advisorMode,
           focusText,
@@ -482,7 +488,7 @@ export function createTool(
             maxBatches: config.maxBatchesPerReview ?? 6,
             maxChunkRetries: config.maxChunkRetries ?? 1,
             hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
-            maxOutputTokens: config.maxOutputTokens,
+            maxOutputTokens: effectiveMaxOutputTokens,
             phase,
             advisorMode,
             note: outbound.note ?? '',
@@ -533,7 +539,7 @@ export function createTool(
             ? batchPlan.estimatedTotalTokens
             : estimateTokens({
               bytes: Buffer.byteLength(payloadText, 'utf8'),
-              maxTokens: config.maxOutputTokens,
+              maxTokens: effectiveMaxOutputTokens,
             }),
         }) ?? { allowed: true }
         if (budget.allowed !== true) {
@@ -589,7 +595,8 @@ export function createTool(
           : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
-          reviewProfile, advisorMode, outbound: effectiveOutbound, batchPlan, signal: guard.signal, versionCheck: guard.check,
+          reviewProfile, advisorMode, outbound: effectiveOutbound, batchPlan, maxOutputTokens: effectiveMaxOutputTokens,
+          signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,
           replanForRoute,
@@ -608,7 +615,7 @@ export function createTool(
           renewReservation: handle => { runtime.renewDispatch?.(handle) },
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async activeSignal => {
-            const fresh = await loadSnapshot(agent.session, activeSignal)
+            const fresh = await loadSnapshot(agent.session, activeSignal, config.maxEvents)
             const freshOutbound = prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
             if (!batchPlan || freshOutbound.blocked) return freshOutbound
             const freshPlan = planMultiBatchReview({
@@ -618,7 +625,7 @@ export function createTool(
               maxBatches: config.maxBatchesPerReview ?? 6,
               maxChunkRetries: config.maxChunkRetries ?? 1,
               hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
-              maxOutputTokens: config.maxOutputTokens,
+              maxOutputTokens: effectiveMaxOutputTokens,
               phase,
               advisorMode,
               note: freshOutbound.note ?? '',
@@ -683,7 +690,7 @@ export function createTool(
               note: effectiveOutbound.note ?? '',
               slots: effectiveOutbound.slots,
               privacyTier: effectiveOutbound.tier,
-              maxOutputTokens: config.maxOutputTokens,
+              maxOutputTokens: effectiveMaxOutputTokens,
               secretPolicy: config.secretPolicy,
               redactBeforeSend: config.redactBeforeSend,
               signal: requestWindow.signal,
@@ -826,12 +833,22 @@ export function createTool(
         if (response.status !== 'ok') {
           const rawCode = response.code ?? response.failure?.code
           const code = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined
+          const failedOutputTruncation = response.status === 'truncated'
+            ? buildOutputTruncation(response, undefined, {
+              maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
+              maxResponseBytes: config.maxResponseBytes,
+            })
+            : undefined
+          const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
+            ? `${response.failureText ?? failureText('truncated_output')}（当前输出上限 maxTokens=${effectiveReq.maxTokens ?? effectiveMaxOutputTokens}，思考过程可能占满额度，可在配置中调大 maxOutputTokens 或降低 reasoningEffort）`
+            : response.failureText
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
             route: effectiveRoute,
             durationMs,
             proactive: false,
             failureKind: response.failureKind,
+            ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
@@ -843,6 +860,7 @@ export function createTool(
             reason: response.reason,
             code,
             failureKind: response.failureKind,
+            ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             httpStatus: Number.isInteger(response.failure?.status) ? response.failure.status : undefined,
             ...response.observation === undefined ? {} : { observation: response.observation },
           })
@@ -850,7 +868,8 @@ export function createTool(
             reason: response.reason,
             ...code === undefined ? {} : { code },
             ...response.failureKind === undefined ? {} : { failureKind: response.failureKind },
-            ...response.failureText === undefined ? {} : { failureText: response.failureText },
+            ...effectiveFailureText === undefined ? {} : { failureText: effectiveFailureText },
+            ...(failedOutputTruncation === undefined ? {} : { truncated: true, outputTruncation: failedOutputTruncation }),
             ...response.fallbackTried === undefined
               ? {}
               : { fallbackRoute: `${response.fallbackTried.provider}/${response.fallbackTried.model}` },
@@ -895,7 +914,7 @@ export function createTool(
         }
         const partialReasons = partialReasonsOf(requestForPartial, response, parsed)
         const outputTruncation = buildOutputTruncation(response, parsed, {
-          maxOutputTokens: config.maxOutputTokens,
+          maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
           maxResponseBytes: config.maxResponseBytes,
         })
         const partial = partialReasons.length > 0

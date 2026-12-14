@@ -145,7 +145,7 @@ for (const channel of channels) {
     ['images_missing', { image: { type: 'image', offloaded: true } }],
     ['images_missing', { image: image(), failure: { status: 400, message: 'Unsupported image input' } }],
     ['insufficient_evidence', { reply: '证据不足，缺少测试输出。' }],
-    ['local_clip', { reply: '[nit] ' + '字'.repeat(6000) }],
+    ['local_clip', { reply: '[nit] ' + '字'.repeat(12000) }],
     ['collection_limit', { blocks: true }],
     ['max_tokens', { config: { ...strict, routeContract: 'allow-unverified' }, attempts: 0, finish: 'max-tokens' }],
   ]) {

@@ -18,6 +18,7 @@ import {
   computeEvidenceBudget,
   estimateTokensForBytes,
   resolveEffectiveContextStrategy,
+  resolveEffectiveMaxOutputTokens,
   resolveRouteCapacity,
 } from './context-budget.js'
 import {
@@ -982,13 +983,19 @@ export function createRouteReplanner(options) {
   const primaryBytes = primaryOutbound?.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes
   return async (fallbackRouteObj, editedOpts) => {
     const fallbackCapacity = await lookupCapacity(fallbackRouteObj)
+    const fallbackMaxTokens = resolveEffectiveMaxOutputTokens({
+      config,
+      routeCapacity: fallbackCapacity,
+      reasoningEffort: config.reasoningEffort,
+      channel: options.channel,
+    })
     if (editedOpts?.editedText !== undefined) {
       const fbBudget = computeEvidenceBudget({
         capacity: fallbackCapacity,
         systemText: buildAdvisorPolicy(reviewProfile, advisorMode),
         protocolOverheadBytes: 256,
         imageCount,
-        maxOutputTokens: config.maxOutputTokens,
+        maxOutputTokens: fallbackMaxTokens,
         maxConversationBytes: config.maxConversationBytes,
         maxConversationBytesExplicit: config.maxConversationBytesExplicit,
         channel: options.channel,
@@ -1015,6 +1022,7 @@ export function createRouteReplanner(options) {
             transcriptBytesAfter: reEdited.sentBytes,
           })
           : undefined,
+        maxTokens: fallbackMaxTokens,
         resized: reEdited.truncated,
       }
     }
@@ -1036,6 +1044,7 @@ export function createRouteReplanner(options) {
       coverage: fbOutbound.coverage,
       itemBreakdown: fbOutbound.itemBreakdown,
       imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
+      maxTokens: fallbackMaxTokens,
       resized: fbBytes < primaryBytes,
     }
   }
