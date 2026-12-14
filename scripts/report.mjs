@@ -15,11 +15,19 @@
  *   - **p50 / p90 时延**：从发起请求到拿到结局的毫秒分布。
  *   - **单建议成本**：已送达且已知用量的建议之 token 总和 / 已送达且已知用量的次数（分子分母同口径）。
  *   - **终审增量**：收尾复核这条通道贡献了多少次成功咨询与多少 token。
+ *   - **分版本 × 通道**：决策数、实际派发数、token、时延样本数与 p50/p90（p99 仅供参考）。
+ *     版本取自每条决策记录自带的 `pluginVersion`，缺这个字段的历史记录归 `unknown`；
+ *     空通道显式显示 0 样本，绝不用 0% 冒充「零故障率」。
+ *   - **覆盖与截断分列**：`coverage.status`、`partialReasons`、输入/输出裁剪原因与宿主修剪
+ *     各自成表；必要证据缺失率只用「分母已知且大于零、计数齐全」的样本做分母，
+ *     分母未知、计数缺字段、分母为零、无覆盖元数据、背景省略与裁剪分别计数。
+ *     这样「必要证据全到但输出耗尽」与「必要证据全到、仅背景被压缩」分得开。
  *
  * 用法：
  *   node scripts/report.mjs                       # 读默认路径的决策日志
  *   node scripts/report.mjs --log <path>         # 读指定日志
  *   node scripts/report.mjs --json               # 输出 JSON（便于二次处理）
+ *   node scripts/report.mjs --version 0.11.5     # 只看指定版本（或 unknown），隔离历史旧样本
  *   node scripts/report.mjs --out report.md      # 同时写一份 Markdown
  */
 
@@ -28,6 +36,13 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createDecisionLog, decisionsPath } from '../src/decision-log.js'
+import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } from '../src/advisor-protocol.js'
+import { COVERAGE_GAPS, COVERAGE_STATUSES } from '../src/evidence-inventory.js'
+import { HOST_VISIBILITY } from '../src/output-integrity.js'
+import { UNKNOWN_PLUGIN_VERSION } from '../src/plugin-version.js'
+
+/** 报告固定列出的四个通道（空通道也要出行，显示零样本而不是零故障率）。 */
+const REPORT_CHANNELS = Object.freeze(['tool', 'proactive', 'finalReview', 'audit'])
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -40,6 +55,7 @@ const rawLogArg = arg('log', '')
 const logPath = rawLogArg !== '' ? resolve(rawLogArg) : decisionsPath()
 const asJson = has('json')
 const outPath = arg('out', '')
+const versionFilterArg = arg('version', '')
 
 /**
  * 读日志里的全部记录。
@@ -83,11 +99,37 @@ function isDelivered(decision) {
 }
 
 /**
+ * 取一条决策记录的归属版本号（缺字段/空串一律归 unknown）。
+ * @param {object} decision 决策记录。
+ * @returns {string} 版本号或 `unknown`。
+ */
+function versionOf(decision) {
+  return typeof decision?.pluginVersion === 'string' && decision.pluginVersion !== ''
+    ? decision.pluginVersion
+    : UNKNOWN_PLUGIN_VERSION
+}
+
+/**
  * 把记录汇总成报告数据。
- * @param {object[]} records 原始记录。
+ * @param {object[]} rawRecords 原始记录。
+ * @param {{version?: string}} [options] 可选过滤参数（按归属版本隔离旧样本）。
  * @returns {object} 报告数据。
  */
-export function summarize(records) {
+export function summarize(rawRecords, options = {}) {
+  const versionFilter = typeof options?.version === 'string' && options.version.trim() !== ''
+    ? options.version.trim()
+    : null
+  let records = rawRecords
+  if (versionFilter !== null) {
+    const matchedDecisions = rawRecords.filter(r => r?.kind === 'decision' && versionOf(r) === versionFilter)
+    const matchedIds = new Set(matchedDecisions.map(r => r.id).filter(id => typeof id === 'string' && id !== ''))
+    records = rawRecords.filter(r => {
+      if (r?.kind === 'decision') return versionOf(r) === versionFilter
+      if (r?.kind === 'turn') return false
+      const refId = typeof r?.id === 'string' && r.id !== '' ? r.id : (typeof r?.decisionId === 'string' ? r.decisionId : '')
+      return refId !== '' && matchedIds.has(refId)
+    })
+  }
   const decisions = records.filter(r => r?.kind === 'decision')
   const responses = records.filter(r => r?.kind === 'response')
   const deliveries = records.filter(r => r?.kind === 'delivery')
@@ -137,6 +179,16 @@ export function summarize(records) {
   const byChannel = new Map()
   const byStrategy = new Map()
   const byProtocol = new Map()
+  // 版本归属矩阵：版本 → 通道 → 计数桶。数据归属必须先解决，否则新旧版本混算没有意义。
+  const byVersion = new Map()
+  const makeVersionBucket = () => ({
+    calls: 0,
+    dispatched: 0,
+    succeeded: 0,
+    failed: 0,
+    tokens: 0,
+    durations: [],
+  })
   const durations = []
   let succeeded = 0
   let dispatchedCalls = 0
@@ -179,6 +231,16 @@ export function summarize(records) {
     const channel = decision.channel ?? 'tool'
     if (!byChannel.has(channel)) byChannel.set(channel, makeBucket())
     const bucket = byChannel.get(channel)
+    // 归属维度：记录自带的插件版本；缺字段/非法值一律归 unknown，不冒充当前版本。
+    const versionName = typeof decision.pluginVersion === 'string' && decision.pluginVersion !== ''
+      ? decision.pluginVersion
+      : UNKNOWN_PLUGIN_VERSION
+    if (!byVersion.has(versionName)) byVersion.set(versionName, new Map())
+    const versionChannels = byVersion.get(versionName)
+    if (!versionChannels.has(channel)) versionChannels.set(channel, makeVersionBucket())
+    const versionBucket = versionChannels.get(channel)
+    versionBucket.calls += 1
+    if (decision.dispatched !== false) versionBucket.dispatched += 1
     const strategyName = typeof decision.strategy === 'string' && decision.strategy !== '' ? decision.strategy : ''
     let stratBucket = null
     if (strategyName !== '') {
@@ -313,6 +375,14 @@ export function summarize(records) {
       if (protoBucket) protoBucket.failed += 1
       if (channel === 'audit') auditSummary.failed += 1
     }
+    // 版本矩阵只数「带样本的」口径：成功计 token 与时延样本，失败只计条数。
+    if (decision.status === 'ok') {
+      versionBucket.succeeded += 1
+      if (decision.usageUnknown !== true && Number.isFinite(decision.tokens)) versionBucket.tokens += decision.tokens
+      if (Number.isFinite(decision.durationMs)) versionBucket.durations.push(decision.durationMs)
+    } else {
+      versionBucket.failed += 1
+    }
     const meta = decision.severity
     if (meta !== null && typeof meta === 'object') {
       severityDecisions += 1
@@ -325,6 +395,178 @@ export function summarize(records) {
         : 'none'
       gates[gateName] += 1
     }
+  }
+
+  // ── 覆盖、截断与宿主可见性：各自分列，分子分母写死口径 ──────────────────
+  //
+  // 必要证据缺失率只在「分母已知且大于零、覆盖计数齐全」的样本上算：
+  // 未知分母、缺字段、分母为零（空清单）与无覆盖元数据**分别计数**，不进分母，
+  // 否则一条「不知道分母」的记录会被算成「零缺失」，把缺失率压成假的乐观值。
+  const OUTPUT_TRUNCATION_SET = new Set(OUTPUT_TRUNCATION_CAUSES)
+  const coverage = {
+    decisions: decisions.length,
+    samples: 0,
+    statuses: Object.fromEntries([...COVERAGE_STATUSES.map(status => [status, 0]), ['unknown', 0]]),
+    gaps: Object.fromEntries(COVERAGE_GAPS.map(gap => [gap, 0])),
+    denominator: { eligible: 0, unknownDenominator: 0, countsIncomplete: 0, emptyDenominator: 0, noCoverage: 0 },
+    necessary: { complete: 0, missing: 0, missingRate: null },
+    // 四象限 + 干净样本：把「必要证据全到但输出耗尽」与「仅背景被压缩」分开。
+    classification: {
+      necessaryCompleteOutputExhausted: 0,
+      necessaryCompleteBackgroundOnly: 0,
+      necessaryCompleteClean: 0,
+      necessaryMissingOutputExhausted: 0,
+      necessaryMissingOther: 0,
+    },
+    background: { omitted: 0, clipped: 0, optionalOmitted: 0, optionalClipped: 0, compactedOptional: 0 },
+  }
+  const truncation = {
+    input: { samples: 0, causes: Object.fromEntries(INPUT_TRUNCATION_CAUSES.map(cause => [cause, 0])) },
+    output: { samples: 0, causes: Object.fromEntries(OUTPUT_TRUNCATION_CAUSES.map(cause => [cause, 0])) },
+    partialReasons: { samples: 0, reasons: Object.fromEntries(PARTIAL_REASONS.map(reason => [reason, 0])) },
+  }
+  const hostVisibility = {
+    diagnosticSamples: 0,
+    diagnostics: Object.fromEntries(HOST_VISIBILITY.map(state => [state, 0])),
+    records: 0,
+    states: Object.fromEntries(HOST_VISIBILITY.map(state => [state, 0])),
+    chars: { full: 0, visible: 0 },
+  }
+  // 按版本拆分覆盖与截断摘要，确保全量报告也能把新版与历史 unknown 清晰拆开。
+  const versionDiagMap = new Map()
+  const diagBucketOf = ver => {
+    if (!versionDiagMap.has(ver)) {
+      versionDiagMap.set(ver, {
+        decisions: 0,
+        eligible: 0,
+        necessaryMissing: 0,
+        necessaryCompleteOutputExhausted: 0,
+        necessaryCompleteBackgroundOnly: 0,
+        maxTokens: 0,
+        inputTruncated: 0,
+        hostCompacted: 0,
+      })
+    }
+    return versionDiagMap.get(ver)
+  }
+  const decisionVersionById = new Map()
+
+  for (const decision of decisions) {
+    const ver = versionOf(decision)
+    const vDiag = diagBucketOf(ver)
+    vDiag.decisions += 1
+    if (typeof decision.id === 'string' && decision.id !== '') decisionVersionById.set(decision.id, ver)
+    // 输入/输出/partial 原因与覆盖状态独立统计：任一维度缺失都不影响其他维度计数。
+    const inputCauses = Array.isArray(decision.inputTruncation?.causes) ? decision.inputTruncation.causes : []
+    if (inputCauses.length > 0) {
+      truncation.input.samples += 1
+      for (const cause of inputCauses) {
+        if (Object.hasOwn(truncation.input.causes, cause)) truncation.input.causes[cause] += 1
+      }
+    }
+    const outputCauses = Array.isArray(decision.outputTruncation?.causes) ? decision.outputTruncation.causes : []
+    if (outputCauses.length > 0) {
+      truncation.output.samples += 1
+      for (const cause of outputCauses) {
+        if (Object.hasOwn(truncation.output.causes, cause)) truncation.output.causes[cause] += 1
+      }
+    }
+    const partialReasons = Array.isArray(decision.partialReasons) ? decision.partialReasons : []
+    if (partialReasons.length > 0) {
+      truncation.partialReasons.samples += 1
+      for (const reason of partialReasons) {
+        if (Object.hasOwn(truncation.partialReasons.reasons, reason)) truncation.partialReasons.reasons[reason] += 1
+      }
+    }
+    if (partialReasons.includes('max_tokens') || outputCauses.includes('max_tokens')) vDiag.maxTokens += 1
+    if (partialReasons.includes('input_truncated') || inputCauses.length > 0) vDiag.inputTruncated += 1
+    const diagnostics = decision.outputDiagnostics
+    if (diagnostics !== null && typeof diagnostics === 'object') {
+      hostVisibility.diagnosticSamples += 1
+      const state = typeof diagnostics.hostVisibility === 'string' && Object.hasOwn(hostVisibility.diagnostics, diagnostics.hostVisibility)
+        ? diagnostics.hostVisibility
+        : 'unknown'
+      hostVisibility.diagnostics[state] += 1
+      if (state === 'compacted') vDiag.hostCompacted += 1
+    }
+
+    const cov = decision.coverage
+    if (cov === null || typeof cov !== 'object') {
+      coverage.denominator.noCoverage += 1
+      continue
+    }
+    coverage.samples += 1
+    const status = typeof cov.status === 'string' && Object.hasOwn(coverage.statuses, cov.status) ? cov.status : 'unknown'
+    coverage.statuses[status] += 1
+    if (Array.isArray(cov.gaps)) {
+      for (const gap of cov.gaps) {
+        if (Object.hasOwn(coverage.gaps, gap)) coverage.gaps[gap] += 1
+      }
+    }
+    // 背景省略与裁剪始终单独计数：它们不是「必要证据缺失」，不能混进缺失率。
+    if (cov.omittedBackground > 0) coverage.background.omitted += 1
+    if (cov.clippedBackground > 0) coverage.background.clipped += 1
+    if (cov.omittedOptional > 0) coverage.background.optionalOmitted += 1
+    if (cov.clippedOptional > 0) coverage.background.optionalClipped += 1
+    if (cov.compactedOptional > 0) coverage.background.compactedOptional += 1
+
+    const requiredTotal = cov.requiredTotal
+    const requiredCovered = cov.requiredCovered
+    const countsComplete = Number.isFinite(requiredTotal) && Number.isFinite(requiredCovered)
+      && requiredTotal >= 0 && requiredCovered >= 0 && requiredCovered <= requiredTotal
+    if (cov.unknownDenominator === true) {
+      coverage.denominator.unknownDenominator += 1
+      continue
+    }
+    if (!countsComplete) {
+      coverage.denominator.countsIncomplete += 1
+      continue
+    }
+    if (requiredTotal === 0) {
+      // 分母为零（空清单/无必要项）：缺失率对它无定义，绝不写成 0。
+      coverage.denominator.emptyDenominator += 1
+      continue
+    }
+    coverage.denominator.eligible += 1
+    vDiag.eligible += 1
+    const necessaryComplete = requiredCovered === requiredTotal
+    if (necessaryComplete) coverage.necessary.complete += 1
+    else {
+      coverage.necessary.missing += 1
+      vDiag.necessaryMissing += 1
+    }
+    // 「输出耗尽」= 输出侧确有截断证据：结构化 causes、partial 原因码，或生成终态被判为 truncated。
+    const outputTruncated = outputCauses.length > 0
+      || partialReasons.some(reason => OUTPUT_TRUNCATION_SET.has(reason))
+      || diagnostics?.generationIntegrity === 'truncated'
+    const backgroundTrimmed = cov.omittedBackground > 0 || cov.clippedBackground > 0
+      || cov.omittedOptional > 0 || cov.clippedOptional > 0 || cov.compactedOptional > 0
+    if (necessaryComplete && outputTruncated) {
+      coverage.classification.necessaryCompleteOutputExhausted += 1
+      vDiag.necessaryCompleteOutputExhausted += 1
+    } else if (necessaryComplete && backgroundTrimmed) {
+      coverage.classification.necessaryCompleteBackgroundOnly += 1
+      vDiag.necessaryCompleteBackgroundOnly += 1
+    } else if (necessaryComplete) coverage.classification.necessaryCompleteClean += 1
+    else if (outputTruncated) coverage.classification.necessaryMissingOutputExhausted += 1
+    else coverage.classification.necessaryMissingOther += 1
+  }
+  coverage.necessary.missingRate = coverage.denominator.eligible === 0
+    ? null
+    : coverage.necessary.missing / coverage.denominator.eligible
+
+  for (const record of records) {
+    if (record?.kind !== 'host-visibility') continue
+    hostVisibility.records += 1
+    const state = typeof record.hostVisibility === 'string' && Object.hasOwn(hostVisibility.states, record.hostVisibility)
+      ? record.hostVisibility
+      : 'unknown'
+    hostVisibility.states[state] += 1
+    if (state === 'compacted' && typeof record.id === 'string' && decisionVersionById.has(record.id)) {
+      diagBucketOf(decisionVersionById.get(record.id)).hostCompacted += 1
+    }
+    if (Number.isFinite(record.fullChars)) hostVisibility.chars.full += record.fullChars
+    if (Number.isFinite(record.visibleChars)) hostVisibility.chars.visible += record.visibleChars
   }
 
   for (const record of auditDispositions) {
@@ -420,6 +662,65 @@ export function summarize(records) {
 
   const protocols = {}
   for (const [protocolName, bucket] of byProtocol) protocols[protocolName] = serializeBucket(bucket)
+
+  // 版本矩阵：固定列出四个通道（含零样本通道），并把 p99 标成仅供参考。
+  const versionKeyOrder = (a, b) => {
+    if (a === UNKNOWN_PLUGIN_VERSION) return 1
+    if (b === UNKNOWN_PLUGIN_VERSION) return -1
+    return a.localeCompare(b, 'en', { numeric: true })
+  }
+  const versions = {}
+  for (const versionName of [...byVersion.keys()].sort(versionKeyOrder)) {
+    const channelsOfVersion = byVersion.get(versionName)
+    const stats = { decisions: 0, dispatched: 0, succeeded: 0, failed: 0, tokens: 0, durations: [], channels: {} }
+    for (const channelName of REPORT_CHANNELS) {
+      const raw = channelsOfVersion.get(channelName)
+      const sorted = raw === undefined ? [] : raw.durations.slice().sort((x, y) => x - y)
+      const entry = {
+        decisions: raw?.calls ?? 0,
+        dispatched: raw?.dispatched ?? 0,
+        succeeded: raw?.succeeded ?? 0,
+        failed: raw?.failed ?? 0,
+        tokens: raw?.tokens ?? 0,
+        latencySamples: sorted.length,
+        p50Ms: sorted.length === 0 ? null : Math.round(quantile(sorted, 0.5)),
+        p90Ms: sorted.length === 0 ? null : Math.round(quantile(sorted, 0.9)),
+        // P99 只在样本足够时才有意义；这里一律输出，由渲染层标注「仅供参考」。
+        p99Ms: sorted.length === 0 ? null : Math.round(quantile(sorted, 0.99)),
+      }
+      stats.channels[channelName] = entry
+      stats.decisions += entry.decisions
+      stats.dispatched += entry.dispatched
+      stats.succeeded += entry.succeeded
+      stats.failed += entry.failed
+      stats.tokens += entry.tokens
+      stats.durations.push(...sorted)
+    }
+    const merged = stats.durations.slice().sort((x, y) => x - y)
+    const vDiag = diagBucketOf(versionName)
+    versions[versionName] = {
+      decisions: stats.decisions,
+      dispatched: stats.dispatched,
+      succeeded: stats.succeeded,
+      failed: stats.failed,
+      tokens: stats.tokens,
+      latencySamples: merged.length,
+      p50Ms: merged.length === 0 ? null : Math.round(quantile(merged, 0.5)),
+      p90Ms: merged.length === 0 ? null : Math.round(quantile(merged, 0.9)),
+      p99Ms: merged.length === 0 ? null : Math.round(quantile(merged, 0.99)),
+      channels: stats.channels,
+      diagnostics: {
+        eligibleCoverage: vDiag.eligible,
+        necessaryMissing: vDiag.necessaryMissing,
+        necessaryMissingRate: vDiag.eligible === 0 ? null : vDiag.necessaryMissing / vDiag.eligible,
+        necessaryCompleteOutputExhausted: vDiag.necessaryCompleteOutputExhausted,
+        necessaryCompleteBackgroundOnly: vDiag.necessaryCompleteBackgroundOnly,
+        maxTokens: vDiag.maxTokens,
+        inputTruncated: vDiag.inputTruncated,
+        hostCompacted: vDiag.hostCompacted,
+      },
+    }
+  }
 
   // 回合分母汇总（含零调用回合）：只按固定枚举与数字统计。
   const turns = {
@@ -548,6 +849,11 @@ export function summarize(records) {
     channels,
     strategies,
     protocols,
+    versionFilter,
+    versions,
+    coverage,
+    truncation,
+    hostVisibility,
   }
 }
 
@@ -577,6 +883,7 @@ export function renderMarkdown(data, file) {
     '# 顾问效果报告',
     '',
     `数据源：\`${safeFile}\``,
+    ...(data.versionFilter ? [`版本过滤：\`${escapeMdCell(data.versionFilter)}\`（仅统计该版本决策及关联记录，不含其他版本与回合分母）`] : []),
     `记录数：${data.records}（decision ${data.decisions}）`,
     '',
     '## 总览',
@@ -598,6 +905,28 @@ export function renderMarkdown(data, file) {
     `| 用户显式忽略 | ${data.adoption.userIgnored} | 建议审阅行点「忽略」的条数（与采纳分母同口径；audit 忽略 ${data.audit?.ignored ?? 0} 条单列在独立复核小节） |`,
     `| 忽略与推断冲突 | ${data.adoption.ignoredButInferredAdopted} | 旧日志中同时有用户忽略和 write/rewrite 的条数，仅供对照 |`,
     `| 忽略与明确采纳冲突 | ${data.adoption.ignoredButExplicitlyAdopted} | 同时有忽略和 accept/partial 回执，按忽略统计 |`,
+    '',
+    '## 分版本 × 通道（数据归属）',
+    '',
+    '每条决策记录带写入方的插件版本；没有该字段的历史记录归 `unknown`，不并进当前版本。',
+    '空通道照样出行：决策数与样本数为 0、比率为 `—`，**不是** 0%（零样本不等于零故障）。',
+    '',
+    '| 版本 | 通道 | 决策数 | 实际派发 | token | 时延样本 | p50 | p90 | p99（仅供参考） |',
+    '|---|---|---|---|---|---|---|---|---|',
+  ]
+  const ms = value => (value === null || value === undefined ? '—' : `${value} ms`)
+  for (const [versionName, stat] of Object.entries(data.versions ?? {})) {
+    for (const [channelName, entry] of Object.entries(stat.channels ?? {})) {
+      const safeVersion = versionName === UNKNOWN_PLUGIN_VERSION ? '`unknown`' : escapeMdCell(versionName)
+      const safeChannel = ALLOWED_REPORT_CHANNELS.has(channelName) ? channelName : escapeMdCell(channelName)
+      lines.push(`| ${safeVersion} | ${safeChannel} | ${entry.decisions} | ${entry.dispatched} | ${entry.tokens} | ${entry.latencySamples} | ${ms(entry.p50Ms)} | ${ms(entry.p90Ms)} | ${ms(entry.p99Ms)} |`)
+    }
+    const safeVersion = versionName === UNKNOWN_PLUGIN_VERSION ? '`unknown`' : escapeMdCell(versionName)
+    lines.push(`| ${safeVersion} | **合计** | ${stat.decisions} | ${stat.dispatched} | ${stat.tokens} | ${stat.latencySamples} | ${ms(stat.p50Ms)} | ${ms(stat.p90Ms)} | ${ms(stat.p99Ms)} |`)
+  }
+  lines.push('', '- P99 仅供参考：时延样本少于 20 条时它基本退化为最大值，不能拿来下结论；决策、派发、token、时延样本数各自是独立分母，不要互相替代。')
+
+  lines.push(
     '',
     '## 严重度分布（只含计数，不含正文）',
     '',
@@ -627,7 +956,7 @@ export function renderMarkdown(data, file) {
     '',
     '| 通道 | 调用 | 成功 | 失败 | 有建议 | 独立复核 | 未完成复核 | 门限静默 | 静默 | token | p50 | p90 |',
     '|---|---|---|---|---|---|---|---|---|---|---|---|',
-  ]
+  )
   for (const [channel, stat] of Object.entries(data.channels)) {
     const safeChannel = ALLOWED_REPORT_CHANNELS.has(channel) ? channel : escapeMdCell(channel)
     lines.push(`| ${safeChannel} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.audit ?? 0} | ${stat.auditIncomplete ?? 0} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
@@ -640,6 +969,65 @@ export function renderMarkdown(data, file) {
     for (const [strategyName, stat] of strategyEntries) {
       const safeStrategy = ALLOWED_REPORT_STRATEGIES.has(strategyName) ? strategyName : escapeMdCell(strategyName)
       lines.push(`| ${safeStrategy} | ${stat.calls} | ${stat.succeeded} | ${stat.failed} | ${stat.advice} | ${stat.gated} | ${stat.noConcerns} | ${stat.tokens} | ${stat.p50Ms} ms | ${stat.p90Ms} ms |`)
+    }
+  }
+  if (data.coverage && data.truncation) {
+    const c = data.coverage
+    const den = c.denominator
+    const cls = c.classification
+    const trunc = data.truncation
+    const h = data.hostVisibility ?? { diagnosticSamples: 0, diagnostics: {}, records: 0, states: {}, chars: { full: 0, visible: 0 } }
+    const listOf = counts => {
+      const parts = Object.entries(counts ?? {}).filter(([, value]) => value > 0).map(([key, value]) => `${escapeMdCell(key)}=${value}`)
+      return parts.length === 0 ? '无' : parts.join(', ')
+    }
+    lines.push('', '## 覆盖、截断与宿主可见性', '',
+      '### 覆盖状态（`coverage.status`）', '',
+      '| 状态 | 条数 |',
+      '|---|---|')
+    for (const [status, count] of Object.entries(c.statuses)) lines.push(`| ${escapeMdCell(status)} | ${count} |`)
+    lines.push(
+      '',
+      `- 带覆盖元数据的决策 ${c.samples} 条；无覆盖元数据 ${den.noCoverage} 条（后者只计入「无覆盖」计数，不参与任何比率）。`,
+      `- 覆盖缺口计数：${listOf(c.gaps)}（一条记录可出现多个缺口，故各缺口条数之和可能大于样本数）。`,
+      `- 背景省略 ${c.background.omitted} 条、背景裁剪 ${c.background.clipped} 条、可选历史省略 ${c.background.optionalOmitted} 条、可选历史裁剪 ${c.background.optionalClipped} 条、可选历史压缩 ${c.background.compactedOptional} 条——**分别计数，都不算必要证据缺失**。`,
+      '',
+      '### 必要证据覆盖（分子分母写死）',
+      '',
+      `- 有效样本 **${den.eligible}** 条（分母已知且大于零、覆盖计数齐全）：必要证据全到 ${c.necessary.complete} 条，缺失 ${c.necessary.missing} 条，必要证据缺失率 **${pct(c.necessary.missingRate)}**。`,
+      `- 未计入分母（各自单列）：分母未知 ${den.unknownDenominator} 条，覆盖计数缺字段 ${den.countsIncomplete} 条，分母为零（空清单） ${den.emptyDenominator} 条，无覆盖元数据 ${den.noCoverage} 条。`,
+      `- 四象限分类（只统计有效样本）：必要证据全到**但输出耗尽** ${cls.necessaryCompleteOutputExhausted} 条；必要证据全到、**仅背景被压缩** ${cls.necessaryCompleteBackgroundOnly} 条；必要证据全到且无裁剪 ${cls.necessaryCompleteClean} 条；必要证据缺失且输出耗尽 ${cls.necessaryMissingOutputExhausted} 条；必要证据缺失（非输出原因） ${cls.necessaryMissingOther} 条。`,
+    )
+    if (den.eligible === 0) lines.push('- 有效样本为 0：缺失率显示 `—`。这是**无样本**，不是零缺失。')
+    lines.push(
+      '',
+      '### 裁剪原因分列',
+      '',
+      `- 输入裁剪（\`inputTruncation\`）：${trunc.input.samples} 条样本 → ${listOf(trunc.input.causes)}。`,
+      `- 输出截断（\`outputTruncation\`）：${trunc.output.samples} 条样本 → ${listOf(trunc.output.causes)}。`,
+      `- \`partialReasons\`：${trunc.partialReasons.samples} 条样本 → ${listOf(trunc.partialReasons.reasons)}。`,
+      '',
+      '### 宿主修剪（DSH 工具结果修剪）',
+      '',
+      `- 决策诊断里的 hostVisibility（诊断样本 ${h.diagnosticSamples} 条）：full=${h.diagnostics.full ?? 0}, compacted=${h.diagnostics.compacted ?? 0}, not_delivered=${h.diagnostics.not_delivered ?? 0}, unknown=${h.diagnostics.unknown ?? 0}。`,
+      `- \`host-visibility\` 记录 ${h.records} 条：full=${h.states.full ?? 0}, compacted=${h.states.compacted ?? 0}, not_delivered=${h.states.not_delivered ?? 0}, unknown=${h.states.unknown ?? 0}；累计字符 full=${h.chars.full} → visible=${h.chars.visible}${h.chars.full > 0 ? `（主模型实际可见 ${(h.chars.visible / h.chars.full * 100).toFixed(1)}%）` : ''}。`,
+      '- 插件本地完整结果与主模型可见结果分开记：被宿主修剪不等于结论错误，但主模型不得把修剪后的正文当作完整正文。',
+    )
+    const versionDiagRows = Object.entries(data.versions ?? {})
+    if (versionDiagRows.length > 0) {
+      lines.push(
+        '',
+        '### 分版本：覆盖、缺失与截断对照',
+        '',
+        '| 版本 | 决策数 | 有效覆盖样本 | 必要证据缺失率 | 全到但输出耗尽 | 全到仅背景压缩 | max_tokens | input_truncated | 宿主修剪 |',
+        '|---|---|---|---|---|---|---|---|---|',
+      )
+      for (const [ver, vStat] of versionDiagRows) {
+        const d = vStat.diagnostics
+        if (!d) continue
+        const verLabel = ver === UNKNOWN_PLUGIN_VERSION ? '`unknown`' : escapeMdCell(ver)
+        lines.push(`| ${verLabel} | ${vStat.decisions} | ${d.eligibleCoverage} | ${pct(d.necessaryMissingRate)} | ${d.necessaryCompleteOutputExhausted} | ${d.necessaryCompleteBackgroundOnly} | ${d.maxTokens} | ${d.inputTruncated} | ${d.hostCompacted} |`)
+      }
     }
   }
   if (data.audit && (data.audit.calls > 0 || data.audit.dispositions > 0)) {
@@ -681,7 +1069,7 @@ if (isMain) {
     process.exit(1)
   }
 
-  const data = summarize(records)
+  const data = summarize(records, { version: versionFilterArg })
   const markdown = renderMarkdown(data, logPath)
 
   if (asJson) {
