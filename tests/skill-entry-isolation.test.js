@@ -135,7 +135,7 @@ function runOutbound(events) {
     maxConversationBytesExplicit: true,
     maxOutputTokens: budget.maxTokens,
     phase: 'solve',
-    advisorMode: 'solve',
+    advisorMode: 'breakthrough',
     privacyTier: config.privacyTier,
     reviewProfile: config.reviewProfile,
     secretPolicy: config.secretPolicy,
