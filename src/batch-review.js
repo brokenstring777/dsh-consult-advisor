@@ -349,6 +349,8 @@ export async function executeMultiBatchReview(options) {
             text: parsed.text ?? response.text,
             truncated: response.truncated === true || parsed.truncated === true,
             truncationReason: response.truncationReason ?? (parsed.truncated ? 'local_clip' : undefined),
+            incompleteOutput: response.incompleteOutput === true,
+            outputIncompleteReason: response.outputIncompleteReason,
           })
           break
         }
@@ -505,8 +507,11 @@ export async function executeMultiBatchReview(options) {
   const synthesisOutputTruncated = synthesisResponse.truncated === true || synthesisParsed.truncated === true
   const anyBatchTruncated = batchOutputs.some(b => b.truncated === true)
   const outputTruncated = synthesisOutputTruncated || anyBatchTruncated
+  const incompleteOutput = synthesisResponse.incompleteOutput === true || batchOutputs.some(b => b.incompleteOutput === true)
+  const outputIncompleteReason = synthesisResponse.outputIncompleteReason
+    ?? batchOutputs.find(b => b.incompleteOutput === true)?.outputIncompleteReason
   const synthesisTruncated = synthesisOutputTruncated || synthesisInputCondensed
-  const synthesizedCleanly = !outputTruncated && !synthesisInputCondensed
+  const synthesizedCleanly = !outputTruncated && !synthesisInputCondensed && !incompleteOutput
   const usage = sumDispatchUsage(dispatches)
   const totalPayloadBytes = totalPayloadSoFar()
 
@@ -521,6 +526,7 @@ export async function executeMultiBatchReview(options) {
       synthesisUsage: synthesisResponse.usage,
       payloadBytes: synthesisResponse.payloadBytes ?? utf8Bytes(synthesisPayload),
       truncated: outputTruncated,
+      ...(incompleteOutput ? { incompleteOutput: true, outputIncompleteReason } : {}),
       ...(outputTruncated
         ? {
           truncationReason: synthesisResponse.truncationReason

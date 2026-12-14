@@ -13,7 +13,8 @@ import { randomUUID } from 'node:crypto'
 import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
-import { resolveEffectiveMaxOutputTokens, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { readModelMetadata } from './dsh-go/model-catalog.js'
@@ -231,13 +232,15 @@ export function createProactivePreStep(deps) {
         return resolveRouteCapacity({ modelInfo, config })
       }
       const primaryCapacity = await lookupModelCapacity(routeInfo)
-      const maxTokensForCapacity = routeCapacity => resolveEffectiveMaxOutputTokens({
+      const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
         routeCapacity,
         reasoningEffort: config.reasoningEffort,
         channel: 'proactive',
       })
-      const effectiveMaxOutputTokens = maxTokensForCapacity(primaryCapacity)
+      const primaryOutputBudget = maxTokensMetaForCapacity(primaryCapacity)
+      const effectiveMaxOutputTokens = primaryOutputBudget.maxTokens
+      const effectiveMaxOutputTokensSource = primaryOutputBudget.source
       const sourceMetaOf = snap => ({
         overflow: snap?.overflow === true,
         droppedEvents: snap?.droppedEvents ?? 0,
@@ -259,7 +262,7 @@ export function createProactivePreStep(deps) {
         redactBeforeSend: config.redactBeforeSend,
         maxConversationBytes: config.maxConversationBytes,
         maxConversationBytesExplicit: config.maxConversationBytesExplicit,
-        maxOutputTokens: maxTokensForCapacity(routeCapacity),
+        maxOutputTokens: maxTokensMetaForCapacity(routeCapacity).maxTokens,
         phase: 'review',
         advisorMode: 'silent-review',
         note,
@@ -452,15 +455,28 @@ export function createProactivePreStep(deps) {
       // 但已派发的资源照记（usage 进决策日志）。
       const afterResponse = guard.check()
       const superseded = afterResponse !== undefined
+      const effectiveProvider = response?.fallbackUsed?.provider ?? routeInfo.provider
       if (superseded || response?.status !== 'ok') {
         const failStatus = superseded ? afterResponse.status : (response?.status ?? 'unavailable')
         const failCount = superseded ? 0 : (runtime.noteProactiveFailure?.(agent.session) ?? 1)
+        const resolvedFailMaxTokens = response?.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
+        const resolvedFailSource = response?.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
         const failedOutputTruncation = !superseded && response?.status === 'truncated'
           ? buildOutputTruncation(response, undefined, {
-            maxOutputTokens: response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens,
+            maxOutputTokens: resolvedFailMaxTokens,
+            maxOutputTokensSource: resolvedFailSource,
             maxResponseBytes: config.maxResponseBytes,
           })
           : undefined
+        const failedDiagnostics = buildOutputDiagnostics({
+          provider: effectiveProvider,
+          response: superseded ? { status: afterResponse.status, generationIntegrity: 'aborted' } : response,
+          partialReasons: failedOutputTruncation?.causes ?? [],
+          maxOutputTokens: resolvedFailMaxTokens,
+          maxOutputTokensSource: resolvedFailSource,
+          maxResponseBytes: config.maxResponseBytes,
+          hostVisibility: 'not_delivered',
+        })
         runtime.recordAdvisorCall?.(sessionId, {
           status: failStatus,
           route: effectiveRoute,
@@ -472,6 +488,7 @@ export function createProactivePreStep(deps) {
             ? (afterResponse.status === 'timeout' ? 'timeout' : 'cancelled')
             : response?.failureKind,
           ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
+          outputDiagnostics: failedDiagnostics,
           ...response?.usage === undefined ? {} : { usage: response.usage },
           ...proactiveMeta,
           payloadBytes,
@@ -485,6 +502,7 @@ export function createProactivePreStep(deps) {
           reason: superseded ? afterResponse.reason : response?.reason,
           failureKind: response?.failureKind,
           ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
+          outputDiagnostics: failedDiagnostics,
           consecutiveFailures: failCount,
           durationMs,
         })
@@ -513,7 +531,22 @@ export function createProactivePreStep(deps) {
         return decision
       }
       const parsed = parseReviewFindings(response.text, { maxBodyBytes: config.maxResponseBytes })
+      const effectiveReq = response.effectiveRequest
+        ? { ...prepared.request, ...response.effectiveRequest }
+        : prepared.request
+      const resolvedMaxTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
+      const resolvedMaxTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
       if (!parsed.ok) {
+        const invalidDiagnostics = buildOutputDiagnostics({
+          provider: effectiveProvider,
+          response,
+          parsed,
+          partialReasons: [],
+          maxOutputTokens: resolvedMaxTokens,
+          maxOutputTokensSource: resolvedMaxTokensSource,
+          maxResponseBytes: config.maxResponseBytes,
+          hostVisibility: 'not_delivered',
+        })
         runtime.noteProactiveFailure?.(agent.session)
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'invalid_output',
@@ -522,23 +555,32 @@ export function createProactivePreStep(deps) {
           proactive: true,
           channel: 'proactive',
           failureKind: 'unparsable_output',
+          outputDiagnostics: invalidDiagnostics,
           ...response.usage === undefined ? {} : { usage: response.usage },
           ...proactiveMeta,
           payloadBytes,
           edited: prepared.request.edited === true,
         })
-        void writeDiag('proactive:invalid', { sessionId, step, route: effectiveRoute, durationMs })
+        void writeDiag('proactive:invalid', { sessionId, step, route: effectiveRoute, durationMs, outputDiagnostics: invalidDiagnostics })
         return decision
       }
 
-      const effectiveReq = response.effectiveRequest
-        ? { ...prepared.request, ...response.effectiveRequest }
-        : prepared.request
       const outputTruncation = buildOutputTruncation(response, parsed, {
-        maxOutputTokens: effectiveReq.maxTokens ?? effectiveMaxOutputTokens,
+        maxOutputTokens: resolvedMaxTokens,
+        maxOutputTokensSource: resolvedMaxTokensSource,
         maxResponseBytes: config.maxResponseBytes,
       })
       const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)
+      const outputDiagnostics = buildOutputDiagnostics({
+        provider: effectiveProvider,
+        response,
+        parsed,
+        partialReasons,
+        maxOutputTokens: resolvedMaxTokens,
+        maxOutputTokensSource: resolvedMaxTokensSource,
+        maxResponseBytes: config.maxResponseBytes,
+        hostVisibility: gate.inject ? 'unknown' : 'not_delivered',
+      })
       // 决策 id 先预留（notice 里的「事件确认送达」令牌必须先于提交存在）。
       const decisionId = gate.inject ? (runtime.reserveDecisionId?.() ?? '') : ''
       const notice = gate.inject
@@ -579,6 +621,7 @@ export function createProactivePreStep(deps) {
         partialReasons,
         inputTruncation: effectiveReq.inputTruncation,
         outputTruncation,
+        outputDiagnostics,
         coverage: effectiveReq.coverage,
         route: effectiveRoute,
         durationMs,
@@ -603,6 +646,7 @@ export function createProactivePreStep(deps) {
         outcome,
         verdict,
         partialReasons,
+        outputDiagnostics,
         gate: gate.gate,
         severity: gate.counts,
         dropped: gate.dropped,

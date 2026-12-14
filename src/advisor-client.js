@@ -272,6 +272,9 @@ async function requestWithRetry(ctx, request) {
           ...(Array.isArray(replanned.itemBreakdown) ? { itemBreakdown: replanned.itemBreakdown } : { itemBreakdown: undefined }),
           ...(typeof replanned.imagesMissing === 'boolean' ? { imagesMissing: replanned.imagesMissing } : {}),
           ...(Number.isSafeInteger(replanned.maxTokens) && replanned.maxTokens > 0 ? { maxTokens: replanned.maxTokens } : {}),
+          ...(typeof replanned.maxOutputTokensSource === 'string' && replanned.maxOutputTokensSource !== ''
+            ? { maxOutputTokensSource: replanned.maxOutputTokensSource }
+            : {}),
         }
         replannedMeta = {
           payloadText: targetFields.payloadText,
@@ -281,6 +284,9 @@ async function requestWithRetry(ctx, request) {
           coverage: targetFields.coverage,
           imagesMissing: targetFields.imagesMissing,
           ...(Number.isSafeInteger(targetFields.maxTokens) && targetFields.maxTokens > 0 ? { maxTokens: targetFields.maxTokens } : {}),
+          ...(typeof targetFields.maxOutputTokensSource === 'string' && targetFields.maxOutputTokensSource !== ''
+            ? { maxOutputTokensSource: targetFields.maxOutputTokensSource }
+            : {}),
         }
         if (replanned.resized === true) {
           retryNotice = '切换备用路由（目标模型窗口更小，已重新裁剪），第二次发送。'
@@ -505,6 +511,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
   let sawToolCall = false
   let overflow = false
   let collected = 0
+  let streamError
 
   try {
     for await (const chunk of stream) {
@@ -554,68 +561,206 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
     }
   } catch (error) {
     // 已派发的调用被取消时，用量照记：请求确实发出去了，token 确实花了。
-    if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
+    if (signal.aborted) {
+      return {
+        status: abortStatus(signal),
+        generationIntegrity: 'aborted',
+        collectionIntegrity: collected > 0 ? 'partial' : 'empty',
+        ...usage === undefined ? {} : { usage },
+      }
+    }
     // 内部主动 abort（collection_limit / sawToolCall）触发的流中断不按上游失败处理，交由下方终态分支结算。
     if (!overflow && !sawToolCall) {
-      const violation = contractViolation(false)
-      if (violation !== undefined) return violation
-      const thrown = buildThrownFailure(error)
-      return {
-        status: 'unavailable',
-        reason: 'stream_failed',
-        ...thrown.code === undefined ? {} : { code: thrown.code },
-        ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
-        ...thrown.failure === undefined ? {} : { failure: thrown.failure },
-      }
+      streamError = error
     }
   } finally {
     detachCallerAbort()
   }
 
-  if (signal.aborted) return { status: abortStatus(signal), ...usage === undefined ? {} : { usage } }
+  if (signal.aborted) {
+    return {
+      status: abortStatus(signal),
+      generationIntegrity: 'aborted',
+      collectionIntegrity: collected > 0 ? 'partial' : 'empty',
+      ...usage === undefined ? {} : { usage },
+    }
+  }
   const observation = observer?.snapshot()
   const text = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
+  const hasText = text.trim().length > 0
+
+  if (streamError !== undefined) {
+    const violation = contractViolation(false)
+    if (violation !== undefined) {
+      return {
+        ...violation,
+        generationIntegrity: 'invalid',
+        collectionIntegrity: hasText ? 'partial' : 'empty',
+      }
+    }
+    const thrown = buildThrownFailure(streamError)
+    if (hasText) {
+      return {
+        status: 'ok',
+        text,
+        incompleteOutput: true,
+        outputIncompleteReason: 'stream_failed',
+        generationIntegrity: 'error',
+        collectionIntegrity: 'partial',
+        collectedChars: collected,
+        maxCollectedChars,
+        ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...thrown.code === undefined ? {} : { code: thrown.code },
+        ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+        ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+        ...usage === undefined ? {} : { usage },
+        ...observation === undefined ? {} : { observation },
+      }
+    }
+    return {
+      status: 'unavailable',
+      reason: 'stream_failed',
+      generationIntegrity: 'error',
+      collectionIntegrity: 'empty',
+      ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...thrown.code === undefined ? {} : { code: thrown.code },
+      ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+    }
+  }
+
   const isMaxTokensFinish = finish?.kind === 'max-tokens'
     || finish?.kind === 'max_tokens'
     || finish?.kind === 'length'
     || finish?.kind === 'incomplete'
   const limit = overflow ? 'response_too_large' : isMaxTokensFinish ? 'max_tokens' : undefined
-  const usable = limit !== undefined && text.trim().length > 0
+  const usable = limit !== undefined && hasText
   const violation = contractViolation(finish?.kind === 'stop' || usable)
-  if (violation !== undefined) return violation
+  if (violation !== undefined) {
+    return {
+      ...violation,
+      generationIntegrity: 'invalid',
+      collectionIntegrity: overflow ? 'truncated' : (hasText ? 'partial' : 'empty'),
+    }
+  }
 
-  if (sawToolCall || finish?.kind === 'tool-calls') return { status: 'invalid_output', reason: 'advisor_emitted_tool_call' }
+  if (sawToolCall || finish?.kind === 'tool-calls') {
+    return {
+      status: 'invalid_output',
+      reason: 'advisor_emitted_tool_call',
+      generationIntegrity: 'invalid',
+      collectionIntegrity: hasText ? 'partial' : 'empty',
+    }
+  }
   if (limit && !usable) {
     return {
       status: 'truncated',
       reason: limit,
       truncationReason: overflow ? 'collection_limit' : 'max_tokens',
+      generationIntegrity: overflow ? 'unknown' : 'truncated',
+      collectionIntegrity: overflow ? 'truncated' : 'empty',
       collectedChars: collected,
       maxCollectedChars,
       ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       ...usage === undefined ? {} : { usage },
     }
   }
-  if (!overflow && finish === undefined) return { status: 'unavailable', reason: 'no_terminal_state' }
+  if (!overflow && finish === undefined) {
+    if (hasText) {
+      return {
+        status: 'ok',
+        text,
+        incompleteOutput: true,
+        outputIncompleteReason: 'no_terminal_state',
+        generationIntegrity: 'unknown',
+        collectionIntegrity: 'partial',
+        collectedChars: collected,
+        maxCollectedChars,
+        ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...usage === undefined ? {} : { usage },
+        ...observation === undefined ? {} : { observation },
+      }
+    }
+    return {
+      status: 'unavailable',
+      reason: 'no_terminal_state',
+      generationIntegrity: 'unknown',
+      collectionIntegrity: 'empty',
+      ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...usage === undefined ? {} : { usage },
+    }
+  }
   if (finish?.kind === 'aborted') {
     const status = abortStatus(signal)
-    return { status, ...usage === undefined ? {} : { usage } }
+    return {
+      status,
+      generationIntegrity: 'aborted',
+      collectionIntegrity: hasText ? 'partial' : 'empty',
+      ...usage === undefined ? {} : { usage },
+    }
   }
   if (finish?.kind === 'error') {
+    if (hasText) {
+      return {
+        status: 'ok',
+        text,
+        incompleteOutput: true,
+        outputIncompleteReason: 'provider_error',
+        generationIntegrity: 'error',
+        collectionIntegrity: 'partial',
+        collectedChars: collected,
+        maxCollectedChars,
+        ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...usage === undefined ? {} : { usage },
+        ...finish.failure === undefined ? {} : { failure: finish.failure },
+        ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
+        ...observation === undefined ? {} : { observation },
+      }
+    }
     return {
       status: 'unavailable',
       reason: 'provider_error',
+      generationIntegrity: 'error',
+      collectionIntegrity: 'empty',
+      ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       ...usage === undefined ? {} : { usage },
       ...finish.failure === undefined ? {} : { failure: finish.failure },
       ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
       ...observation === undefined ? {} : { observation },
     }
   }
-  if (!limit && finish.kind !== 'stop') return { status: 'unavailable', reason: 'unexpected_finish' }
+  if (!limit && finish.kind !== 'stop') {
+    if (hasText) {
+      return {
+        status: 'ok',
+        text,
+        incompleteOutput: true,
+        outputIncompleteReason: 'unexpected_finish',
+        generationIntegrity: 'unknown',
+        collectionIntegrity: 'partial',
+        collectedChars: collected,
+        maxCollectedChars,
+        ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...usage === undefined ? {} : { usage },
+        ...observation === undefined ? {} : { observation },
+      }
+    }
+    return {
+      status: 'unavailable',
+      reason: 'unexpected_finish',
+      generationIntegrity: 'unknown',
+      collectionIntegrity: 'empty',
+      ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...usage === undefined ? {} : { usage },
+    }
+  }
 
   return {
     status: 'ok',
     text,
+    generationIntegrity: overflow ? 'unknown' : (limit ? 'truncated' : 'complete'),
+    collectionIntegrity: overflow ? 'truncated' : 'complete',
+    ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
     ...(limit ? {
       truncated: true,
       truncationReason: overflow ? 'collection_limit' : 'max_tokens',

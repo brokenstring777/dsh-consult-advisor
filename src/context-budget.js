@@ -182,35 +182,40 @@ export function resolveRouteCapacity(input = {}) {
   })
 }
 
+/** 旧版插件持久化默认输出上限（用于识别并提示迁移，绝不自动改写用户配置）。 */
+const LEGACY_PERSISTED_MAX_OUTPUT_TOKENS = 2048
+
 /**
- * 计算本次顾问请求的实际 `maxTokens` 上限（将 API 硬顶与正文简洁建议解耦）。
+ * 计算本次顾问请求的实际 `maxTokens` 上限与来源元数据（将 API 硬顶与正文简洁建议解耦）。
  *
  * 思考/推理模型（Claude Extended Thinking、Gemini Thinking、OpenAI Reasoning 等）的
  * 思考链消耗计入 `max_tokens` 总额。仅在本次实际开启思考（显式指定非 off 档位，或
  * 模型默认档位非 off，或仅支持思考且不支持 off）且未显式锁死 `maxOutputTokens` 时
- * 自动预留推理空间；若用户显式配置了 `maxOutputTokens` 或历史 `maxInputTokens`，
- * 严格遵守用户上界，且绝不用适配器的 `defaultMaxTokens` 当硬上限压低思考预算。
+ * 自动预留推理空间；若用户显式配置了 `maxOutputTokens`（含旧版持久化 2048）或历史
+ * `maxInputTokens`，严格遵守用户上界不自动改写配置，同时输出准确来源与只读迁移提示。
  * @param {{
  *   config?: {maxOutputTokens?: number, maxOutputTokensExplicit?: boolean, maxInputTokens?: number, maxInputTokensExplicit?: boolean, reasoningEffort?: string},
  *   routeCapacity?: {contextWindow?: number, maxOutputTokens?: number, defaultMaxTokens?: number, supportsReasoning?: boolean, supportsOff?: boolean, defaultReasoningEffort?: string},
  *   reasoningEffort?: string,
  *   channel?: string,
  * }} [options]
- * @returns {number} 实际下发给路由的 `maxTokens`。
+ * @returns {{
+ *   maxTokens: number,
+ *   source: 'default'|'dynamic_reasoning'|'dynamic_audit'|'legacy_persisted_2048'|'explicit_config',
+ *   configuredValue?: number,
+ *   reasoningActive: boolean,
+ *   dynamicCandidate: number,
+ *   clampedBy: 'none'|'model_cap'|'context_window'|'max_input_tokens',
+ *   legacyMigrationHint: boolean,
+ * }} 实际下发给路由的 `maxTokens` 与来源诊断。
  */
-export function resolveEffectiveMaxOutputTokens(options = {}) {
+export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
   const config = options?.config ?? {}
   const capacity = options?.routeCapacity ?? {}
   const base = positiveSafeInt(config.maxOutputTokens) || 4096
   const modelCap = positiveSafeInt(capacity.maxOutputTokens)
   const windowTokens = positiveSafeInt(capacity.contextWindow)
   const explicitInputCap = config.maxInputTokensExplicit === true ? positiveSafeInt(config.maxInputTokens) : 0
-
-  if (config.maxOutputTokensExplicit === true) {
-    let fixed = modelCap > 0 ? Math.min(base, modelCap) : base
-    if (explicitInputCap > 0) fixed = Math.min(fixed, explicitInputCap)
-    return Math.max(1, fixed)
-  }
 
   const rawExplicitEffort = options?.reasoningEffort !== undefined
     ? options.reasoningEffort
@@ -227,29 +232,87 @@ export function resolveEffectiveMaxOutputTokens(options = {}) {
   const alwaysThinking = explicitEffort === '' && defaultEffort === '' && capacity.supportsReasoning === true && capacity.supportsOff !== true
   const reasoningActive = explicitActive || defaultActive || alwaysThinking
 
-  let target = base
+  // 先算「未显式锁定时」的动态目标值（用于动态路径与旧版 2048 迁移提示对照，绝不覆盖显式值）。
+  const dynamicBase = config.maxOutputTokensExplicit === true ? 4096 : base
+  let dynamicTarget = dynamicBase
+  let dynamicSource = 'default'
   if (reasoningActive) {
+    dynamicSource = 'dynamic_reasoning'
     if (effectiveEffort === 'minimal' || effectiveEffort === 'low') {
-      target = Math.max(base, 8192)
+      dynamicTarget = Math.max(dynamicBase, 8192)
     } else if (effectiveEffort === 'medium') {
-      target = Math.max(base, 12288)
+      dynamicTarget = Math.max(dynamicBase, 12288)
     } else {
-      target = Math.max(base, 16384)
+      dynamicTarget = Math.max(dynamicBase, 16384)
     }
   } else if (options?.channel === 'audit') {
-    target = Math.max(base, 8192)
+    dynamicSource = 'dynamic_audit'
+    dynamicTarget = Math.max(dynamicBase, 8192)
   }
 
-  if (modelCap > 0) target = Math.min(target, modelCap)
+  let dynamicClampedBy = 'none'
+  if (modelCap > 0 && modelCap < dynamicTarget) {
+    dynamicTarget = modelCap
+    dynamicClampedBy = 'model_cap'
+  }
   if (windowTokens > 0) {
-    const floor = Math.min(base, modelCap > 0 ? modelCap : base)
+    const floor = Math.min(dynamicBase, modelCap > 0 ? modelCap : dynamicBase)
     const windowQuarter = Math.floor(windowTokens * 0.25)
-    target = Math.min(target, Math.max(floor, windowQuarter))
+    const windowCap = Math.max(floor, windowQuarter)
+    if (windowCap < dynamicTarget) {
+      dynamicTarget = windowCap
+      dynamicClampedBy = 'context_window'
+    }
   }
-  if (explicitInputCap > 0) {
-    return Math.max(1, Math.min(target, explicitInputCap))
+  if (explicitInputCap > 0 && explicitInputCap < dynamicTarget) {
+    dynamicTarget = Math.max(1, explicitInputCap)
+    dynamicClampedBy = 'max_input_tokens'
+  } else {
+    dynamicTarget = Math.max(256, dynamicTarget)
   }
-  return Math.max(256, target)
+
+  if (config.maxOutputTokensExplicit === true) {
+    let fixed = base
+    let clampedBy = 'none'
+    if (modelCap > 0 && modelCap < fixed) {
+      fixed = modelCap
+      clampedBy = 'model_cap'
+    }
+    if (explicitInputCap > 0 && explicitInputCap < fixed) {
+      fixed = explicitInputCap
+      clampedBy = 'max_input_tokens'
+    }
+    const maxTokens = Math.max(1, fixed)
+    const isLegacy2048 = base === LEGACY_PERSISTED_MAX_OUTPUT_TOKENS
+    const source = isLegacy2048 ? 'legacy_persisted_2048' : 'explicit_config'
+    return Object.freeze({
+      maxTokens,
+      source,
+      configuredValue: base,
+      reasoningActive,
+      dynamicCandidate: dynamicTarget,
+      clampedBy,
+      legacyMigrationHint: isLegacy2048 && (reasoningActive || dynamicTarget > maxTokens),
+    })
+  }
+
+  return Object.freeze({
+    maxTokens: dynamicTarget,
+    source: dynamicSource,
+    reasoningActive,
+    dynamicCandidate: dynamicTarget,
+    clampedBy: dynamicClampedBy,
+    legacyMigrationHint: false,
+  })
+}
+
+/**
+ * 计算本次顾问请求的实际 `maxTokens` 上限（兼容只取数值的调用方）。
+ * @param {Parameters<typeof resolveEffectiveMaxOutputTokensWithMeta>[0]} [options]
+ * @returns {number} 实际下发给路由的 `maxTokens`。
+ */
+export function resolveEffectiveMaxOutputTokens(options = {}) {
+  return resolveEffectiveMaxOutputTokensWithMeta(options).maxTokens
 }
 
 /**
@@ -306,7 +369,7 @@ export function resolveEffectiveContextStrategy(channel, config = {}) {
  * }}
  */
 export function computeEvidenceBudget(options = {}) {
-  const maxOutputTokens = positiveSafeInt(options?.maxOutputTokens) || 2048
+  const maxOutputTokens = positiveSafeInt(options?.maxOutputTokens) || 4096
   const systemBytes = typeof options?.systemText === 'string'
     ? Buffer.byteLength(options.systemText, 'utf8')
     : 0

@@ -18,7 +18,7 @@ import {
   computeEvidenceBudget,
   estimateTokensForBytes,
   resolveEffectiveContextStrategy,
-  resolveEffectiveMaxOutputTokens,
+  resolveEffectiveMaxOutputTokensWithMeta,
   resolveRouteCapacity,
 } from './context-budget.js'
 import {
@@ -987,12 +987,13 @@ export function createRouteReplanner(options) {
   const primaryBytes = primaryOutbound?.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes
   return async (fallbackRouteObj, editedOpts) => {
     const fallbackCapacity = await lookupCapacity(fallbackRouteObj)
-    const fallbackMaxTokens = resolveEffectiveMaxOutputTokens({
+    const fallbackBudget = resolveEffectiveMaxOutputTokensWithMeta({
       config,
       routeCapacity: fallbackCapacity,
       reasoningEffort: config.reasoningEffort,
       channel: options.channel,
     })
+    const fallbackMaxTokens = fallbackBudget.maxTokens
     if (editedOpts?.editedText !== undefined) {
       const fbBudget = computeEvidenceBudget({
         capacity: fallbackCapacity,
@@ -1027,6 +1028,7 @@ export function createRouteReplanner(options) {
           })
           : undefined,
         maxTokens: fallbackMaxTokens,
+        maxOutputTokensSource: fallbackBudget.source,
         resized: reEdited.truncated,
       }
     }
@@ -1049,6 +1051,7 @@ export function createRouteReplanner(options) {
       itemBreakdown: fbOutbound.itemBreakdown,
       imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
       maxTokens: fallbackMaxTokens,
+      maxOutputTokensSource: fallbackBudget.source,
       resized: fbBytes < primaryBytes,
     }
   }
