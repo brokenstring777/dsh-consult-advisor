@@ -250,9 +250,9 @@ export function parseReviewFindings(text, options = {}) {
       text: '',
       truncated: false,
       outputBytesBefore: clipped.outputBytesBefore,
-      bodyBytesAfterClip: clipped.bodyBytesAfterClip,
-      markerBytes: clipped.markerBytes,
-      outputBytesAfter: clipped.outputBytesAfter,
+      bodyBytesAfterClip: 0,
+      markerBytes: 0,
+      outputBytesAfter: 0,
       maxBodyBytes: clipped.maxBodyBytes,
     }
   }

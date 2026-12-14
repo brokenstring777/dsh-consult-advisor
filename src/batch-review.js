@@ -114,7 +114,10 @@ export function buildSynthesisPackage({
   const synthMessages = [...(plan.taskMessages ?? [])]
   for (const out of batchOutputs) {
     const label = out.chunks.map(c => `${c.itemId}${c.field === 'args' ? '(args)' : ''}#${c.chunkIndex + 1}/${c.chunkCount}`).join(', ')
-    const truncatedFlag = out.truncated ? ' [batch output truncated]' : ''
+    const statusFlags = []
+    if (out.truncated) statusFlags.push('[batch output truncated]')
+    if (out.incompleteOutput) statusFlags.push(`[batch output incomplete: ${out.outputIncompleteReason ?? 'unknown'}]`)
+    const flagSuffix = statusFlags.length > 0 ? ` ${statusFlags.join(' ')}` : ''
     let body = String(out.text ?? '').trim()
     if (secretPolicy === 'block' && scanHighConfidenceSecrets(body).length > 0) {
       return { blocked: true, payloadText: '', synthesisInputCondensed: false }
@@ -127,7 +130,7 @@ export function buildSynthesisPackage({
     synthMessages.push({
       role: 'batch_finding',
       evidenceId: `B${out.batchIndex + 1}`,
-      evidenceKind: `untrusted batch finding (${label})${truncatedFlag}`,
+      evidenceKind: `untrusted batch finding (${label})${flagSuffix}`,
       content: body,
     })
   }
@@ -507,9 +510,35 @@ export async function executeMultiBatchReview(options) {
   const synthesisOutputTruncated = synthesisResponse.truncated === true || synthesisParsed.truncated === true
   const anyBatchTruncated = batchOutputs.some(b => b.truncated === true)
   const outputTruncated = synthesisOutputTruncated || anyBatchTruncated
+  const batchIncompleteReasons = [...new Set([
+    ...(synthesisResponse.incompleteOutput === true && typeof synthesisResponse.outputIncompleteReason === 'string'
+      ? [synthesisResponse.outputIncompleteReason]
+      : []),
+    ...batchOutputs
+      .filter(b => b.incompleteOutput === true && typeof b.outputIncompleteReason === 'string')
+      .map(b => b.outputIncompleteReason),
+  ])]
   const incompleteOutput = synthesisResponse.incompleteOutput === true || batchOutputs.some(b => b.incompleteOutput === true)
-  const outputIncompleteReason = synthesisResponse.outputIncompleteReason
-    ?? batchOutputs.find(b => b.incompleteOutput === true)?.outputIncompleteReason
+  const outputIncompleteReason = batchIncompleteReasons[0]
+  // 聚合响应的完整性分类必须与分块异常一致：分块出错/残缺时，综合即使正常 stop 也绝不报 complete/complete 自相矛盾。
+  let generationIntegrity = synthesisResponse.generationIntegrity
+  let collectionIntegrity = synthesisResponse.collectionIntegrity
+  if (incompleteOutput && synthesisResponse.incompleteOutput !== true) {
+    const hasHardError = batchIncompleteReasons.includes('provider_error') || batchIncompleteReasons.includes('stream_failed')
+    if (generationIntegrity === undefined || generationIntegrity === 'complete') {
+      generationIntegrity = hasHardError ? 'error' : 'unknown'
+    }
+    if (collectionIntegrity === undefined || collectionIntegrity === 'complete') {
+      collectionIntegrity = 'partial'
+    }
+  } else if (anyBatchTruncated && synthesisResponse.truncated !== true) {
+    if ((generationIntegrity === undefined || generationIntegrity === 'complete') && batchOutputs.some(b => b.truncationReason === 'max_tokens')) {
+      generationIntegrity = 'truncated'
+    }
+    if ((collectionIntegrity === undefined || collectionIntegrity === 'complete') && batchOutputs.some(b => b.truncationReason === 'collection_limit')) {
+      collectionIntegrity = 'truncated'
+    }
+  }
   const synthesisTruncated = synthesisOutputTruncated || synthesisInputCondensed
   const synthesizedCleanly = !outputTruncated && !synthesisInputCondensed && !incompleteOutput
   const usage = sumDispatchUsage(dispatches)
@@ -519,6 +548,8 @@ export async function executeMultiBatchReview(options) {
     status: 'ok',
     response: {
       ...synthesisResponse,
+      ...(generationIntegrity === undefined ? {} : { generationIntegrity }),
+      ...(collectionIntegrity === undefined ? {} : { collectionIntegrity }),
       physicalAttempts: dispatches,
       totalDispatches: dispatches.length,
       totalUsage: usage,
@@ -526,7 +557,11 @@ export async function executeMultiBatchReview(options) {
       synthesisUsage: synthesisResponse.usage,
       payloadBytes: synthesisResponse.payloadBytes ?? utf8Bytes(synthesisPayload),
       truncated: outputTruncated,
-      ...(incompleteOutput ? { incompleteOutput: true, outputIncompleteReason } : {}),
+      ...(incompleteOutput ? {
+        incompleteOutput: true,
+        outputIncompleteReason,
+        ...(batchIncompleteReasons.length > 0 ? { batchIncompleteReasons } : {}),
+      } : {}),
       ...(outputTruncated
         ? {
           truncationReason: synthesisResponse.truncationReason

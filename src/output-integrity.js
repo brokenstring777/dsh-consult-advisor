@@ -48,6 +48,15 @@ export const OUTPUT_INCOMPLETE_REASONS = Object.freeze([
   'provider_error', 'stream_failed', 'no_terminal_state', 'unexpected_finish',
 ])
 
+/** 诊断对象允许出现的 partialReasons 固定白名单枚举（绝不透传自由文本）。 */
+export const DIAGNOSTIC_PARTIAL_REASONS = Object.freeze([
+  'max_tokens', 'collection_limit', 'local_clip',
+  ...OUTPUT_INCOMPLETE_REASONS,
+  'input_truncated', 'images_missing', 'insufficient_evidence',
+  'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
+  'synthesis_condensed', 'privacy_summary', 'empty_inventory',
+])
+
 /** `maxOutputTokens` 生效来源枚举。 */
 export const MAX_OUTPUT_TOKEN_SOURCES = Object.freeze([
   'default',
@@ -64,8 +73,80 @@ const LOCAL_SET = new Set(LOCAL_DELIVERY)
 const HOST_VIS_SET = new Set(HOST_VISIBILITY)
 const BRIDGE_VIS_SET = new Set(BRIDGE_INPUT_VISIBILITY)
 const BUDGET_SOURCE_SET = new Set(MAX_OUTPUT_TOKEN_SOURCES)
+const DIAGNOSTIC_PARTIAL_SET = new Set(DIAGNOSTIC_PARTIAL_REASONS)
 
-const DECISION_META_ID_RE = /\[advisor-meta:\s*[^\]]*\bid=([A-Za-z0-9._:-]{1,128})\b/
+/** 仅识别文末由插件渲染器写入的恢复锚点（必须位于文本末尾且带插件签名字段），防止正文内嵌伪造标签劫持。 */
+const TRAILING_ADVISOR_META_RE = /(?:^|\r?\n)\[advisor-meta:([^\r\n\]]{1,512})\]\s*$/
+const META_ID_FIELD_RE = /\bid=([A-Za-z0-9._:-]{1,128})\b/
+const META_PLUGIN_SIGNATURE_RE = /\bbytes=\d+\b|if middle was pruned by host compaction/
+
+/** 从 `surfaceOp` 提取 replace 替换区间，兼容 `{ startSeq, endSeq }` 与 `{ range: { fromSeq, toSeq } }` 两种形态。 */
+export function extractReplaceRange(surfaceOp) {
+  if (surfaceOp === null || typeof surfaceOp !== 'object' || surfaceOp.op !== 'replace') return undefined
+  if (Number.isSafeInteger(surfaceOp.startSeq) && Number.isSafeInteger(surfaceOp.endSeq) && surfaceOp.endSeq >= surfaceOp.startSeq) {
+    return { start: surfaceOp.startSeq, end: surfaceOp.endSeq }
+  }
+  const range = surfaceOp.range
+  if (range !== null && typeof range === 'object') {
+    const start = Number.isSafeInteger(range.fromSeq) ? range.fromSeq : range.startSeq
+    const end = Number.isSafeInteger(range.toSeq) ? range.toSeq : range.endSeq
+    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start) {
+      return { start, end }
+    }
+  }
+  return undefined
+}
+
+/** 从 `compaction/prune` 事件的 `data.shadowedRange` 提取遮蔽区间。 */
+export function extractShadowedRange(data) {
+  const range = data?.shadowedRange
+  if (range === null || typeof range !== 'object') return undefined
+  const start = Number.isSafeInteger(range.start) ? range.start : (Number.isSafeInteger(range.fromSeq) ? range.fromSeq : range.startSeq)
+  const end = Number.isSafeInteger(range.end) ? range.end : (Number.isSafeInteger(range.toSeq) ? range.toSeq : range.endSeq)
+  if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start) {
+    return { start, end }
+  }
+  return undefined
+}
+
+/** O(ranges) 判定某 seq 是否落入任一闭区间（绝不展开循环，避免超大范围 DoS）。 */
+export function isSeqInRanges(seq, ranges) {
+  if (!Number.isSafeInteger(seq) || !Array.isArray(ranges) || ranges.length === 0) return false
+  for (const r of ranges) {
+    if (r && seq >= r.start && seq <= r.end) return true
+  }
+  return false
+}
+
+/** 从替换事件提取原始事件 seq（优先 `sourceEventSeqs[0]`，其次 `surfaceOp` 起点，最后回退给定值）。 */
+export function extractReplacedSourceSeq(event, fallbackSeq) {
+  if (Array.isArray(event?.sourceEventSeqs) && Number.isSafeInteger(event.sourceEventSeqs[0])) {
+    return event.sourceEventSeqs[0]
+  }
+  const range = extractReplaceRange(event?.surfaceOp)
+  if (range !== undefined) return range.start
+  return Number.isSafeInteger(fallbackSeq) ? fallbackSeq : undefined
+}
+
+function isConsultAdvisorToolCallEvent(event) {
+  if (event?.type !== 'tool/call') return false
+  const name = typeof event.data?.name === 'string' ? event.data.name.trim() : ''
+  if (name === 'consult_advisor') return true
+  if (name !== 'agy_tool') return false
+  const rawArgs = event.data?.arguments ?? event.data?.args ?? event.data?.input
+  if (rawArgs !== null && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    return typeof rawArgs.tool === 'string' && rawArgs.tool.trim() === 'consult_advisor'
+  }
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed = JSON.parse(rawArgs)
+      return typeof parsed?.tool === 'string' && parsed.tool.trim() === 'consult_advisor'
+    } catch {
+      return false
+    }
+  }
+  return false
+}
 
 function nonNegInt(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
@@ -225,7 +306,7 @@ export function buildOutputDiagnostics(input = {}) {
   const outputBytesAfter = nonNegInt(parsed?.outputBytesAfter)
 
   const reasons = Array.isArray(input?.partialReasons)
-    ? [...new Set(input.partialReasons.filter(r => typeof r === 'string' && r.length > 0))]
+    ? [...new Set(input.partialReasons.filter(r => typeof r === 'string' && DIAGNOSTIC_PARTIAL_SET.has(r)))]
     : []
 
   return Object.freeze({
@@ -256,24 +337,35 @@ export function extractToolResultText(event) {
     .join('\n')
 }
 
-/** 从工具结果渲染文本中提取插件写入的 `decisionId` 恢复锚点（不含正文）。 */
+/** 从工具结果渲染文本末尾提取插件写入的 `decisionId` 恢复锚点（只认文末签名锚点，绝不被正文内嵌文本劫持）。 */
 export function extractAdvisorMetaDecisionId(text) {
   if (typeof text !== 'string' || text.length === 0) return undefined
-  const match = DECISION_META_ID_RE.exec(text)
-  return match ? match[1] : undefined
+  const match = TRAILING_ADVISOR_META_RE.exec(text)
+  if (!match) return undefined
+  const body = match[1]
+  if (!META_PLUGIN_SIGNATURE_RE.test(body)) return undefined
+  const idMatch = META_ID_FIELD_RE.exec(body)
+  return idMatch ? idMatch[1] : undefined
 }
 
-/** 判断一条 `tool/result` 事件是否属于 DSH 宿主修剪替换事件。 */
-export function isHostPrunedToolResultEvent(event, shadowedSeqs) {
+/**
+ * 判断一条 `tool/result` 事件是否属于 DSH 宿主修剪替换事件。
+ * 必须具备结构证据（`surfaceOp.op === 'replace'`，或明确接替已被 `compaction/prune` 遮蔽的同 `callId` 事件且含修剪标记），
+ * 仅正文引用了修剪标记字面量时绝不误判为 `compacted`。
+ */
+export function isHostPrunedToolResultEvent(event, shadowedSeqs, options = {}) {
   if (event?.type !== 'tool/result') return false
   const op = event.surfaceOp
   const isReplace = op !== null && typeof op === 'object' && op.op === 'replace'
+  const replaceRange = extractReplaceRange(op)
   const sources = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : []
   const text = extractToolResultText(event)
   const hasMarker = text.includes(HOST_PRUNE_MARKER.trim())
-  if (isReplace && (hasMarker || sources.some(seq => shadowedSeqs?.has?.(seq)))) return true
-  if (isReplace && sources.length > 0) return true
-  if (hasMarker) return true
+  if (isReplace) {
+    if (hasMarker || sources.length > 0 || replaceRange !== undefined) return true
+    if (sources.some(seq => shadowedSeqs?.has?.(seq))) return true
+  }
+  if (options?.replacesShadowedSeq === true && hasMarker) return true
   return false
 }
 
@@ -302,11 +394,23 @@ export function recoverOriginalToolResult(events, ref = {}) {
   if (targetCallId === undefined && targetSeq === undefined && targetDecisionId === undefined) return undefined
 
   const shadowedSeqs = new Set()
+  const shadowedRanges = []
+  const advisorCallIds = new Set()
+  let sawAnyToolCall = false
   for (const ev of events) {
-    if (ev?.type === 'compaction/prune' && Array.isArray(ev.data?.shadowedSeqs)) {
-      for (const seq of ev.data.shadowedSeqs) {
-        if (Number.isSafeInteger(seq)) shadowedSeqs.add(seq)
+    if (ev?.type === 'tool/call') {
+      sawAnyToolCall = true
+      if (isConsultAdvisorToolCallEvent(ev) && typeof ev.data?.callId === 'string' && ev.data.callId !== '') {
+        advisorCallIds.add(ev.data.callId)
       }
+    } else if (ev?.type === 'compaction/prune') {
+      if (Array.isArray(ev.data?.shadowedSeqs)) {
+        for (const seq of ev.data.shadowedSeqs) {
+          if (Number.isSafeInteger(seq)) shadowedSeqs.add(seq)
+        }
+      }
+      const sr = extractShadowedRange(ev.data)
+      if (sr !== undefined) shadowedRanges.push(sr)
     }
   }
 
@@ -319,25 +423,40 @@ export function recoverOriginalToolResult(events, ref = {}) {
     const text = extractToolResultText(ev)
     const metaId = extractAdvisorMetaDecisionId(text)
     const isReplace = ev.surfaceOp !== null && typeof ev.surfaceOp === 'object' && ev.surfaceOp.op === 'replace'
+    const replaceRange = extractReplaceRange(ev.surfaceOp)
     const sources = Array.isArray(ev.sourceEventSeqs) ? ev.sourceEventSeqs : []
+    const decisionIdAllowed = targetDecisionId !== undefined
+      && metaId === targetDecisionId
+      && (!sawAnyToolCall || (typeof cid === 'string' && advisorCallIds.has(cid)))
 
     const matchesOriginal = !isReplace && (
       (targetSeq !== undefined && ev.seq === targetSeq)
       || (targetCallId !== undefined && cid === targetCallId)
-      || (targetDecisionId !== undefined && metaId === targetDecisionId)
+      || decisionIdAllowed
     )
     if (matchesOriginal && originalEvent === undefined) {
       originalEvent = ev
       continue
     }
 
-    const matchesReplacement = isReplace && (
-      (originalEvent !== undefined && Number.isSafeInteger(originalEvent.seq) && sources.includes(originalEvent.seq))
-      || (targetSeq !== undefined && sources.includes(targetSeq))
+    const origSeq = originalEvent?.seq
+    const origCid = originalEvent?.data?.message?.source?.callId
+    const origIsShadowed = Number.isSafeInteger(origSeq)
+      && (shadowedSeqs.has(origSeq) || isSeqInRanges(origSeq, shadowedRanges))
+    const matchesReplace = isReplace && (
+      (Number.isSafeInteger(origSeq) && (sources.includes(origSeq) || (replaceRange !== undefined && isSeqInRanges(origSeq, [replaceRange]))))
+      || (targetSeq !== undefined && (sources.includes(targetSeq) || (replaceRange !== undefined && isSeqInRanges(targetSeq, [replaceRange]))))
+      || (typeof origCid === 'string' && origCid !== '' && cid === origCid)
       || (targetCallId !== undefined && cid === targetCallId)
-      || (targetDecisionId !== undefined && metaId === targetDecisionId)
     )
-    if (matchesReplacement) {
+    const matchesShadowedNoLink = !isReplace
+      && originalEvent !== undefined
+      && origIsShadowed
+      && typeof origCid === 'string'
+      && origCid !== ''
+      && cid === origCid
+      && text.includes(HOST_PRUNE_MARKER.trim())
+    if (matchesReplace || matchesShadowedNoLink) {
       replacementEvent = ev
     }
   }
@@ -345,8 +464,11 @@ export function recoverOriginalToolResult(events, ref = {}) {
   if (originalEvent === undefined) return undefined
   const text = extractToolResultText(originalEvent)
   const visibleText = replacementEvent !== undefined ? extractToolResultText(replacementEvent) : text
+  const origSeq = originalEvent.seq
+  const origIsShadowed = Number.isSafeInteger(origSeq)
+    && (shadowedSeqs.has(origSeq) || isSeqInRanges(origSeq, shadowedRanges))
   const compacted = replacementEvent !== undefined
-    && (isHostPrunedToolResultEvent(replacementEvent, shadowedSeqs) || visibleText !== text)
+    && (isHostPrunedToolResultEvent(replacementEvent, shadowedSeqs, { replacesShadowedSeq: origIsShadowed }) || visibleText !== text)
   return {
     callId: originalEvent.data?.message?.source?.callId,
     originalSeq: originalEvent.seq,

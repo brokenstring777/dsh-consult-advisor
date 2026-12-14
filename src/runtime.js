@@ -13,8 +13,11 @@ import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
 import { writeDiag } from './diag.js'
 import {
   extractAdvisorMetaDecisionId,
+  extractReplacedSourceSeq,
+  extractShadowedRange,
   extractToolResultText,
   isHostPrunedToolResultEvent,
+  isSeqInRanges,
 } from './output-integrity.js'
 import { normalizeUsage } from './usage.js'
 import { estimateTokens } from './budget.js'
@@ -159,6 +162,7 @@ function newSessionState(now) {
     // 宿主工具结果修剪可见性追踪（有界缓存，仅元数据/seq/字数，绝不存正文）。
     advisorCallIds: new Set(),
     shadowedSeqs: new Set(),
+    shadowedRanges: [],
     hostVisibilityByCall: new Map(),
   }
 }
@@ -524,29 +528,47 @@ export function createRuntime(options = {}) {
         }
       } else if (event.type === 'compaction/prune') {
         if (!current.shadowedSeqs) current.shadowedSeqs = new Set()
+        if (!current.shadowedRanges) current.shadowedRanges = []
         if (Array.isArray(event.data?.shadowedSeqs)) {
           for (const seq of event.data.shadowedSeqs) {
-            if (Number.isSafeInteger(seq)) current.shadowedSeqs.add(seq)
+            if (!Number.isSafeInteger(seq)) continue
+            if (!current.shadowedSeqs.has(seq) && current.shadowedSeqs.size >= 512) {
+              const oldest = current.shadowedSeqs.values().next().value
+              if (oldest !== undefined) current.shadowedSeqs.delete(oldest)
+            }
+            current.shadowedSeqs.add(seq)
           }
+        }
+        const sr = extractShadowedRange(event.data)
+        if (sr !== undefined) {
+          current.shadowedRanges.push(sr)
+          if (current.shadowedRanges.length > 128) current.shadowedRanges.shift()
         }
       } else if (event.type === 'tool/result') {
         const cid = event.data?.message?.source?.callId
-        const resultText = extractToolResultText(event)
-        const metaId = extractAdvisorMetaDecisionId(resultText)
-        const trackedAdvisorCall = (typeof cid === 'string' && cid !== '' && current.advisorCallIds?.has(cid))
-          || metaId !== undefined
-        if (trackedAdvisorCall && typeof cid === 'string' && cid !== '') {
+        // 严格限定只追踪已登记的 consult_advisor 调用，防止无关工具输出伪造 [advisor-meta:] 污染观测与日志。
+        const trackedAdvisorCall = typeof cid === 'string' && cid !== '' && current.advisorCallIds?.has(cid)
+        if (trackedAdvisorCall) {
           if (!current.hostVisibilityByCall) current.hostVisibilityByCall = new Map()
+          const resultText = extractToolResultText(event)
+          const metaId = extractAdvisorMetaDecisionId(resultText)
           const existing = current.hostVisibilityByCall.get(cid)
           const chars = Array.from(resultText).length
-          const pruned = isHostPrunedToolResultEvent(event, current.shadowedSeqs)
+          const origIsShadowed = Number.isSafeInteger(existing?.originalSeq)
+            && (current.shadowedSeqs?.has(existing.originalSeq) || isSeqInRanges(existing.originalSeq, current.shadowedRanges))
+          const pruned = isHostPrunedToolResultEvent(event, current.shadowedSeqs, {
+            replacesShadowedSeq: origIsShadowed,
+          })
+          const setHostVis = record => {
+            if (!current.hostVisibilityByCall.has(cid) && current.hostVisibilityByCall.size >= 256) {
+              const oldest = current.hostVisibilityByCall.keys().next().value
+              if (oldest !== undefined) current.hostVisibilityByCall.delete(oldest)
+            }
+            current.hostVisibilityByCall.set(cid, record)
+          }
           if (!pruned) {
             if (!existing) {
-              if (current.hostVisibilityByCall.size >= 256) {
-                const oldest = current.hostVisibilityByCall.keys().next().value
-                if (oldest !== undefined) current.hostVisibilityByCall.delete(oldest)
-              }
-              current.hostVisibilityByCall.set(cid, {
+              setHostVis({
                 callId: cid,
                 hostVisibility: 'full',
                 ...(Number.isSafeInteger(event.seq) ? { originalSeq: event.seq } : {}),
@@ -556,9 +578,10 @@ export function createRuntime(options = {}) {
               })
             }
           } else {
-            const sourceSeq = Array.isArray(event.sourceEventSeqs) && Number.isSafeInteger(event.sourceEventSeqs[0])
-              ? event.sourceEventSeqs[0]
-              : (Number.isSafeInteger(event.surfaceOp?.startSeq) ? event.surfaceOp.startSeq : existing?.originalSeq)
+            const alreadyRecordedSameReplacement = existing?.hostVisibility === 'compacted'
+              && Number.isSafeInteger(event.seq)
+              && existing.replacementSeq === event.seq
+            const sourceSeq = extractReplacedSourceSeq(event, existing?.originalSeq)
             const decisionId = existing?.decisionId ?? metaId
             const fullChars = existing?.fullChars ?? chars
             const updated = {
@@ -570,27 +593,29 @@ export function createRuntime(options = {}) {
               fullChars,
               visibleChars: chars,
             }
-            current.hostVisibilityByCall.set(cid, updated)
-            insights?.recordHostVisibility?.({
-              id: decisionId,
-              sessionId,
-              callId: cid,
-              channel: 'tool',
-              hostVisibility: 'compacted',
-              originalSeq: sourceSeq,
-              replacementSeq: event.seq,
-              fullChars,
-              visibleChars: chars,
-            })
-            void writeDiag('host_visibility:compacted', {
-              sessionId,
-              callId: cid,
-              decisionId,
-              originalSeq: sourceSeq,
-              replacementSeq: event.seq,
-              fullChars,
-              visibleChars: chars,
-            })
+            setHostVis(updated)
+            if (!alreadyRecordedSameReplacement) {
+              insights?.recordHostVisibility?.({
+                id: decisionId,
+                sessionId,
+                callId: cid,
+                channel: 'tool',
+                hostVisibility: 'compacted',
+                originalSeq: sourceSeq,
+                replacementSeq: event.seq,
+                fullChars,
+                visibleChars: chars,
+              })
+              void writeDiag('host_visibility:compacted', {
+                sessionId,
+                callId: cid,
+                decisionId,
+                originalSeq: sourceSeq,
+                replacementSeq: event.seq,
+                fullChars,
+                visibleChars: chars,
+              })
+            }
           }
         }
       } else if (event.type === 'assistant/message') {

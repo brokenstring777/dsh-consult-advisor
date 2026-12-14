@@ -135,7 +135,10 @@ export async function probeAdvisorRoute(ctx, options = {}) {
       signal: window.signal,
     })
     const durationMs = Date.now() - startedAt
-    if (response.status === 'ok') {
+    const rawCode = response.code ?? response.failure?.code
+    const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : undefined
+    const httpStatus = Number.isInteger(response.failure?.status) ? response.failure.status : undefined
+    if (response.status === 'ok' && response.incompleteOutput !== true) {
       const replyPreview = String(response.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 80)
       return {
         ok: true,
@@ -145,9 +148,17 @@ export async function probeAdvisorRoute(ctx, options = {}) {
         replyPreview: replyPreview || 'OK',
       }
     }
-    const rawCode = response.code ?? response.failure?.code
-    const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : undefined
-    const httpStatus = Number.isInteger(response.failure?.status) ? response.failure.status : undefined
+    if (response.status === 'ok' && response.incompleteOutput === true) {
+      return {
+        ok: false,
+        status: 'incomplete',
+        route,
+        durationMs,
+        reason: response.outputIncompleteReason ?? 'incomplete_probe_output',
+        ...(code === undefined ? {} : { code }),
+        ...(httpStatus === undefined ? {} : { httpStatus }),
+      }
+    }
     return {
       ok: false,
       status: response.status,
