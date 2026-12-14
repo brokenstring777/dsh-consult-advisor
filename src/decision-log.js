@@ -8,6 +8,8 @@
  * 落盘就等于把它复制到一个不受会话保留策略管辖的地方。所以这里只写：
  *
  *   - 何时、哪个会话、哪一轮、走的是哪条通道（tool / proactive / finalReview）；
+ *   - **哪一版插件**写的（`pluginVersion`，semver 或 `unknown`）——跨版本长历史
+ *     必须先解决数据归属，否则新旧混在一起无法对照；
  *   - 结局（advice / no_concerns / failed）与顾问自己的 verdict；
  *   - 耗时与 token 用量（成本口径）；
  *   - 建议正文的 **SHA-256 前 12 位**——足以判断「同一段建议是否重复出现」，
@@ -41,6 +43,7 @@ import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-pro
 import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { BATCH_SKIP_REASONS } from './result.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
+import { normalizePluginVersion, pluginVersion, UNKNOWN_PLUGIN_VERSION } from './plugin-version.js'
 import {
   BRIDGE_VIS_SET,
   BUDGET_SOURCE_SET,
@@ -349,6 +352,11 @@ export function sanitizeLogEntry(entry, ts) {
     if (sessionId !== undefined) out.sessionId = sessionId
     const channel = enumOf(entry.channel, LOG_CHANNELS)
     if (channel !== undefined) out.channel = channel
+    // 版本归属：统一经 normalizePluginVersion 校验形状与 64 字符上限；缺失/非法一律不写，读取侧按 `unknown` 归组。
+    const normalizedVersion = normalizePluginVersion(entry.pluginVersion)
+    if (normalizedVersion !== UNKNOWN_PLUGIN_VERSION) {
+      out.pluginVersion = normalizedVersion
+    }
     const status = enumOf(entry.status, LOG_STATUSES)
     if (status !== undefined) out.status = status
     const reason = enumOf(entry.reason, LOG_DECISION_REASONS)
@@ -725,6 +733,9 @@ export function createDecisionLog(options = {}) {
     if (entry === null || typeof entry !== 'object') return false
     const payload = sanitizeLogEntry(entry, now())
     if (payload === null) return false
+    // 版本归属：决策记录一律带上**写入方**的插件版本（调用方显式给的值优先）。
+    // 旧日志没有这个字段，读取侧不得把它补成当前版本，报告按 `unknown` 单列。
+    if (payload.kind === 'decision' && payload.pluginVersion === undefined) payload.pluginVersion = pluginVersion()
     try {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
       if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)
