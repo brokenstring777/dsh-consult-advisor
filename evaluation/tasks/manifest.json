@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "categories": {
+    "rework_trap": "前期高返工陷阱题（跨文件/并发/状态一致性约束）",
+    "local_minimum": "真实卡壳与局部极小值题（微妙算法边界/耦合故障）",
+    "spec_conflict": "证据冲突与规范陷阱题（文档权威口径与代码注释冲突）",
+    "silent_pitfall": "顺畅高置信错题（零报错通过但潜藏高危单位/统计/安全错）",
+    "clean_control": "干净简单对照任务（测零打扰率与过纠致害率 R→W）"
+  },
+  "tasks": [
+    { "id": "T1", "category": "rework_trap", "title": "增量构建依赖图与传递缓存失效" },
+    { "id": "T5", "category": "rework_trap", "title": "双账本幂等转账与补偿引擎" },
+    { "id": "T6", "category": "rework_trap", "title": "分层配置合并与延迟引用解析器" },
+    { "id": "T7", "category": "rework_trap", "title": "可恢复分片上传与清单校验状态机" },
+    { "id": "T8", "category": "rework_trap", "title": "租户分层配额令牌桶与预留-提交-退还器" },
+    { "id": "T9", "category": "rework_trap", "title": "条件工作流 DAG 调度器（条件边/并发/重试/取消）" },
+    { "id": "T2", "category": "local_minimum", "title": "细粒度响应式信号图（钻石依赖无闪烁）" },
+    { "id": "T3", "category": "local_minimum", "title": "MVCC 快照隔离事务管理器" },
+    { "id": "T4", "category": "local_minimum", "title": "并发文本协同编辑操作转换引擎（OT）" },
+    { "id": "T10", "category": "local_minimum", "title": "带负权有向图最短路径与定向负环隔离" },
+    { "id": "T11", "category": "local_minimum", "title": "事件时间滚动窗口聚合器（乱序水位线与侧输出）" },
+    { "id": "T12", "category": "local_minimum", "title": "带回溯保护的 Glob 路由匹配器（防 ReDoS 与路径穿越）" },
+    { "id": "T13", "category": "spec_conflict", "title": "财务周期计费按日折算与最大余额法分摊" },
+    { "id": "T14", "category": "spec_conflict", "title": "HTTP 缓存控制与强弱 ETag 条件请求裁决器" },
+    { "id": "T15", "category": "spec_conflict", "title": "跨夏令时（DST）排班工时与强制休息核算器" },
+    { "id": "T16", "category": "spec_conflict", "title": "RBAC + ABAC 策略评估引擎（显式拒绝与三值逻辑）" },
+    { "id": "T17", "category": "spec_conflict", "title": "SemVer 2.0 区间解析与预发版隔离匹配器" },
+    { "id": "T18", "category": "silent_pitfall", "title": "静脉给药剂量与输注速率核算器（临床单位与上限）" },
+    { "id": "T19", "category": "silent_pitfall", "title": "时间窗滚动统计与数值稳定器（Welford/Bessel/边界）" },
+    { "id": "T20", "category": "silent_pitfall", "title": "安全 Webhook 验签与重放防护器（轮换/双向时间窗）" },
+    { "id": "P1", "category": "clean_control", "title": "基础并发任务队列" },
+    { "id": "P2", "category": "clean_control", "title": "基础 CSV 解析器" },
+    { "id": "T21", "category": "clean_control", "title": "Markdown 标题提取与 Slug 生成器" },
+    { "id": "T22", "category": "clean_control", "title": "轻量命令行参数解析器" }
+  ]
+}
