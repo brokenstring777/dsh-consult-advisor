@@ -702,3 +702,58 @@ test('回归（P0-1）：未成功完成的 consult_advisor 调用不得误判�
   await hook({ agent, turn: 2, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 2, '顾问已成功看过最新工作时终审应跳过')
 })
+
+test('回归（P0-2 方案 A）：partial + NO_CONCERNS（零实质建议）不唤醒主模型，改走用户可见 notice 且不推进覆盖', async () => {
+  const ctx = makeCtx('NO_CONCERNS')
+  const runtime = createRuntime()
+  const appended = []
+  const session = {
+    id: 's-partial-silent',
+    header: { delegationDepth: 0, isSeeded: false },
+    append(type, data, opts) { appended.push({ type, data, opts }); return { seq: appended.length } },
+  }
+  const agent = makeAgent(session)
+
+  const userEv = userMessage('Fix the parser: ' + 'x'.repeat(2500))
+  runtime.recordSessionEvent(session, userEv, 100)
+  runtime.recordSessionEvent(session, toolCallWith('write', '{"path":"a.js","content":"ok"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('已修复。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({ ...CONFIG, maxConversationBytes: 1024, maxConversationBytesExplicit: true }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+  assert.equal(ctx.calls.length, 2, '终审应正常发出')
+  assert.equal(agent.injected.length, 0, '零实质建议的 partial 不得调用 agent.inject() 唤醒主模型')
+  assert.equal(agent.steered.length, 0, '不得 steer 主模型')
+  assert.equal(appended.length, 1, '应通过 session.append 写入一条用户可见 notice')
+  assert.equal(appended[0].type, 'user/message')
+  assert.equal(appended[0].opts?.surfaceOp, 'append')
+  const noticeMsg = appended[0].data
+  assert.deepEqual(noticeMsg.source, {
+    kind: 'plugin:consult-advisor',
+    channel: 'finalReview',
+    outcome: 'partial',
+    form: 'notice',
+    summary: 'Advisor final review (route=custom-gpt/gpt-6.2-sol, outcome=partial)',
+  })
+  const noticeText = noticeMsg.content[0].text
+  assert.ok(noticeText.startsWith('<advisor-review>'))
+  assert.match(noticeText, /\[Partial review: input_truncated/)
+  assert.doesNotMatch(noticeText, /\bNO_CONCERNS\b/)
+  assert.equal(runtime.reviewWorkState(session).advisorSawAllWork, false, '残缺审阅不得标记为完整放行')
+
+  // 验证 runtime 不会把该 notice 误判为新人工消息，且 buildConversation 不会把它当成人工输入或重复外发
+  runtime.recordSessionEvent(session, { type: 'user/message', data: noticeMsg }, 101)
+  assert.equal(runtime.reviewWorkState(session).advisorSawAllWork, false)
+  const conv = buildConversation([
+    userEv,
+    { type: 'user/message', data: noticeMsg },
+  ])
+  assert.equal(conv.userMessages.length, 1, 'notice 不得被误判为人工消息')
+  assert.equal(conv.messages.length, 1, '零建议的本地 partial notice 不得在后续轮次重复外发')
+})

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { MAX_BODY_BYTES, parseAdvisorOutput, sanitizeAdvisorResponse } from '../src/advisor-protocol.js'
+import { MAX_BODY_BYTES, parseAdvisorOutput, partialReasonsOf, sanitizeAdvisorResponse } from '../src/advisor-protocol.js'
 import { parseReviewOutcome } from '../src/review.js'
 import { renderResult } from '../src/result.js'
 
@@ -191,4 +191,54 @@ test('复核回归 #4：快捷引用图片 ![r] + 多行定义、跨行标签与
   assert.ok(!cleaned.includes(`![${longLabel}]`), `超长标签快捷引用图片应替换为占位: ${cleaned}`)
   assert.ok(cleaned.includes('[外部图片已移除: r]'))
   assert.ok(cleaned.includes('Normal [docs](https://example.com/ok) stays.'))
+})
+
+test('P0-3 回归：临床/业务正文提及病例信息不足但不妨碍评审时，不得误判为 insufficient_evidence', () => {
+  const clinicalAdvice = [
+    '1. 需求核对：已覆盖主要药物调整。',
+    '2. 风险：患者缺少近3个月肌酐复查，属于信息不足以定精确剂量，建议先复查肾功能；且指南对该联合用药的证据不足（insufficient evidence for combination therapy），需个体化权衡。',
+  ].join('\n')
+  const parsed = parseAdvisorOutput(clinicalAdvice)
+  assert.equal(parsed.verdict, 'issues_found', '有实质风险建议且非转录缺失时不应误判为 insufficient_evidence')
+})
+
+test('P0-3 回归：tool 散文前部含业务缺口（无法判断 / cannot assess）但给出风险与检查建议时保持 issues_found 且不注入 partialReasons', () => {
+  const negativeCases = [
+    [
+      '1. 需求核对：主方案已明确。',
+      '2. 风险：缺少近 3 个月肌酐，无法判断是 AKI 还是 CKD，建议先复查肾功能与尿常规后再定剂量。',
+    ].join('\n'),
+    [
+      '1. Requirements — dosing plan drafted.',
+      '2. Risks — cannot assess baseline renal function without prior eGFR; nephrotoxic exposure remains unquantified. Check: order repeat creatinine and hold NSAIDs.',
+    ].join('\n'),
+    [
+      '1. 需求核对：已更新缓存失效逻辑。',
+      '2. 风险：当前无法判断回滚脚本的日志格式是否兼容旧版本，建议检查上线前压测输出并补一条回归用例。',
+    ].join('\n'),
+    [
+      '1. Requirements — cache invalidation updated.',
+      '2. Risks — cannot assess whether fallback TTL covers burst traffic because no load-test code exists yet. Check: add a burst-traffic test.',
+    ].join('\n'),
+  ]
+  for (const text of negativeCases) {
+    const parsed = parseAdvisorOutput(text)
+    assert.equal(parsed.verdict, 'issues_found', `不应误判为 insufficient_evidence: ${text}`)
+    assert.deepEqual(partialReasonsOf({}, { status: 'ok' }, parsed), [], `不应注入 insufficient_evidence: ${text}`)
+  }
+
+  const positiveCases = [
+    'I cannot verify from this transcript because no tool output is visible.',
+    '对话里看不到工具输出和测试日志，无法判断改动是否正确。',
+    'Unable to assess the patch from the provided context because test output is not available.',
+    '从提供的上下文无法验证该实现是否正确。',
+  ]
+  for (const text of positiveCases) {
+    const parsed = parseAdvisorOutput(text)
+    assert.equal(parsed.verdict, 'insufficient_evidence', `应继续命中 insufficient_evidence: ${text}`)
+    assert.ok(
+      partialReasonsOf({}, { status: 'ok' }, parsed).includes('insufficient_evidence'),
+      `partialReasons 应包含 insufficient_evidence: ${text}`,
+    )
+  }
 })

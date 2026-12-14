@@ -13,10 +13,26 @@ const fallback = { fallbackRoute: 'remote/second' }
 const image = () => ({ type: 'image', mediaType: 'image/png', data: 'A'.repeat(40) })
 
 async function run(channel, opts = {}) {
-  const cards = [], sent = [], notices = [], records = []
+  const cards = [], sent = [], notices = [], injected = [], appended = [], records = []
   const runtime = createRuntime({ insights: { record(entry) { records.push(entry) } } })
-  const session = { id: 's', header: { delegationDepth: 0, isSeeded: false } }
-  const agent = { session, model: { current: () => main }, inject: m => notices.push(m) }
+  const session = {
+    id: 's',
+    header: { delegationDepth: 0, isSeeded: false },
+    append(type, data) {
+      if (type === 'user/message') {
+        appended.push(data)
+        notices.push(data)
+      }
+    },
+  }
+  const agent = {
+    session,
+    model: { current: () => main },
+    inject: m => {
+      injected.push(m)
+      notices.push(m)
+    },
+  }
   const config = { ...normalizeConfig({ enabled: true, provider: 'remote', model: 'first',
     strategy: channel === 'proactive' ? 'proactive' : 'minimax', reviewEverySteps: 2,
     confirmBeforeSend: true, finalReview: true, reviewProfile: 'security',
@@ -65,7 +81,7 @@ async function run(channel, opts = {}) {
     const decision = await createProactivePreStep(deps)(payload, async () => ({ kind: 'enter', messages: [] }))
     notices.push(...decision.messages)
   } else await createFinalReviewHook(deps)(payload)
-  return { cards, sent, notices, records, result, runtime, session }
+  return { cards, sent, notices, injected, appended, records, result, runtime, session }
 }
 
 function covered({ runtime, session }, channel) {
@@ -123,8 +139,14 @@ for (const end of ['stop', 'max-tokens', 'overflow']) {
             const text = review.notices[0].content[0].text
             assert.match(review.notices[0].source.summary, /partial/i)
             assert.match(text, /partial/i)
-            if (reply === 'NO_CONCERNS') assert.doesNotMatch(text, /NO_CONCERNS/)
-            else assert.ok(text.includes(reply))
+            if (reply === 'NO_CONCERNS') {
+              assert.doesNotMatch(text, /NO_CONCERNS/)
+              if (channel === 'final') {
+                assert.equal(review.injected.length, 0)
+                assert.equal(review.appended.length, 1)
+                assert.equal(review.appended[0].source.outcome, 'partial')
+              }
+            } else assert.ok(text.includes(reply))
           }
         }
       })
@@ -162,7 +184,18 @@ for (const channel of channels) {
         if (channel === 'tool') assert.deepEqual(detail, review.result.inputTruncation)
       } else assert.equal(detail, undefined)
       if (channel === 'tool') assert.deepEqual(review.result.partialReasons, [reason])
-      else assert.match(review.notices[0].content[0].text, /partial/i)
+      else {
+        assert.match(review.notices[0].content[0].text, /partial/i)
+        if (channel === 'final') {
+          if (!options.reply) {
+            assert.equal(review.injected.length, 0)
+            assert.equal(review.appended.length, 1)
+          } else {
+            assert.equal(review.injected.length, 1)
+            assert.equal(review.appended.length, 0)
+          }
+        }
+      }
     })
   }
 }
