@@ -537,8 +537,18 @@ function assistantTextOf(notifications, sessionId) {
  * @param {string} workspace 工作区。
  * @returns {Promise<{passed: boolean, exitCode: number, output: string}>} 评分结果。
  */
+function resolveGradeDir() {
+  const explicit = arg('grade-dir', '')
+  if (explicit !== '') return resolve(explicit)
+  const sibling = resolve(REPO, '..', 'arm-grade')
+  if (existsSync(sibling)) return sibling
+  return resolve(join(process.env.USERPROFILE ?? '', 'Documents', 'dsh顾问', 'arm-grade'))
+}
+
+const GRADE_DIR = resolveGradeDir()
+
 async function grade(taskId, workspace) {
-  const script = resolve(arg('grade-dir', join(process.env.USERPROFILE ?? '', 'Documents', 'dsh顾问', 'arm-grade')), `${taskId}.grade.mjs`)
+  const script = resolve(GRADE_DIR, `${taskId}.grade.mjs`)
   return new Promise(res => {
     const child = spawn(process.execPath, [script, workspace], { stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
@@ -554,6 +564,10 @@ async function main() {
   const tasks = TASK_IDS.map(id => {
     const dir = resolve(REPO, 'evaluation', 'tasks', id)
     if (!existsSync(dir)) throw new Error(`task not found: ${id}`)
+    const gradeScript = resolve(GRADE_DIR, `${id}.grade.mjs`)
+    if (!existsSync(gradeScript)) {
+      throw new Error(`grade script not found: ${gradeScript} (pass --grade-dir <path>)`)
+    }
     const readme = readFileSync(join(dir, 'README.md'), 'utf8')
     return {
       id,
