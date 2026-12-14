@@ -331,6 +331,11 @@ export function buildResult(status, extra = {}) {
     }
     const focusLimit = sanitizeFocusLimit(extra.focusLimit)
     if (focusLimit !== undefined) result.focusLimit = focusLimit
+    if (status === 'truncated') {
+      if (extra.truncated === true) result.truncated = true
+      const outputTruncation = sanitizeOutputTruncation(extra.outputTruncation)
+      if (outputTruncation !== undefined) result.outputTruncation = outputTruncation
+    }
   }
   if (typeof extra.route === 'string' && extra.route.length > 0) result.route = extra.route
   if (typeof extra.durationMs === 'number') result.durationMs = extra.durationMs

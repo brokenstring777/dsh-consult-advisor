@@ -271,6 +271,7 @@ async function requestWithRetry(ctx, request) {
           ...(replanned.coverage !== undefined ? { coverage: replanned.coverage } : {}),
           ...(Array.isArray(replanned.itemBreakdown) ? { itemBreakdown: replanned.itemBreakdown } : { itemBreakdown: undefined }),
           ...(typeof replanned.imagesMissing === 'boolean' ? { imagesMissing: replanned.imagesMissing } : {}),
+          ...(Number.isSafeInteger(replanned.maxTokens) && replanned.maxTokens > 0 ? { maxTokens: replanned.maxTokens } : {}),
         }
         replannedMeta = {
           payloadText: targetFields.payloadText,
@@ -279,6 +280,7 @@ async function requestWithRetry(ctx, request) {
           inputTruncation: targetFields.inputTruncation,
           coverage: targetFields.coverage,
           imagesMissing: targetFields.imagesMissing,
+          ...(Number.isSafeInteger(targetFields.maxTokens) && targetFields.maxTokens > 0 ? { maxTokens: targetFields.maxTokens } : {}),
         }
         if (replanned.resized === true) {
           retryNotice = '切换备用路由（目标模型窗口更小，已重新裁剪），第二次发送。'
@@ -562,8 +564,10 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
     return {
       status: 'truncated',
       reason: limit,
+      truncationReason: overflow ? 'collection_limit' : 'max_tokens',
       collectedChars: collected,
       maxCollectedChars,
+      ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       ...usage === undefined ? {} : { usage },
     }
   }

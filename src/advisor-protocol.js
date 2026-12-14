@@ -35,8 +35,9 @@ export const PARTIAL_REASONS = Object.freeze([
  */
 export function buildOutputTruncation(response, parsed, options = {}) {
   const causes = []
-  if (response?.truncated === true) {
-    causes.push(response.truncationReason === 'collection_limit' ? 'collection_limit' : 'max_tokens')
+  if (response?.truncated === true || response?.status === 'truncated') {
+    const isCollection = response.truncationReason === 'collection_limit' || response.reason === 'response_too_large'
+    causes.push(isCollection ? 'collection_limit' : 'max_tokens')
   }
   if (parsed?.truncated === true || parsed?.clipped === true) {
     if (!causes.includes('local_clip')) causes.push('local_clip')
@@ -49,8 +50,11 @@ export function buildOutputTruncation(response, parsed, options = {}) {
   if (Number.isSafeInteger(parsed?.outputBytesAfter) && parsed.outputBytesAfter >= 0) {
     out.outputBytesAfter = parsed.outputBytesAfter
   }
-  if (Number.isSafeInteger(options?.maxOutputTokens) && options.maxOutputTokens > 0) {
-    out.maxOutputTokens = options.maxOutputTokens
+  const maxOutputTokens = Number.isSafeInteger(options?.maxOutputTokens) && options.maxOutputTokens > 0
+    ? options.maxOutputTokens
+    : (Number.isSafeInteger(response?.maxOutputTokens) && response.maxOutputTokens > 0 ? response.maxOutputTokens : undefined)
+  if (maxOutputTokens !== undefined) {
+    out.maxOutputTokens = maxOutputTokens
   }
   const maxResponseBytes = Number.isSafeInteger(parsed?.maxBodyBytes) && parsed.maxBodyBytes > 0
     ? parsed.maxBodyBytes

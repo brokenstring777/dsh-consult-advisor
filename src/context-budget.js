@@ -59,6 +59,8 @@ export function estimateTokensForBytes(bytes) {
  */
 export function extractVerifiedContextWindow(source) {
   if (source === null || typeof source !== 'object') return 0
+  const nested = positiveSafeInt(source.context?.contextWindow)
+  if (nested > 0) return nested
   for (const key of [
     'contextWindow',
     'maxContextTokens',
@@ -75,12 +77,13 @@ export function extractVerifiedContextWindow(source) {
 
 /**
  * 从路由配置或模型目录条目中提取可验证的最大输出 Token 上限。
+ * 兼容 DSH `LlmResolvedModelInfo.defaultMaxTokens` 与常见网关 `maxTokens`。
  * @param {unknown} source 路由准备结果或模型目录条目。
  * @returns {number} 输出上限 Token 数；未知返回 0。
  */
 export function extractVerifiedMaxOutputTokens(source) {
   if (source === null || typeof source !== 'object') return 0
-  for (const key of ['maxOutputTokens', 'max_output_tokens', 'outputTokenLimit']) {
+  for (const key of ['maxOutputTokens', 'max_output_tokens', 'outputTokenLimit', 'defaultMaxTokens', 'maxTokens']) {
     const candidate = positiveSafeInt(source[key])
     if (candidate > 0) return candidate
   }
@@ -88,11 +91,38 @@ export function extractVerifiedMaxOutputTokens(source) {
 }
 
 /**
+ * 从模型元数据中提取思考/推理能力声明。
+ * @param {unknown} source 路由准备结果或模型目录条目。
+ * @returns {{supportsReasoning: boolean, defaultReasoningEffort: string}}
+ */
+export function extractReasoningMetadata(source) {
+  if (source === null || typeof source !== 'object') {
+    return { supportsReasoning: false, defaultReasoningEffort: '' }
+  }
+  const defaultEffort = typeof source.reasoning?.defaultEffort === 'string'
+    ? source.reasoning.defaultEffort.trim().toLowerCase()
+    : ''
+  const efforts = Array.isArray(source.reasoning?.efforts)
+    ? source.reasoning.efforts
+      .map(entry => (typeof entry === 'string' ? entry.trim().toLowerCase() : (typeof entry?.id === 'string' ? entry.id.trim().toLowerCase() : '')))
+      .filter(Boolean)
+    : []
+  const hasActiveEffort = efforts.some(id => id !== 'off' && id !== 'none')
+  const supportsReasoning = source.supportsThinking === true
+    || hasActiveEffort
+    || (defaultEffort !== '' && defaultEffort !== 'off' && defaultEffort !== 'none')
+  return {
+    supportsReasoning,
+    defaultReasoningEffort: defaultEffort,
+  }
+}
+
+/**
  * 解析当前目标路由的容量信息。
  * 优先级：路由准备态 (`preparedConfig`) > 宿主模型目录 (`modelInfo`) > 显式配置 (`config.modelContextWindow`) > 未知。
  * 明确忽略历史校验项 `config.maxInputTokens`。
  * @param {{preparedConfig?: object, modelInfo?: object, config?: object}} [input] 容量来源。
- * @returns {{contextWindow: number, maxOutputTokens: number, windowSource: 'route'|'catalog'|'config'|'unknown', estimated: boolean}}
+ * @returns {{contextWindow: number, maxOutputTokens: number, windowSource: 'route'|'catalog'|'config'|'unknown', estimated: boolean, supportsReasoning: boolean, defaultReasoningEffort: string}}
  */
 export function resolveRouteCapacity(input = {}) {
   const fromRoute = extractVerifiedContextWindow(input?.preparedConfig)
@@ -113,12 +143,80 @@ export function resolveRouteCapacity(input = {}) {
   const maxOutputTokens = extractVerifiedMaxOutputTokens(input?.preparedConfig)
     || extractVerifiedMaxOutputTokens(input?.modelInfo)
     || 0
+  const routeReasoning = extractReasoningMetadata(input?.preparedConfig)
+  const catalogReasoning = extractReasoningMetadata(input?.modelInfo)
+  const supportsReasoning = routeReasoning.supportsReasoning || catalogReasoning.supportsReasoning
+  const defaultReasoningEffort = routeReasoning.defaultReasoningEffort || catalogReasoning.defaultReasoningEffort
   return Object.freeze({
     contextWindow,
     maxOutputTokens,
     windowSource,
     estimated: windowSource === 'unknown',
+    supportsReasoning,
+    defaultReasoningEffort,
   })
+}
+
+/**
+ * 计算本次顾问请求的实际 `maxTokens` 上限（将 API 硬顶与正文简洁建议解耦）。
+ *
+ * 思考/推理模型（Claude Extended Thinking、Gemini Thinking、OpenAI Reasoning 等）的
+ * 思考链消耗计入 `max_tokens` 总额。若未显式锁死 `maxOutputTokens`，为思考模型自动预留
+ * 推理空间，避免思考耗尽 2048/4096 硬顶导致空正文失败（`truncated_output`）或半句腰斩；
+ * 若用户显式配置了 `maxOutputTokens`，则严格尊重用户值（仅受已知模型上限约束）。
+ * @param {{
+ *   config?: {maxOutputTokens?: number, maxOutputTokensExplicit?: boolean, reasoningEffort?: string},
+ *   routeCapacity?: {contextWindow?: number, maxOutputTokens?: number, supportsReasoning?: boolean, defaultReasoningEffort?: string},
+ *   reasoningEffort?: string,
+ *   channel?: string,
+ * }} [options]
+ * @returns {number} 实际下发给路由的 `maxTokens`。
+ */
+export function resolveEffectiveMaxOutputTokens(options = {}) {
+  const config = options?.config ?? {}
+  const capacity = options?.routeCapacity ?? {}
+  const base = positiveSafeInt(config.maxOutputTokens) || 4096
+  const modelCap = positiveSafeInt(capacity.maxOutputTokens)
+  const windowTokens = positiveSafeInt(capacity.contextWindow)
+
+  if (config.maxOutputTokensExplicit === true) {
+    return modelCap > 0 ? Math.min(base, modelCap) : base
+  }
+
+  const rawExplicitEffort = options?.reasoningEffort !== undefined
+    ? options.reasoningEffort
+    : config.reasoningEffort
+  const explicitEffort = typeof rawExplicitEffort === 'string' ? rawExplicitEffort.trim().toLowerCase() : ''
+  const defaultEffort = typeof capacity.defaultReasoningEffort === 'string'
+    ? capacity.defaultReasoningEffort.trim().toLowerCase()
+    : ''
+  const effectiveEffort = explicitEffort !== '' ? explicitEffort : defaultEffort
+  const explicitlyDisabled = explicitEffort === 'off' || explicitEffort === 'none'
+  const reasoningActive = !explicitlyDisabled && (
+    (effectiveEffort !== '' && effectiveEffort !== 'off' && effectiveEffort !== 'none')
+    || capacity.supportsReasoning === true
+  )
+
+  let target = base
+  if (reasoningActive) {
+    if (effectiveEffort === 'minimal' || effectiveEffort === 'low') {
+      target = Math.max(base, 8192)
+    } else if (effectiveEffort === 'medium') {
+      target = Math.max(base, 12288)
+    } else {
+      target = Math.max(base, 16384)
+    }
+  } else if (options?.channel === 'audit') {
+    target = Math.max(base, 8192)
+  }
+
+  if (modelCap > 0) target = Math.min(target, modelCap)
+  if (windowTokens > 0) {
+    const floor = Math.min(base, modelCap > 0 ? modelCap : base)
+    const windowQuarter = Math.floor(windowTokens * 0.25)
+    target = Math.min(target, Math.max(floor, windowQuarter))
+  }
+  return Math.max(256, target)
 }
 
 /**
@@ -209,7 +307,7 @@ export function computeEvidenceBudget(options = {}) {
   const fixedTokens = systemAndProtocolTokens + imageTokens + outputReserve + safetyMargin
   const availableEvidenceTokens = windowTokens - fixedTokens
   const tokenDerivedBytes = Math.max(0, availableEvidenceTokens) * BYTES_PER_TOKEN_CONSERVATIVE
-  const adaptive = options?.channel === 'tool'
+  const adaptive = (options?.channel === 'tool' || options?.channel === 'audit')
     && (options.maxConversationBytes === undefined
       || (options.maxConversationBytesExplicit === false && options.maxConversationBytes === 120_000))
     && !estimated && capacity.estimated !== true
