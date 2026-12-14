@@ -106,11 +106,33 @@ export async function readProviderModels(ctx, providerId, providerName = provide
 }
 
 /**
+ * 合并精确解析结果与目录条目：以精确解析为先，缺失的能力字段由目录条目补齐。
+ * @param {object} primary 精确解析元数据（已通过 provider/id 校验）。
+ * @param {object|undefined} fallback 目录列表对应条目。
+ * @returns {object} 冻结后的合并元数据。
+ */
+function mergeModelMetadata(primary, fallback) {
+  if (!fallback || typeof fallback !== 'object') return primary
+  const merged = { ...fallback, ...primary }
+  if (primary.context === undefined && fallback.context !== undefined) {
+    merged.context = fallback.context
+  }
+  if (primary.reasoning === undefined && fallback.reasoning !== undefined) {
+    merged.reasoning = fallback.reasoning
+  }
+  if (primary.supportsThinking === undefined && fallback.supportsThinking === true) {
+    merged.supportsThinking = true
+  }
+  return Object.freeze(merged)
+}
+
+/**
  * 解析单条精确路由的模型容量与思考元数据。
  *
  * DSH 宿主的 `listModels()` 仅返回展示字段，真实的 `context.contextWindow`、
  * `defaultMaxTokens` 与 `reasoning` 由 `ctx.llm.resolveModelInfo(provider, model)` 提供；
- * 宿主不支持或解析失败时自动回退到 `readProviderModels()`，兼容旧宿主与测试桩。
+ * 解析结果必须与请求的 `(providerId, modelId)` 一致（不匹配则拒绝），缺失字段与
+ * `readProviderModels()` 合并，不支持或失败时平滑回退到目录列表。
  * @param {object} ctx 宿主上下文。
  * @param {string} providerId 提供方 id。
  * @param {string} modelId 模型 id。
@@ -121,6 +143,7 @@ export async function readModelMetadata(ctx, providerId, modelId, signal) {
   if (typeof providerId !== 'string' || providerId === '' || typeof modelId !== 'string' || modelId === '') {
     return undefined
   }
+  let resolvedMeta
   const llm = ctx?.llm
   if (llm !== undefined && llm !== null) {
     const resolver = typeof llm.resolveModelInfo === 'function'
@@ -130,21 +153,34 @@ export async function readModelMetadata(ctx, providerId, modelId, signal) {
       try {
         const resolved = await resolver(providerId, modelId, signal)
         if (resolved !== null && typeof resolved === 'object') {
-          const cap = extractModelCapabilities(resolved)
-          return Object.freeze({
-            provider: typeof resolved.provider === 'string' && resolved.provider !== '' ? resolved.provider : providerId,
-            id: typeof resolved.id === 'string' && resolved.id !== '' ? resolved.id : modelId,
-            name: typeof resolved.name === 'string' && resolved.name.length > 0 ? resolved.name : modelId,
-            ...cap,
-          })
+          const providerMatches = resolved.provider === undefined || resolved.provider === providerId
+          const idMatches = resolved.id === undefined || resolved.id === modelId
+          // 显式返回的 provider/id 与请求不符时必须拒绝，避免借错模型窗口组包。
+          const hasIdentity = typeof resolved.provider === 'string' || typeof resolved.id === 'string'
+          const validIdentity = providerMatches && idMatches && (hasIdentity || Object.keys(extractModelCapabilities(resolved)).length > 0)
+          if (validIdentity) {
+            const cap = extractModelCapabilities(resolved)
+            resolvedMeta = Object.freeze({
+              provider: providerId,
+              id: modelId,
+              name: typeof resolved.name === 'string' && resolved.name.length > 0 ? resolved.name : modelId,
+              ...cap,
+            })
+          }
         }
       } catch {
         // 精确解析失败时回退到目录列表，不阻断后续外发与旧宿主兼容路径。
       }
     }
   }
+  const needsMerge = resolvedMeta === undefined
+    || resolvedMeta.contextWindow === undefined
+    || (resolvedMeta.maxOutputTokens === undefined && resolvedMeta.max_output_tokens === undefined && resolvedMeta.outputTokenLimit === undefined)
+    || (resolvedMeta.reasoning === undefined && resolvedMeta.supportsThinking !== true)
+  if (!needsMerge) return resolvedMeta
   const models = await readProviderModels(ctx, providerId)
-  return models.find(model => model.id === modelId)
+  const listed = models.find(model => model.id === modelId)
+  return resolvedMeta === undefined ? listed : mergeModelMetadata(resolvedMeta, listed)
 }
 
 /**

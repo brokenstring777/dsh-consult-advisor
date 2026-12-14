@@ -70,7 +70,9 @@ test('显式 modelContextWindow 足以启用自适应，小窗口按含图片和
   assert.equal(budget.bottleneck, 'model_window')
 })
 
-test('新安装补丁省略 maxConversationBytes，避免把缺省写成固定上限', () => {
+test('新安装补丁省略 maxConversationBytes / maxOutputTokens / maxInputTokens / maxEvents，避免把旧缺省写成固定上限', () => {
   const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
-  assert.equal(/^\s*maxConversationBytes\s*:/m.test(patch), false)
+  for (const key of ['maxConversationBytes', 'maxOutputTokens', 'maxInputTokens', 'maxEvents']) {
+    assert.equal(new RegExp(`^\\s*${key}\\s*:`, 'm').test(patch), false, `cordis.patch.yml 不得硬编码 ${key}`)
+  }
 })

@@ -151,6 +151,22 @@ export function createTool(
   const read = typeof readConfig === 'function' ? readConfig : () => readConfig
   const initial = read()
   const loadSnapshot = (session, signal, maxEvents) => readSessionSnapshot(ctx, runtime, session, signal, observeTurn, maxEvents)
+  // 防刷盘：同一会话/轮次内 `focus_too_long` 最多写入 3 条决策日志，避免循环调用轮转挤掉已派发账本。
+  const focusTooLongLogCounts = new Map()
+  const FOCUS_TOO_LONG_LOG_CAP_PER_TURN = 3
+  const MAX_FOCUS_LOG_KEYS = 256
+  const canLogFocusTooLong = (sid, versionNow) => {
+    if (typeof sid !== 'string' || sid === '') return false
+    const key = `${sid}#${versionNow?.turn ?? 'live'}#${versionNow?.humanGeneration ?? 0}`
+    const prev = focusTooLongLogCounts.get(key) ?? 0
+    if (prev >= FOCUS_TOO_LONG_LOG_CAP_PER_TURN) return false
+    if (!focusTooLongLogCounts.has(key) && focusTooLongLogCounts.size >= MAX_FOCUS_LOG_KEYS) {
+      const oldest = focusTooLongLogCounts.keys().next().value
+      if (oldest !== undefined) focusTooLongLogCounts.delete(oldest)
+    }
+    focusTooLongLogCounts.set(key, prev + 1)
+    return true
+  }
   return {
     name: 'consult_advisor',
     description: DESCRIPTION,
@@ -264,25 +280,27 @@ export function createTool(
             excessCodePoints,
           }
           const versionNow = agent?.session ? runtime.versionOf?.(agent.session) : undefined
-          runtime.recordAdvisorCall?.(sessionId, {
-            status: 'not_applicable',
-            reason: 'focus_too_long',
-            focusLimit,
-            route,
-            proactive: false,
-            channel: 'tool',
-            dispatched: false,
-            strategy: config.strategy,
-            protocol,
-            phase,
-            ...(compat === undefined ? {} : { compat }),
-            contextMode,
-            ...(versionNow === undefined ? {} : {
-              humanGeneration: versionNow.humanGeneration,
-              strategyEpoch: versionNow.strategyEpoch,
-              ...(versionNow.turn === undefined ? {} : { turn: versionNow.turn }),
-            }),
-          })
+          if (canLogFocusTooLong(sessionId, versionNow)) {
+            runtime.recordAdvisorCall?.(sessionId, {
+              status: 'not_applicable',
+              reason: 'focus_too_long',
+              focusLimit,
+              route,
+              proactive: false,
+              channel: 'tool',
+              dispatched: false,
+              strategy: config.strategy,
+              protocol,
+              phase,
+              ...(compat === undefined ? {} : { compat }),
+              contextMode,
+              ...(versionNow === undefined ? {} : {
+                humanGeneration: versionNow.humanGeneration,
+                strategyEpoch: versionNow.strategyEpoch,
+                ...(versionNow.turn === undefined ? {} : { turn: versionNow.turn }),
+              }),
+            })
+          }
           return buildResult('not_applicable', {
             reason: 'focus_too_long',
             focusLimit,
