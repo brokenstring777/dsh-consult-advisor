@@ -20,7 +20,7 @@ const FILE_WRITE_TOOLS = new Set(['write', 'edit', 'write_file', 'edit_file', 'a
 const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'shell', 'terminal', 'run_command'])
 
 const SEARCH_OR_READONLY_CMD_RE = /^\s*(?:rg|grep|select-string|findstr|get-childitem|gci|ls|dir|cat|type|get-content|gc|head|tail|pwd|test-path|which|where(?:\.exe)?|git\s+(?:status|diff|log|show|branch))\b/i
-const VERIFICATION_CMD_RE = /\b(?:node\s+--test|npm\s+(?:test|run\s+(?:test|check|lint|build|verify))|pnpm\s+(?:test|run\s+(?:test|check|lint|build|verify))|yarn\s+(?:test|check|lint|build|verify)|pytest|python\s+-m\s+(?:pytest|unittest)|vitest|jest|mocha|ava|tap|cargo\s+(?:test|check)|go\s+test|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b)\b/i
+const VERIFICATION_CMD_RE = /\b(?:node\s+--test|npm\s+(?:test|run\s+(?:test|check|lint|build|verify))|pnpm\s+(?:test|run\s+(?:test|check|lint|build|verify))|yarn\s+(?:test|check|lint|build|verify)|pytest|py(?:thon3?)?(?:\s+-\d+(?:\.\d+)?)?\s+-m\s+(?:pytest|unittest)|vitest|jest|mocha|ava|tap|cargo\s+(?:test|check)|go\s+test|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b)\b/i
 const SCRIPT_EXEC_CMD_RE = /(?:^|[;&|]\s*)(?:node|python|python3|deno|bun)\s+(?!-v\b|--version\b)/i
 const EXIT_FAILURE_RE = /\[exit code:\s*[1-9]\d*\]|\[timed out after \d+ms\]/i
 // 只认**正**失败数：`0 failed` / `# fail 0` 是通过，不是失败（B7）。
@@ -77,10 +77,29 @@ function verifierKeyOf(command) {
   return text === '' ? 'verification:unknown' : `verification:${text}`
 }
 
-/** 影子评分和采纳追踪只认实际执行的验证器；查询命令和通用脚本不作证。 */
+const SAFE_DIR_SWITCH_RE = /^(?:cd(?:\s+\/d)?|pushd|set-location)\s+(?:"[^"\r\n`$]+"|'[^'\r\n]+'|[^\s"'&|;`$]+)$/i
+const ENV_ASSIGNMENT_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\r\n`$]*"|'[^'\r\n]*'|[^\s"'&|;`$]*)\s+)+/
+
+/**
+ * 影子评分和采纳追踪只认实际执行的验证器；查询命令、通用脚本与可能掩盖退出码的复合命令不作证。
+ * 允许安全前缀：`cd <dir> && <verifier>`（仅单段切目录，禁止验证器后再拼命令）、
+ * 前置环境变量赋值（`NODE_ENV=test ...` / `cross-env ...`）及常见执行器包装（`npx` / `pnpm exec`）。
+ */
 export function isShadowVerifier(command) {
-  if (typeof command !== 'string' || /[;|&\r\n]/.test(command)) return false
-  const invocation = command.trim().replace(/^(?:npx|pnpm exec)\s+/i, '')
+  if (typeof command !== 'string') return false
+  if (/[;|`\r\n]|\$\(/.test(command)) return false
+  let target = command.trim()
+  if (target === '') return false
+  if (target.includes('&&')) {
+    const parts = target.split('&&')
+    if (parts.length !== 2) return false
+    if (!SAFE_DIR_SWITCH_RE.test(parts[0].trim())) return false
+    target = parts[1].trim()
+  }
+  if (target.includes('&')) return false
+  target = target.replace(/^cross-env\s+/i, '')
+  target = target.replace(ENV_ASSIGNMENT_RE, '')
+  const invocation = target.replace(/^(?:npx|pnpm exec|npm exec\s+--|uv run|poetry run)\s+/i, '')
   return invocation.search(VERIFICATION_CMD_RE) === 0
 }
 

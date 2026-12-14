@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { requestAdvisor } from '../src/advisor-client.js'
 import { normalizeConfig } from '../src/config.js'
 import {
   extractDefaultMaxTokens,
@@ -12,8 +13,9 @@ import {
 } from '../src/context-budget.js'
 import { readModelMetadata } from '../src/dsh-go/model-catalog.js'
 import { buildEvidenceInventory } from '../src/evidence-inventory.js'
-import { prepareAdvisorOutbound } from '../src/outbound.js'
+import { applyEditedPayload, prepareAdvisorOutbound } from '../src/outbound.js'
 import { createRuntime } from '../src/runtime.js'
+import { isShadowVerifier } from '../src/stuck-detector.js'
 import { createTool } from '../src/tool.js'
 
 const normalized = raw => normalizeConfig(raw).config
@@ -345,4 +347,115 @@ test('tool 通道端到端：通过 resolveModelInfo 激活思考 maxTokens=1638
   assert.equal(truncRes.outputTruncation?.maxOutputTokens, 16_384)
   assert.equal(truncRes.outputTruncation?.collectedChars, 0)
   assert.match(truncRes.failureText ?? '', /maxTokens=16384/)
+})
+
+test('isShadowVerifier 兼容安全前置 cd && 与环境变量赋值，同时继续拒绝掩盖退出码的复合命令', () => {
+  // 允许的安全形式
+  for (const cmd of [
+    'npm test',
+    'cd consult-advisor && npm test',
+    'cd /d "C:/repo/my app" && pytest -q',
+    'pushd sub && node --test tests/a.test.js',
+    'NODE_ENV=test node --test',
+    'CI=1 PYTHONPATH=. python -m pytest',
+    'cd packages/core && NODE_ENV=test pnpm test',
+    'cross-env NODE_ENV=test vitest run',
+    'py -3.12 -m pytest',
+    'uv run pytest',
+  ]) {
+    assert.equal(isShadowVerifier(cmd), true, `应识别安全验证命令：${cmd}`)
+  }
+  // 严禁的复合/旁路形式
+  for (const cmd of [
+    'npm test || true',
+    'npm test && echo ok',
+    'npm test; echo ok',
+    'npm test | head -n 5',
+    'cd a && cd b && npm test',
+    'cd a && echo done',
+    'echo hi && npm test',
+    '$(npm test)',
+    'npm test &',
+    'npm test\necho ok',
+  ]) {
+    assert.equal(isShadowVerifier(cmd), false, `应拒绝非安全验证命令：${cmd}`)
+  }
+})
+
+test('advisor-client: collection_limit 与 sawToolCall 均主动 abort 上游信号且保留已收正文/用量', async () => {
+  let upstreamAbortedOnOverflow = false
+  let abortReasonOnOverflow
+  const ctxOverflow = {
+    llm: {
+      async prepareCall(opts) {
+        return {
+          config: opts,
+          stream(req) {
+            req.signal.addEventListener('abort', () => {
+              upstreamAbortedOnOverflow = true
+              abortReasonOnOverflow = req.signal.reason
+            })
+            return (async function* () {
+              yield { type: 'usage', usage: { inputTokens: 1000, outputTokens: 500, totalTokens: 1500 } }
+              yield { type: 'text-delta', index: 0, text: 'A'.repeat(70_000) }
+              if (req.signal.aborted) throw new Error('aborted by consumer')
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            })()
+          },
+        }
+      },
+    },
+  }
+  const caller = new AbortController()
+  const overflowRes = await requestAdvisor(ctxOverflow, {
+    provider: 'custom-claude',
+    model: 'claude-opus-5-5',
+    maxTokens: 4096,
+    payloadText: 'hello',
+    signal: caller.signal,
+  })
+  assert.equal(upstreamAbortedOnOverflow, true, '触发 collection_limit 必须主动 abort 上游流')
+  assert.equal(abortReasonOnOverflow, 'collection_limit')
+  assert.equal(overflowRes.status, 'ok')
+  assert.equal(overflowRes.truncated, true)
+  assert.equal(overflowRes.truncationReason, 'collection_limit')
+  assert.equal(overflowRes.text.length, 65_536)
+  assert.equal(overflowRes.usage?.totalTokens, 1500)
+
+  let upstreamAbortedOnTool = false
+  const ctxTool = {
+    llm: {
+      async prepareCall(opts) {
+        return {
+          config: opts,
+          stream(req) {
+            req.signal.addEventListener('abort', () => { upstreamAbortedOnTool = true })
+            return (async function* () {
+              yield { type: 'tool-call-start', index: 0, id: 'tc1', name: 'bash' }
+              if (req.signal.aborted) throw new Error('aborted by consumer')
+            })()
+          },
+        }
+      },
+    },
+  }
+  const toolRes = await requestAdvisor(ctxTool, {
+    provider: 'custom-claude',
+    model: 'claude-opus-5-5',
+    maxTokens: 4096,
+    payloadText: 'hello',
+    signal: caller.signal,
+  })
+  assert.equal(upstreamAbortedOnTool, true, '触发 sawToolCall 必须主动 abort 上游流')
+  assert.equal(toolRes.status, 'invalid_output')
+  assert.equal(toolRes.reason, 'advisor_emitted_tool_call')
+})
+
+test('applyEditedPayload 无尾注截断时严格扣除 marker 长度，最终字节不超过 maxBytes', () => {
+  const edited = '中'.repeat(500)
+  const res = applyEditedPayload(edited, { maxConversationBytes: 400, redactBeforeSend: false, secretPolicy: 'mask' })
+  assert.equal(res.blocked, false)
+  assert.equal(res.truncated, true)
+  assert.ok(Buffer.byteLength(res.text, 'utf8') <= 400, `最终外发字节 ${Buffer.byteLength(res.text, 'utf8')} 不得超过 400`)
+  assert.ok(res.text.includes('cut off here at the conversation size limit'))
 })
