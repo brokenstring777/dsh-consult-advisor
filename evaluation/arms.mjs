@@ -38,7 +38,20 @@ const arg = (name, fallback) => {
 }
 
 const REPO = resolve(arg('repo', '.'))
-const TASK_IDS = arg('tasks', 'P1,P2').split(',').map(s => s.trim()).filter(Boolean)
+const ONLY_CATEGORIES = arg('category', '').split(',').map(s => s.trim()).filter(Boolean)
+const ALL_TASKS = args.includes('--all-tasks')
+function resolveTaskIds() {
+  if (!ALL_TASKS && ONLY_CATEGORIES.length === 0) {
+    return arg('tasks', 'P1,P2').split(',').map(s => s.trim()).filter(Boolean)
+  }
+  const manifestPath = resolve(REPO, 'evaluation', 'tasks', 'manifest.json')
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const entries = Array.isArray(manifest?.tasks) ? manifest.tasks : []
+  const filtered = ALL_TASKS ? entries : entries.filter(item => ONLY_CATEGORIES.includes(item.category))
+  if (filtered.length === 0) throw new Error(`no tasks matched category=${ONLY_CATEGORIES.join(',')}`)
+  return filtered.map(item => item.id)
+}
+const TASK_IDS = resolveTaskIds()
 const OUT_PATH = resolve(arg('out', join(REPO, 'evaluation', 'arms-v1.jsonl')))
 const PROFILE = arg('profile', 'advisor-arm')
 const PROFILE_DIR = join(process.env.DSH_HOME ?? join(process.env.USERPROFILE, '.dsh'), 'profiles', PROFILE)
