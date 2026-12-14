@@ -18,3 +18,10 @@ description = "测试用合成凭据夹具（非真实密钥）"
 paths = [
   '''tests[\\/]fixtures[\\/]synthetic-secrets\.mjs''',
 ]
+
+[[allowlists]]
+description = "插件输出预算来源固定枚举字面量（非凭据，防 generic-api-key 误报）"
+regexTarget = "secret"
+regexes = [
+  '''^legacy_persisted_2048$''',
+]
