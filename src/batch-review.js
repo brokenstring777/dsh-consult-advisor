@@ -115,57 +115,95 @@ export function buildSynthesisPackage({
   if (missingRefs.length > 0) {
     summaryLines.push(`[Missing / uncovered evidence chunks: ${missingRefs.join(', ')}. Do NOT claim full coverage.]`)
   }
-  // 沿用原分配额度；浓缩时保留同批初判与末尾可能出现的撤回，不能静默报完整。
+  // 沿用原分配额度并计入实际协议头/槽位/note/批框架开销；浓缩时保留同批初判与末尾可能出现的撤回，绝不静默超预算或报完整。
+  const budgetLimit = effectiveConversationBytes ?? 120_000
   const taskBytes = (plan.taskMessages ?? []).reduce((s, m) => s + utf8Bytes(String(m?.content ?? '')) + 80, 0)
-  const roomForFindings = Math.max(2048, (effectiveConversationBytes ?? 120_000) - taskBytes - 2048)
-  const perBatchCap = Math.max(512, Math.floor(roomForFindings / Math.max(1, batchOutputs.length)))
-
-  let synthesisInputCondensed = false
-  // 先按原额度保留各批发现（含撤回和例外），只用剩余空间附上原稿。
-  let spareBytes = (effectiveConversationBytes ?? 120_000) - taskBytes - 2048
-  const synthMessages = [...(plan.taskMessages ?? [])]
+  const slotsBytes = Array.isArray(slots) ? slots.reduce((s, slot) => s + utf8Bytes(slot?.text ?? '') + 24, 0) : 0
+  const noteBytes = utf8Bytes(note ?? '') + 16
+  const headerOverheadBytes = utf8Bytes(summaryLines.join('\n')) + 320 + slotsBytes + noteBytes
+  const batchFramingBytes = batchOutputs.length * 140
+  const fixedOverheadBytes = taskBytes + headerOverheadBytes + batchFramingBytes
+  const sanitizedBodies = []
   for (const out of batchOutputs) {
-    const label = out.chunks.map(c => `${c.itemId}${c.field === 'args' ? '(args)' : ''}#${c.chunkIndex + 1}/${c.chunkCount}`).join(', ')
-    const statusFlags = []
-    if (out.truncated) statusFlags.push('[batch output truncated]')
-    if (out.incompleteOutput) statusFlags.push(`[batch output incomplete: ${out.outputIncompleteReason ?? 'unknown'}]`)
-    const flagSuffix = statusFlags.length > 0 ? ` ${statusFlags.join(' ')}` : ''
     const body = String(out.text ?? '').trim()
     if (secretPolicy === 'block' && scanHighConfidenceSecrets(body).length > 0) {
       return { blocked: true, payloadText: '', synthesisInputCondensed: false }
     }
-    const finding = fitBatchFinding(sanitizeText(body, { mask: true, scrub: redactBeforeSend !== false }), perBatchCap)
-    if (finding.truncated) synthesisInputCondensed = true
-    if (plan.sharedDraft) spareBytes -= utf8Bytes(escapeTranscriptBody(finding.text))
-    synthMessages.push({
-      role: 'batch_finding',
-      evidenceId: `B${out.batchIndex + 1}`,
-      evidenceKind: `untrusted batch finding (${label})${flagSuffix}`,
-      content: finding.text,
-    })
+    sanitizedBodies.push(sanitizeText(body, { mask: true, scrub: redactBeforeSend !== false }))
   }
 
-  const synthesisSawDraft = !!plan.sharedDraft && plan.sharedDraft.cost <= spareBytes
-  if (synthesisSawDraft) synthMessages.splice(plan.taskMessages.length, 0, plan.sharedDraft)
-  summaryLines.push(synthesisInputCondensed
-    ? 'Synthesize one review. Preserve withdrawals, exceptions and open questions. Do not infer across omitted text. Leave conflicts unresolved unless visible evidence settles them. Flag cross-chunk dependencies and judgments requiring full excerpts together.'
-    : 'Synthesize the per-batch findings below into one unified review. Resolve or explicitly call out conflicting findings, cross-chunk dependencies, and any unresolved questions. If a judgment requires inspecting multiple full excerpts together that were split across batches, state that limitation explicitly.')
-  const effectiveSlots = [
-    { name: 'synthesis-header', text: summaryLines.join('\n') },
-    ...(Array.isArray(slots) ? slots : []),
-  ]
-  const payloadText = renderConversation(
-    { messages: synthMessages, omitted: 0 },
-    phase,
-    note ?? '',
-    {
-      maxOutputTokens,
-      advisorMode,
-      privacyTier: privacyTier ?? 'full',
-      clippedMessages: 0,
-      slots: effectiveSlots,
-    },
-  )
+  const renderForCap = (perBatchCap, allowDraft) => {
+    let condensed = false
+    let spareBytes = budgetLimit - fixedOverheadBytes
+    const synthMessages = [...(plan.taskMessages ?? [])]
+    for (let idx = 0; idx < batchOutputs.length; idx += 1) {
+      const out = batchOutputs[idx]
+      const label = out.chunks.map(c => `${c.itemId}${c.field === 'args' ? '(args)' : ''}#${c.chunkIndex + 1}/${c.chunkCount}`).join(', ')
+      const statusFlags = []
+      if (out.truncated) statusFlags.push('[batch output truncated]')
+      if (out.incompleteOutput) statusFlags.push(`[batch output incomplete: ${out.outputIncompleteReason ?? 'unknown'}]`)
+      const flagSuffix = statusFlags.length > 0 ? ` ${statusFlags.join(' ')}` : ''
+      const finding = fitBatchFinding(sanitizedBodies[idx], perBatchCap)
+      if (finding.truncated) condensed = true
+      if (plan.sharedDraft) spareBytes -= utf8Bytes(escapeTranscriptBody(finding.text))
+      synthMessages.push({
+        role: 'batch_finding',
+        evidenceId: `B${out.batchIndex + 1}`,
+        evidenceKind: `untrusted batch finding (${label})${flagSuffix}`,
+        content: finding.text,
+      })
+    }
+    const sawDraft = allowDraft && !!plan.sharedDraft && plan.sharedDraft.cost <= spareBytes
+    if (sawDraft) synthMessages.splice(plan.taskMessages.length, 0, plan.sharedDraft)
+    const linesWithGuide = [
+      ...summaryLines,
+      condensed
+        ? 'Synthesize one review. Preserve withdrawals, exceptions and open questions. Do not infer across omitted text. Leave conflicts unresolved unless visible evidence settles them. Flag cross-chunk dependencies and judgments requiring full excerpts together.'
+        : 'Synthesize the per-batch findings below into one unified review. Resolve or explicitly call out conflicting findings, cross-chunk dependencies, and any unresolved questions. If a judgment requires inspecting multiple full excerpts together that were split across batches, state that limitation explicitly.',
+    ]
+    const effectiveSlots = [
+      { name: 'synthesis-header', text: linesWithGuide.join('\n') },
+      ...(Array.isArray(slots) ? slots : []),
+    ]
+    const text = renderConversation(
+      { messages: synthMessages, omitted: 0 },
+      phase,
+      note ?? '',
+      {
+        maxOutputTokens,
+        advisorMode,
+        privacyTier: privacyTier ?? 'full',
+        clippedMessages: 0,
+        slots: effectiveSlots,
+      },
+    )
+    return { text, condensed, sawDraft }
+  }
+
+  const roomForFindings = Math.max(256, Math.min(budgetLimit - taskBytes - 2048, budgetLimit - fixedOverheadBytes))
+  let currentCap = Math.max(128, Math.floor(roomForFindings / Math.max(1, batchOutputs.length)))
+  let attempt = renderForCap(currentCap, true)
+  // 渲染后按真实 UTF-8 字节复核：若转义/协议头导致综合载荷仍超预算，收缩每批上限并如实标 condensed。
+  if (utf8Bytes(attempt.text) > budgetLimit && batchOutputs.length > 0) {
+    if (attempt.sawDraft) {
+      attempt = renderForCap(currentCap, false)
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+      const renderedBytes = utf8Bytes(attempt.text)
+      if (renderedBytes <= budgetLimit) break
+      const overshoot = renderedBytes - budgetLimit
+      const reducePerBatch = Math.ceil((overshoot + 64) / batchOutputs.length)
+      const nextCap = Math.max(96, currentCap - reducePerBatch)
+      if (nextCap >= currentCap) {
+        attempt.condensed = true
+        break
+      }
+      currentCap = nextCap
+      attempt = renderForCap(currentCap, false)
+    }
+    if (utf8Bytes(attempt.text) > budgetLimit) attempt.condensed = true
+  }
+  const { text: payloadText, condensed: synthesisInputCondensed, sawDraft: synthesisSawDraft } = attempt
   if (secretPolicy === 'block' && scanHighConfidenceSecrets(payloadText).length > 0) {
     return { blocked: true, payloadText: '', synthesisInputCondensed }
   }
@@ -564,7 +602,7 @@ export async function executeMultiBatchReview(options) {
     }
   }
   const synthesisTruncated = synthesisOutputTruncated || synthesisInputCondensed
-  const synthesizedCleanly = !outputTruncated && !synthesisInputCondensed && !incompleteOutput
+  const synthesizedCleanly = !outputTruncated && !synthesisInputCondensed && !incompleteOutput && coverageCheck.missingRefs.length === 0
   const usage = sumDispatchUsage(dispatches)
   const totalPayloadBytes = totalPayloadSoFar()
 

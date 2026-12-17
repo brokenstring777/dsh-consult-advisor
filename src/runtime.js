@@ -1404,7 +1404,11 @@ export function createRuntime(options = {}) {
       if (!entry) return { id: '', recorded: false }
       const result = insights?.recordIgnore?.(entry)
       return result && typeof result === 'object'
-        ? { id: result.id ?? '', recorded: result.recorded === true }
+        ? {
+          id: result.id ?? '',
+          recorded: result.recorded === true,
+          ...(typeof result.reason === 'string' && result.reason !== '' ? { reason: result.reason } : {}),
+        }
         : { id: '', recorded: false }
     },
 

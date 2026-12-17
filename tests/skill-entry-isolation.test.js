@@ -69,6 +69,10 @@ async function loadHostSkills() {
 function fakeSkillCtx(warnings) {
   return {
     get: () => undefined,
+    // 当前宿主 FileSystemSkillProvider 构造器会注册 execHosts 注入与清理副作用；
+    // 离线测试注入空实现，让它回退到本地文件扫描路径。
+    inject: () => {},
+    effect: () => {},
     logger: {
       warn: message => warnings.push(String(message)),
       info: () => {},

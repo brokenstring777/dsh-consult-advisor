@@ -109,6 +109,12 @@ export function handleReviewAction(deps, body) {
     return { ok: false, status: 'unavailable', reason: 'ignore_not_recorded' }
   }
   if (result.recorded !== true) {
+    if (result.reason === 'unknown_decision_id') {
+      return { ok: false, status: 'not_found', reason: 'unknown_decision_id' }
+    }
+    if (result.reason === 'already_ignored') {
+      return { ok: true, status: 'already_ignored', id: result.id }
+    }
     // 决策日志关着：用户动作本身生效（界面已标记为忽略），但没有落盘。
     return { ok: true, status: 'not_recorded', id: result.id, reason: 'decision_log_disabled' }
   }
@@ -169,7 +175,8 @@ export function registerReviewActionRoute(ctx, deps, options = {}) {
             return
           }
           const result = handleReviewAction(deps, body)
-          sendJson(res, result.ok ? 200 : 400, result)
+          const httpStatus = result.ok ? 200 : (result.status === 'not_found' ? 404 : 400)
+          sendJson(res, httpStatus, result)
         },
       })
     })
