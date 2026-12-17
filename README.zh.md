@@ -40,6 +40,8 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **DSH 桌面端与手机端共用** | 桌面胶囊/设置页 + DSH Go 原生卡片与选模面板 | [DSH Go 手机端](#dsh-go-手机端) |
 | **外发脱敏、凭据拦截与预览确认** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [数据与隐私](#数据与隐私) |
 
+> **与 DSH 0.3 内置能力的定位边界**：本插件专注**独立第二模型书面核对**（只读上下文、零工具、不审批或拦截工具动作），与宿主侧的动作审批实验插件（如 `dsh-experimental-auto-review`）和全局执行时间线（`dsh-timeline`）职责正交、互不替代。
+
 ## 安装
 
 ### 方式一：npm（推荐）
@@ -101,7 +103,7 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 - **配置**（**尚未暴露到设置页**，只能靠默认值与 profile patch 生效）：`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。
 - **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
-状态：0.11.4 已就绪（0.11.0 新增动态上下文预算、证据覆盖、受控多批审阅与输出截断治理；0.11.1 补齐长会话自适应覆盖、S 影子评分、细化行为证据采纳、反过纠策略与五臂评测底座；0.11.2 根治思考模型输出截断与硬编码预算钳制，补齐短追问有界历史必要集保护、流式超限主动中止、预发发布隔离守卫与能力 B 盲审离线评测脚手架；0.11.3 完成插件/宿主输出完整性收口：补齐 7 类输出终态分类与有正文失败保留、本地响应逐字节核算、持久化 maxOutputTokens 预算来源与只读迁移提示、DSH 宿主修剪可见性与恢复锚点及最小白名单诊断字段；0.11.4 清零 CT-06 独立审查全部 7 项 P1 与高价值 P2 缺陷：补齐残缺盲审零风险显式告警、结构化盲审字节裁剪记账、宿主修剪替换去重与尾锚点防伪造、antigravity 零观测丢弃守卫及输入预算硬顶钳制）。
+状态：0.12.0（支持 DSH 0.3.0-rc.3；DSH 0.2.x 用户请留在 0.11.4；包含 0.11.4 全量 CT-06 输出完整性修复与 0.3 适配改动）。
 
 ## 三档协作模式
 

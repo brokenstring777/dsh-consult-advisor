@@ -43,9 +43,8 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
       }
     },
   })
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return {
           ok: true,
           value: {
@@ -63,10 +62,10 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
             ],
           },
         }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, fn) => fn(),
     register: (meta, component) => {
@@ -216,19 +215,18 @@ test('slots 先于 configForms/remote 就绪时，晚到服务仍能驱动模型
       subscribe: () => () => {},
     }),
   })
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return {
           ok: true,
           value: {
             groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }] }],
           },
         }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
 
   tree = harness.rerender()
   await flush()
@@ -247,14 +245,13 @@ test('modelCatalog 返回错误时显示读取失败而非空目录', async () =
   const ctx = createCordisLikeCtx()
   const registrations = []
 
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return { ok: false, error: { code: 'INTERNAL', message: 'boom' } }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, fn) => fn(),
     register: (meta, component) => {
@@ -277,6 +274,458 @@ test('modelCatalog 返回错误时显示读取失败而非空目录', async () =
   const texts = collectText(tree)
   assert.ok(texts.includes('读取模型目录失败。'), `expected failure message, got ${JSON.stringify(texts)}`)
   assert.ok(!texts.includes('没有可用的模型目录。'))
+  harness.unmount()
+  ctx.dispose()
+})
+
+/**
+ * 打开胶囊里的「选择顾问模型」面板并把面板文本取回来。
+ *
+ * @param {object} harness 假 React 驱动器。
+ * @param {object} tree 当前组件树。
+ * @returns {Promise<string[]>} 面板上的文本片段。
+ */
+async function openModelPickerTexts(harness, tree) {
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
+  tree = harness.rerender()
+  await flush()
+  tree = harness.rerender()
+  return collectText(tree)
+}
+
+test('目录读取的四态可区分：有数据 / 真实空目录 / 服务未就绪 / 调用异常失败', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const load = mod.__catalog.loadCatalogFromRemote
+
+  // 1) 有数据
+  const withData = await load({
+    models: {
+      async catalog() {
+        return { ok: true, value: { groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Neon' }] }], failures: [] } }
+      },
+    },
+  })
+  assert.equal(withData.error, undefined, '有数据不应带错误标记')
+  assert.equal(withData.groups.length, 1)
+
+  // 2) 真实空目录（目录确实没有模型，且没有 provider 失败）
+  const empty = await load({
+    models: {
+      async catalog() {
+        return { ok: true, value: { groups: [], failures: [] } }
+      },
+    },
+  })
+  assert.equal(empty.error, undefined, '真实空目录不应报失败')
+  assert.equal(empty.groups.length, 0)
+
+  // 3) 服务未就绪：没有 models 命名空间（只有旧的 session 接口）
+  const notReady = await load({ session: { async modelCatalog() { return { ok: true, value: { groups: [] } } } } })
+  assert.equal(notReady.error, 'no_remote', '缺少 models 命名空间应判服务未就绪')
+  assert.equal(notReady.groups.length, 0)
+
+  // 4) 调用异常失败：宿主返回 ok:false
+  const failed = await load({ models: { async catalog() { return { ok: false, error: { code: 'INTERNAL', message: 'boom' } } } } })
+  assert.equal(failed.error, 'catalog_failed')
+
+  // 5) 调用异常失败：调用抛错
+  const threw = await load({ models: { async catalog() { throw new Error('boom') } } })
+  assert.equal(threw.error, 'catalog_failed')
+
+  // 6) 调用异常失败：载荷结构非法
+  const malformed = await load({ models: { async catalog() { return { ok: true, value: { groups: 'not-an-array' } } } } })
+  assert.equal(malformed.error, 'catalog_failed')
+
+  // 7) 调用异常失败：所有 provider 都失败（空目录 + 有 failures）
+  const allFailed = await load({
+    models: {
+      async catalog() {
+        return { ok: true, value: { groups: [], failures: [{ id: 'antigravity', name: 'Antigravity', message: 'boom' }] } }
+      },
+    },
+  })
+  assert.equal(allFailed.error, 'catalog_failed', '全 provider 失败不应被当成空目录')
+
+  // 8) 部分 provider 失败但仍有可用模型 → 仍是有数据
+  const partly = await load({
+    models: {
+      async catalog() {
+        return {
+          ok: true,
+          value: {
+            groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Neon' }] }],
+            failures: [{ id: 'broken', name: 'Broken', message: 'boom' }],
+          },
+        }
+      },
+    },
+  })
+  assert.equal(partly.error, undefined, '个别 provider 失败不应报整体失败')
+  assert.equal(partly.groups.length, 1)
+
+  harness.unmount()
+})
+
+test('models 命名空间缺失（服务未就绪）时先读取中、超时后显示服务未就绪而非读取失败', async () => {
+  const harness = createReactHarness()
+  const scheduled = []
+  const mod = loadClientModule(harness.react, {
+    setTimeout(fn, delay) {
+      const handle = { fn, delay, cleared: false, unref() {} }
+      scheduled.push(handle)
+      return handle
+    },
+    clearTimeout(handle) {
+      if (handle) handle.cleared = true
+    },
+  })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  // 只有旧的 `remote.session.modelCatalog()`：0.3 已把它从 session 命名空间移除，
+  // 插件必须把「服务未就绪」与「读取失败」区分开，且不得回退调用旧接口。
+  ctx.provide('remote', {
+    session: {
+      async modelCatalog() {
+        return { ok: true, value: { groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Neon' }] }] } }
+      },
+    },
+  })
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  mod.apply(ctx)
+  assert.equal(scheduled.length, 1, '缺少 models 命名空间时应启动等待收口计时器')
+  const waitTimer = scheduled[0]
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  assert.ok(capsuleReg, '客户端在缺少 models 命名空间时仍应挂载')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const pendingTexts = await openModelPickerTexts(harness, tree)
+  assert.ok(pendingTexts.includes('读取中…'), `等待窗口内应显示读取中, got ${JSON.stringify(pendingTexts)}`)
+
+  // 模拟等待窗口到期：应调用 loadCatalog 并收口为「服务未就绪」，而非「读取失败」。
+  waitTimer.fn()
+  tree = harness.rerender()
+  await flush()
+  tree = harness.rerender()
+  const texts = collectText(tree)
+  assert.ok(texts.includes('模型目录服务尚未就绪。'), `超时后应显示服务未就绪文案, got ${JSON.stringify(texts)}`)
+  assert.ok(!texts.includes('读取模型目录失败。'), `服务未就绪不应报读取失败, got ${JSON.stringify(texts)}`)
+  assert.ok(!texts.includes('Gemini 4 Neon'), '旧 session 接口不应再被使用')
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('仅通过聚合 remote.models 提供目录时立即就绪且无需等待计时器', async () => {
+  const harness = createReactHarness()
+  const scheduled = []
+  const mod = loadClientModule(harness.react, {
+    setTimeout(fn, delay) {
+      const handle = { fn, delay, cleared: false, unref() {} }
+      scheduled.push(handle)
+      return handle
+    },
+    clearTimeout(handle) {
+      if (handle) handle.cleared = true
+    },
+  })
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  // 只注入聚合 `remote`（自带 models.catalog），未单独注入 `remote.models` 键。
+  ctx.provide('remote', {
+    models: {
+      async catalog() {
+        return { ok: true, value: { groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }] } }
+      },
+    },
+  })
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  mod.apply(ctx)
+
+  assert.equal(scheduled.length, 0, '聚合 remote.models 已就绪时不应再启动等待计时器')
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const texts = await openModelPickerTexts(harness, tree)
+  assert.ok(texts.includes('Gemini 4 Neon'), `仅聚合 remote.models 时应立即拉到模型, got ${JSON.stringify(texts)}`)
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('Cordis 4.2 严格 Proxy 回归：仅 inject ["remote"] 读 .models 会抛错，必须经 ["remote","remote.models"] 安全读取且不炸崩胶囊与设置页', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const registrations = []
+
+  const realModels = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }],
+        },
+      }
+    },
+  }
+
+  // 模拟真实 DSH 0.3 / Cordis 4.2 的严格依赖代理：
+  // 只有当 inject 同时声明了 'remote' 与 'remote.models'，scope.remote.models 才允许读取；
+  // 仅声明 ['remote'] 时读取 .models 会同步抛出 cannot get property "remote.models" without inject。
+  const strictRemoteFor = deps => new Proxy({}, {
+    get(_target, prop) {
+      if (prop === 'models') {
+        if (!deps.includes('remote.models')) {
+          throw new Error('cannot get property "remote.models" without inject')
+        }
+        return realModels
+      }
+      return undefined
+    },
+  })
+
+  const disposers = []
+  const strictCtx = {
+    inject(deps, cb) {
+      const scope = {
+        effect(fn) {
+          const cleanup = fn()
+          if (typeof cleanup === 'function') disposers.push(cleanup)
+          return cleanup ?? (() => {})
+        },
+      }
+      if (deps.includes('remote')) {
+        scope.remote = strictRemoteFor(deps)
+      }
+      if (deps.includes('slots')) {
+        scope.slots = {
+          inject: (_name, fn) => fn(),
+          register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+        }
+      }
+      if (deps.includes('locale')) {
+        scope.locale = { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} }
+      }
+      if (deps.includes('configForms')) {
+        scope.configForms = {
+          get: () => ({
+            getSnapshot: () => ({ status: 'ready', writable: true, value: { enabled: true, provider: '', model: '' } }),
+            subscribe: () => () => {},
+            mutate: async () => true,
+          }),
+        }
+      }
+      if (deps.every(d => d === 'remote' || d === 'remote.models' || d === 'slots' || d === 'locale' || d === 'configForms')) {
+        cb(scope)
+      }
+    },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+      return cleanup ?? (() => {})
+    },
+    dispose() {
+      for (const fn of disposers.splice(0)) fn()
+    },
+  }
+
+  mod.apply(strictCtx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  assert.ok(capsuleReg, '严格 Proxy 下胶囊应正常注册')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const texts = await openModelPickerTexts(harness, tree)
+  assert.ok(texts.includes('Gemini 4 Neon'), `严格 Proxy 下胶囊应正常拉到模型目录, got ${JSON.stringify(texts)}`)
+
+  harness.unmount()
+
+  const settingsReg = registrations.find(r => r.meta.name === 'settings.section')
+  assert.ok(settingsReg, '严格 Proxy 下设置页应正常注册')
+  let sTree = harness.render(settingsReg.component, {})
+  await flush()
+  sTree = harness.rerender()
+  const sTexts = collectText(sTree)
+  assert.ok(sTexts.includes('顾问模型') && sTexts.includes('选择模型'), `严格 Proxy 下设置页应正常渲染不白屏, got ${JSON.stringify(sTexts)}`)
+
+  harness.unmount()
+  strictCtx.dispose()
+})
+
+test('等待 models 命名空间期间卸载插件会清理等待计时器', async () => {
+  const harness = createReactHarness()
+  const scheduled = []
+  const mod = loadClientModule(harness.react, {
+    setTimeout(fn, delay) {
+      const handle = { fn, delay, cleared: false, unref() {} }
+      scheduled.push(handle)
+      return handle
+    },
+    clearTimeout(handle) {
+      if (handle) handle.cleared = true
+    },
+  })
+  const ctx = createCordisLikeCtx()
+  mod.apply(ctx)
+  assert.equal(scheduled.length, 1, '未注入 models 命名空间时应注册等待计时器')
+  assert.equal(scheduled[0].cleared, false)
+
+  ctx.dispose()
+  assert.equal(scheduled[0].cleared, true, '卸载插件时必须 clearTimeout 防止残留计时器')
+  harness.unmount()
+})
+
+test('目录为空是真实空目录，与读取失败分别呈现', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  const modelsNamespace = {
+    async catalog() {
+      return { ok: true, value: { groups: [], failures: [], default: {}, routableProviders: [] } }
+    },
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  mod.apply(ctx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const texts = await openModelPickerTexts(harness, tree)
+  assert.ok(texts.includes('没有可用的模型目录。'), `真实空目录应显示空目录文案, got ${JSON.stringify(texts)}`)
+  assert.ok(!texts.includes('读取模型目录失败。'), `真实空目录不应报读取失败, got ${JSON.stringify(texts)}`)
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('所有 provider 都读取失败时按读取失败呈现，不当成空目录', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  const modelsNamespace = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [],
+          failures: [{ id: 'antigravity', name: 'Antigravity', message: 'boom' }],
+          default: {},
+          routableProviders: [],
+        },
+      }
+    },
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  mod.apply(ctx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const texts = await openModelPickerTexts(harness, tree)
+  assert.ok(texts.includes('读取模型目录失败。'), `全 provider 失败应报读取失败, got ${JSON.stringify(texts)}`)
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('部分 provider 失败但仍有可用模型时照常显示模型', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  const modelsNamespace = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }],
+          failures: [{ id: 'broken', name: 'Broken', message: 'boom' }],
+          default: {},
+          routableProviders: ['antigravity'],
+        },
+      }
+    },
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  mod.apply(ctx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  const texts = await openModelPickerTexts(harness, tree)
+  assert.ok(texts.includes('Gemini 4 Neon'), `可用模型应照常显示, got ${JSON.stringify(texts)}`)
+  assert.ok(!texts.includes('读取模型目录失败。'), '个别 provider 失败不应报整体读取失败')
+  harness.unmount()
+  ctx.dispose()
+})
+
+test('models 命名空间晚到时自动重拉目录', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
+  })
+
+  mod.apply(ctx)
+
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  assert.ok(capsuleReg, '客户端应挂载')
+  let tree = harness.render(capsuleReg.component, { locked: false })
+  tree = harness.rerender()
+  const before = collectText(tree)
+  assert.ok(!before.includes('Gemini 4 Neon'), '命名空间未到时不应显示模型')
+
+  // 命名空间后来才挂上。
+  const modelsNamespace = {
+    async catalog() {
+      return { ok: true, value: { groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }] } }
+    },
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
+
+  tree = harness.rerender()
+  await flush()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
+  tree = harness.rerender()
+  await flush()
+  tree = harness.rerender()
+
+  const texts = collectText(tree)
+  assert.ok(texts.includes('Gemini 4 Neon'), `命名空间晚到后应显示模型, got ${JSON.stringify(texts)}`)
   harness.unmount()
   ctx.dispose()
 })
@@ -358,9 +807,8 @@ test('胶囊面板支持按提供方分组、搜索过滤、思考深度、策�
       },
     }),
   })
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return {
           ok: true,
           value: {
@@ -389,10 +837,10 @@ test('胶囊面板支持按提供方分组、搜索过滤、思考深度、策�
             ],
           },
         }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, fn) => fn(),
     register: (meta, component) => {
@@ -566,9 +1014,8 @@ test('设置页支持测活按钮、三档策略切换与指定主模型多选',
       },
     }),
   })
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return {
           ok: true,
           value: {
@@ -578,10 +1025,10 @@ test('设置页支持测活按钮、三档策略切换与指定主模型多选',
             ],
           },
         }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, fn) => fn(),
     register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
@@ -712,8 +1159,9 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   mod.apply(ctx)
   ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
   ctx.provide('configForms', { get: () => form })
-  ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
-  ctx.provide('remote.session', {})
+  const modelsNamespace = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, cb) => cb(),
     register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
@@ -864,9 +1312,8 @@ test('胶囊浮层支持就地测活（含 AUX_DISABLED 提示）、主模型白
       },
     }),
   })
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return {
           ok: true,
           value: {
@@ -876,10 +1323,10 @@ test('胶囊浮层支持就地测活（含 AUX_DISABLED 提示）、主模型白
             ],
           },
         }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, fn) => fn(),
     register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
@@ -1279,17 +1726,16 @@ test('桌面端胶囊：交付前审阅开关可切换并写入 finalReview=fals
       }
     },
   })
-  ctx.provide('remote', {
-    session: {
-      async modelCatalog() {
+  const modelsNamespace = {
+    async catalog() {
         return {
           ok: true,
           value: { groups: [{ id: 'antigravity', name: 'Antigravity', models: [{ id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen Medium' }] }] },
         }
-      },
     },
-  })
-  ctx.provide('remote.session', {})
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, fn) => fn(),
     register: (meta, component) => {
@@ -1519,8 +1965,9 @@ test('设置页统计面板：跨重启 0 次调用但每日预算已超限时�
   mod.apply(ctx)
   ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
   ctx.provide('configForms', { get: () => form })
-  ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
-  ctx.provide('remote.session', {})
+  const modelsNamespace = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, cb) => cb(),
     register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
@@ -1583,8 +2030,9 @@ test('设置页统计卡在总调用为 0 但有首个在途请求时也展示�
   mod.apply(ctx)
   ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
   ctx.provide('configForms', { get: () => form })
-  ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
-  ctx.provide('remote.session', {})
+  const modelsNamespace = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
   ctx.provide('slots', {
     inject: (_name, cb) => cb(),
     register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
@@ -1633,8 +2081,8 @@ test('安全审查回归 #14 & #5：设置页 confirmBeforeSend=false 静默外�
     mod.apply(ctx)
     ctx.provide('locale', { getSnapshot: () => ({ active: locale }), subscribe: () => () => {} })
     ctx.provide('configForms', { get: () => form })
-    ctx.provide('remote', { session: { modelCatalog: async () => ({ ok: true, value: { groups: [] } }) } })
-    ctx.provide('remote.session', {})
+    ctx.provide('remote', { models: { catalog: async () => ({ ok: true, value: { groups: [] } }) } })
+    ctx.provide('remote.models', {})
     ctx.provide('slots', {
       inject: (_name, cb) => cb(),
       register: (meta, component) => { registrations.push({ meta, component }); return () => {} },

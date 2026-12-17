@@ -598,14 +598,17 @@ test('跨通道：用户在工具确认卡上明确「不发」后，同一任�
   }
   feed()
 
-  // 1) 工具通道：用户在确认卡上选「不发送」。
-  const result = await createTool(ctx, deps.readConfig, runtime).execute({ phase: 'solve' }, payload)
+  // 1) 工具通道（非 proactive 策略）：用户在确认卡上选「不发送」。
+  const toolConfig = { ...config, strategy: 'minimax' }
+  const result = await createTool(ctx, () => toolConfig, runtime).execute({ phase: 'solve' }, payload)
   assert.equal(result.status, 'not_confirmed')
   assert.equal(asks.length, 1)
   assert.equal(sent.length, 0, '未确认不得外发')
   assert.equal(runtime.autoChannelDeclined(session), true, '拒发按任务记下，跨通道生效')
 
-  // 2) 同一任务里巡检到点：不跨通道重弹同一请求，连确认卡都不弹。
+  // 2) 同一任务里切到 proactive 且巡检到点：不跨通道重弹同一请求，连确认卡都不弹。
+  runtime.syncStrategy(session, 'proactive')
+  runtime.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
   const decision = await createProactivePreStep(deps)(payload, async () => ({ kind: 'enter', messages: [] }))
   assert.equal(asks.length, 1, '巡检不再弹确认卡')
   assert.equal(sent.length, 0, '巡检不再外发')

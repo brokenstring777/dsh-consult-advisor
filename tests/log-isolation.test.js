@@ -29,6 +29,8 @@ import { decisionsPath } from '../src/decision-log.js'
 const APPLYING_TEST_FILES = [
   'upgrade.test.js',
   'plugin.test.js',
+  'tool-visibility.test.js',
+  'dsh03-events-and-prompt.test.js',
   'dsh-go.test.js',
   'stuck-detector.test.js',
 ]

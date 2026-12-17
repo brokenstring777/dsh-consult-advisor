@@ -33,6 +33,7 @@ export function loadClientModule(react, extraGlobals = {}) {
     String,
     JSON,
     setTimeout,
+    clearTimeout,
     window: {
       __ModuleLoader__: {
         load(entry) { loaded = entry },
@@ -87,6 +88,11 @@ export function createCordisLikeCtx() {
       const waiter = { deps, cb, active: false }
       waiters.push(waiter)
       trySatisfy(waiter)
+    },
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') disposers.push(cleanup)
+      return cleanup ?? (() => {})
     },
     dispose() {
       for (const cleanup of disposers.splice(0)) cleanup()

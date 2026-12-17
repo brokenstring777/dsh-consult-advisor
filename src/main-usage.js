@@ -278,8 +278,14 @@ export function readMainUsage(ctx, session) {
     return undefined
   }
   if (projections === undefined || projections === null) return undefined
+  // DSH 0.3.0-rc.1 起正式 API 为 getProjections(session, keys)，
+  // snapshot(session, keys) 为 @deprecated 等价别名；优先走新接口，旧宿主回退 snapshot。
+  const read = typeof projections.getProjections === 'function'
+    ? projections.getProjections
+    : projections.snapshot
+  if (typeof read !== 'function') return undefined
   try {
-    const snapshot = projections.snapshot(session, ['tokenUsage'])
+    const snapshot = read.call(projections, session, ['tokenUsage'])
     const values = snapshot?.values
     return normalizeMainUsage(values?.tokenUsage)
   } catch {
