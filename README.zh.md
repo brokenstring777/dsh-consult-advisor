@@ -4,7 +4,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0--0-blue)](package.json)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0--0-blue)](package.json)
 
 > **给你的主模型配一位只读、零权限、关键时刻才开口的独立顾问。**
 > 主模型干活时，第二模型会在卡壳节点与回合收尾复核对话上下文与工具参数（受字节预算裁剪，`compact` 模式下压缩早期只读输出）；真有硬伤才打回补充或改写，判断无必改硬伤（`NO_CONCERNS`）时默认静默。对齐 [MiniMax Code 顾问模式](https://code.minimax.cn/docs/code/agents/advisor)，并扩展至多场景疑难会诊与主动巡检。
@@ -79,6 +79,13 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 社区索引同样在收录中：[开放插件市场](https://dshopen.org/zh/)（收录申请已提交）、
 [DSH Marketplace](https://dshmarketplace.dev/zh/)（按 `dsh-plugin` topic 自动收录，npm 包发布后出现在列表里）、
 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)（收录 PR 已提交）。
+
+### 宿主兼容性与验证范围
+
+- 要求 **DSH `>=0.3.0-rc.1 <0.4.0-0`**；已在隔离环境对 **DSH 0.3.0-rc.3** 实测（安装/加载、确认卡拒绝与超时零派发、minimax/breakthrough/proactive 三档策略、显式 audit 确认、卸载无残留）。
+- **DSH 0.2.x 用户请留在 0.11.x 线**（最后一个兼容 0.2.x 的版本为 `0.11.4`）；`0.12.0` 是 DSH 0.3.x 线的首个正式版。
+- `finalReview` 转录字节扩至 **320,000 字节仅在**模型窗口已核实且未显式设置 `maxConversationBytes` 上限时生效；显式上限（含 `120000`）始终为硬顶，`proactive` 或未知窗口仍为 `120,000` 字节。
+- 验证范围：已在已见开发题与隔离 0.3.0-rc.3 宿主上验证；未见题未测试，不宣称正式净收益；不宣称省 token/省钱、绝对安全或保证不截断。
 
 ## 三条入口，同一份活配置
 

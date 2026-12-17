@@ -4,7 +4,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0--0-blue)](package.json)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0--0-blue)](package.json)
 
 > **Give your main model an independent, read-only second opinion — with zero execution rights and silence by default.**
 > While your main model works, a second model reviews conversation context and tool arguments at key checkpoints and at turn end (subject to byte-budget trimming and `compact` compression of early read-only output). It only interrupts to trigger a follow-up or rewrite when something actually needs fixing (`NO_CONCERNS` stays silent by default). Aligned with [MiniMax Code advisor mode](https://code.minimax.cn/docs/code/agents/advisor) and extended to multi-domain hard-case consultation and proactive patrol.
@@ -77,6 +77,13 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 In DSH: **Plugins → Experimental plugins → Custom plugin market**, turn the switch on, then go to **Discover → Add index source** and paste the URL above.
 
 Community indexes are also being updated: [Open Plugin Market](https://dshopen.org/en/), [DSH Marketplace](https://dshmarketplace.dev/) (auto-listed via the `dsh-plugin` topic), and [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
+
+### Host compatibility and validation scope
+
+- Requires **DSH `>=0.3.0-rc.1 <0.4.0-0`**; verified on **DSH 0.3.0-rc.3** in an isolated environment (install/load, confirmation-card decline and timeout with zero dispatch, minimax/breakthrough/proactive strategies, explicit audit confirmation, and uninstall with no residue).
+- **DSH 0.2.x users should stay on the 0.11.x line** (the last 0.2.x-compatible release is `0.11.4`). `0.12.0` is the first stable release on the DSH 0.3.x line.
+- `finalReview` transcript bytes expand to **320,000 bytes only when** the model window is verified and no explicit `maxConversationBytes` cap is set; explicit caps (including `120000`) remain hard limits, and `proactive` or unknown windows stay at `120,000` bytes.
+- Validation scope: checks were run on seen development tasks and in the isolated 0.3.0-rc.3 host; unseen tasks were not tested, and no formal net-gain claim is made. The plugin does not claim token/money savings, absolute security, or guaranteed non-truncation.
 
 ## Three entry points, one live config
 
