@@ -134,8 +134,12 @@ export function renderAdvisorStatus(state, isDefault = true) {
       channel: 'tool',
     })
     const hintSuffix = budgetMeta.source === 'legacy_persisted_2048'
-      ? '; legacy persisted cap — remove maxOutputTokens to use dynamic defaults'
-      : '; config baseline (route capacity applied per call)'
+      ? (budgetMeta.explicitBelowDynamic && budgetMeta.dynamicCandidate > budgetMeta.maxTokens
+        ? `; legacy persisted cap (dynamic target ${budgetMeta.dynamicCandidate}) — remove maxOutputTokens to use dynamic defaults`
+        : '; legacy persisted cap — remove maxOutputTokens to use dynamic defaults')
+      : (budgetMeta.explicitBelowDynamic && budgetMeta.dynamicCandidate > budgetMeta.maxTokens
+        ? `; explicit cap below dynamic target ${budgetMeta.dynamicCandidate} for reasoning — raise or remove maxOutputTokens`
+        : '; config baseline (route capacity applied per call)')
     effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (${budgetMeta.source}${hintSuffix})`)
   }
   if (effectiveParts.length > 0) {

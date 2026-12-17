@@ -833,6 +833,12 @@ export function createTool(
         const effectiveProvider = response.fallbackUsed?.provider ?? sessionRoute.provider
         const resolvedMaxOutputTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
         const resolvedMaxOutputTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
+        const resolvedExplicitBelowDynamic = typeof effectiveReq.explicitBelowDynamic === 'boolean'
+          ? effectiveReq.explicitBelowDynamic
+          : primaryOutputBudget.explicitBelowDynamic === true
+        const resolvedDynamicCandidate = Number.isSafeInteger(effectiveReq.dynamicCandidate) && effectiveReq.dynamicCandidate > 0
+          ? effectiveReq.dynamicCandidate
+          : primaryOutputBudget.dynamicCandidate
         // 多批模式下各 chunk 已独立记过单次账，最终记录只计入综合那一次的物理派发与用量，绝不双计 token。
         const recordDispatched = batchOutcome !== undefined
           ? batchOutcome.synthesisDispatch?.dispatched === true
@@ -892,8 +898,11 @@ export function createTool(
             maxResponseBytes: config.maxResponseBytes,
             hostVisibility: 'not_delivered',
           })
+          const maxTokensHint = resolvedExplicitBelowDynamic && resolvedDynamicCandidate > resolvedMaxOutputTokens
+            ? `当前显式输出上限 maxTokens=${resolvedMaxOutputTokens}（来源=${resolvedMaxOutputTokensSource}）低于当前推理动态推荐值 ${resolvedDynamicCandidate}，思考过程可能占满额度，建议调大至 >=${resolvedDynamicCandidate} 或移除显式 maxOutputTokens 以启用动态预算`
+            : `当前输出上限 maxTokens=${resolvedMaxOutputTokens}，来源=${resolvedMaxOutputTokensSource}，思考过程可能占满额度，可在配置中调大 maxOutputTokens 或移除旧显式上限以启用动态预算`
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
-            ? `${response.failureText ?? failureText('truncated_output')}（当前输出上限 maxTokens=${resolvedMaxOutputTokens}，来源=${resolvedMaxOutputTokensSource}，思考过程可能占满额度，可在配置中调大 maxOutputTokens 或移除旧显式上限以启用动态预算）`
+            ? `${response.failureText ?? failureText('truncated_output')}（${maxTokensHint}）`
             : response.failureText
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,

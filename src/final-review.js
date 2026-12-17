@@ -711,6 +711,12 @@ export function createFinalReviewHook(deps) {
         if (response.status !== 'ok') {
           const resolvedFailMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
           const resolvedFailSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
+          const resolvedFailExplicitBelowDynamic = typeof response.effectiveRequest?.explicitBelowDynamic === 'boolean'
+            ? response.effectiveRequest.explicitBelowDynamic
+            : primaryOutputBudget.explicitBelowDynamic === true
+          const resolvedFailDynamicCandidate = Number.isSafeInteger(response.effectiveRequest?.dynamicCandidate) && response.effectiveRequest.dynamicCandidate > 0
+            ? response.effectiveRequest.dynamicCandidate
+            : primaryOutputBudget.dynamicCandidate
           const failedOutputTruncation = response.status === 'truncated'
             ? buildOutputTruncation(response, undefined, {
               maxOutputTokens: resolvedFailMaxTokens,
@@ -727,8 +733,11 @@ export function createFinalReviewHook(deps) {
             maxResponseBytes: config.maxResponseBytes,
             hostVisibility: 'not_delivered',
           })
+          const maxTokensHint = resolvedFailExplicitBelowDynamic && resolvedFailDynamicCandidate > resolvedFailMaxTokens
+            ? `当前显式输出上限 maxTokens=${resolvedFailMaxTokens}（来源=${resolvedFailSource}）低于当前推理动态推荐值 ${resolvedFailDynamicCandidate}，思考过程可能占满额度，建议调大至 >=${resolvedFailDynamicCandidate} 或移除显式 maxOutputTokens`
+            : `当前输出上限 maxTokens=${resolvedFailMaxTokens}，来源=${resolvedFailSource}，思考过程可能占满额度`
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
-            ? `${response.failureText ?? ''}（当前输出上限 maxTokens=${resolvedFailMaxTokens}，来源=${resolvedFailSource}，思考过程可能占满额度）`
+            ? `${response.failureText ?? ''}（${maxTokensHint}）`
             : (response.failureText ?? '')
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,

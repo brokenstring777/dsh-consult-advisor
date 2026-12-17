@@ -1049,6 +1049,8 @@ export function createRouteReplanner(options) {
           : undefined,
         maxTokens: fallbackMaxTokens,
         maxOutputTokensSource: fallbackBudget.source,
+        explicitBelowDynamic: fallbackBudget.explicitBelowDynamic,
+        dynamicCandidate: fallbackBudget.dynamicCandidate,
         resized: reEdited.truncated,
       }
     }
@@ -1072,6 +1074,8 @@ export function createRouteReplanner(options) {
       imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
       maxTokens: fallbackMaxTokens,
       maxOutputTokensSource: fallbackBudget.source,
+      explicitBelowDynamic: fallbackBudget.explicitBelowDynamic,
+      dynamicCandidate: fallbackBudget.dynamicCandidate,
       resized: fbBytes < primaryBytes,
     }
   }

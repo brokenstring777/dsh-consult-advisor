@@ -275,6 +275,12 @@ async function requestWithRetry(ctx, request) {
           ...(typeof replanned.maxOutputTokensSource === 'string' && replanned.maxOutputTokensSource !== ''
             ? { maxOutputTokensSource: replanned.maxOutputTokensSource }
             : {}),
+          ...(typeof replanned.explicitBelowDynamic === 'boolean'
+            ? { explicitBelowDynamic: replanned.explicitBelowDynamic }
+            : {}),
+          ...(Number.isSafeInteger(replanned.dynamicCandidate) && replanned.dynamicCandidate > 0
+            ? { dynamicCandidate: replanned.dynamicCandidate }
+            : {}),
         }
         replannedMeta = {
           payloadText: targetFields.payloadText,
@@ -286,6 +292,12 @@ async function requestWithRetry(ctx, request) {
           ...(Number.isSafeInteger(targetFields.maxTokens) && targetFields.maxTokens > 0 ? { maxTokens: targetFields.maxTokens } : {}),
           ...(typeof targetFields.maxOutputTokensSource === 'string' && targetFields.maxOutputTokensSource !== ''
             ? { maxOutputTokensSource: targetFields.maxOutputTokensSource }
+            : {}),
+          ...(typeof targetFields.explicitBelowDynamic === 'boolean'
+            ? { explicitBelowDynamic: targetFields.explicitBelowDynamic }
+            : {}),
+          ...(Number.isSafeInteger(targetFields.dynamicCandidate) && targetFields.dynamicCandidate > 0
+            ? { dynamicCandidate: targetFields.dynamicCandidate }
             : {}),
         }
         if (replanned.resized === true) {
