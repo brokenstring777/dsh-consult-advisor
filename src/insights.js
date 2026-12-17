@@ -119,6 +119,36 @@ export function createInsights(deps) {
 
   // 决策 id 计数器：同一进程内单调递增，配合时间戳构成可追踪的 id。
   let sequence = 0
+  // 已知决策与已忽略集合（防 HTTP ignore 用伪造/重复 id 刷爆决策日志轮转池）。
+  const MAX_TRACKED_IDS = 10_000
+  const knownDecisionIds = new Set()
+  const ignoredDecisionIds = new Set()
+  // 未派发拦截记录每会话/每状态与每日落盘上限（防 blocked_content / capacity / budget 死循环挤掉日预算账本与 audit 历史）。
+  const MAX_UNDISPATCHED_LOG_PER_KEY = 5
+  const MAX_UNDISPATCHED_LOG_PER_DAY = 50
+  const undispatchedKeyCounts = new Map()
+  const undispatchedDayCounts = new Map()
+
+  const trackId = (set, value) => {
+    if (typeof value !== 'string' || value === '') return
+    if (!set.has(value) && set.size >= MAX_TRACKED_IDS) {
+      const oldest = set.values().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+    set.add(value)
+  }
+
+  const hasKnownDecision = (decisionId, writer) => {
+    if (knownDecisionIds.has(decisionId)) return true
+    for (const rec of writer.readAll()) {
+      if (rec?.kind === 'decision' && typeof rec.id === 'string' && rec.id !== '') {
+        trackId(knownDecisionIds, rec.id)
+      } else if (rec?.kind === 'ignore' && typeof rec.decisionId === 'string' && rec.decisionId !== '') {
+        trackId(ignoredDecisionIds, rec.decisionId)
+      }
+    }
+    return knownDecisionIds.has(decisionId)
+  }
 
   /**
    * 造一个决策 id。
@@ -170,10 +200,24 @@ export function createInsights(deps) {
     const status = entry?.status ?? 'unknown'
     // 本进程计数：与 decision-log.dayTotals 同口径——已真实派发的成功与失败均计入，
     // 未派发的早退（dispatched: false 或前置拦截）不计。独立于日志，关掉日志时每日上限依然有效。
-    if (isDispatchedDecision({ dispatched: entry?.dispatched, status })) {
-      countInProcess(dayKey(ts), usageUnknown ? undefined : tokens)
+    const dispatched = isDispatchedDecision({ dispatched: entry?.dispatched, status })
+    const day = dayKey(ts)
+    if (dispatched) {
+      countInProcess(day, usageUnknown ? undefined : tokens)
     }
+    trackId(knownDecisionIds, id)
     if (config.decisionLogEnabled === false) return id
+    if (!dispatched) {
+      const sid = typeof entry?.sessionId === 'string' ? entry.sessionId : ''
+      const throttleKey = `${day}\0${sid}\0${status}`
+      const keyCount = undispatchedKeyCounts.get(throttleKey) ?? 0
+      const dayCount = undispatchedDayCounts.get(day) ?? 0
+      if (keyCount >= MAX_UNDISPATCHED_LOG_PER_KEY || dayCount >= MAX_UNDISPATCHED_LOG_PER_DAY) {
+        return id
+      }
+      undispatchedKeyCounts.set(throttleKey, keyCount + 1)
+      undispatchedDayCounts.set(day, dayCount + 1)
+    }
     const writer = decisionLog.writer()
     const strategy = typeof entry?.strategy === 'string' && ALLOWED_STRATEGIES.has(entry.strategy) ? entry.strategy : undefined
     const protocol = typeof entry?.protocol === 'string' && ALLOWED_PROTOCOLS.has(entry.protocol) ? entry.protocol : undefined
@@ -209,6 +253,7 @@ export function createInsights(deps) {
       ...entry?.outputTruncation === undefined ? {} : { outputTruncation: entry.outputTruncation },
       ...entry?.outputDiagnostics === undefined ? {} : { outputDiagnostics: entry.outputDiagnostics },
       ...entry?.coverage === undefined ? {} : { coverage: entry.coverage },
+      ...entry?.coverageMissingReason === undefined ? {} : { coverageMissingReason: entry.coverageMissingReason },
       ...entry?.verdict === undefined ? {} : { verdict: entry.verdict },
       ...entry?.route === undefined ? {} : { route: entry.route },
       ...Number.isFinite(entry?.durationMs) ? { durationMs: entry.durationMs } : {},
@@ -327,7 +372,15 @@ export function createInsights(deps) {
     const id = nextId()
     const decisionId = typeof entry?.decisionId === 'string' ? entry.decisionId : ''
     if (config.decisionLogEnabled === false) return { id, recorded: false }
-    decisionLog.writer().append({
+    if (decisionId === '') return { id, recorded: false, reason: 'invalid_decision_id' }
+    const writer = decisionLog.writer()
+    if (!hasKnownDecision(decisionId, writer)) {
+      return { id, recorded: false, reason: 'unknown_decision_id' }
+    }
+    if (ignoredDecisionIds.has(decisionId)) {
+      return { id, recorded: false, reason: 'already_ignored' }
+    }
+    writer.append({
       kind: 'ignore',
       id,
       decisionId,
@@ -337,6 +390,7 @@ export function createInsights(deps) {
       ...entry?.route === undefined ? {} : { route: entry.route },
       day: dayKey(now()),
     })
+    trackId(ignoredDecisionIds, decisionId)
     return { id, recorded: true }
   }
 
@@ -431,6 +485,36 @@ export function createInsights(deps) {
       skipReason: entry?.skipReason ?? 'none',
       day: dayKey(now()),
     })
+  }
+
+  /**
+   * 最近 N 个回合的提醒注入/跟随计数（只读决策日志的 turn 摘要，不读正文）。
+   * @param {number} [limit=20] 回合窗口大小。
+   * @returns {{windowSize: number, turns: number, nudgeInjected: number, nudgeFollowed: number, nudgeSucceeded: number, calls: number}}
+   */
+  const recentTurnStats = (limit = 20) => {
+    const windowSize = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 200) : 20
+    let turns = []
+    try {
+      const all = decisionLog.writer()?.readAll?.() ?? []
+      for (const item of all) {
+        if (item?.kind === 'turn') turns.push(item)
+      }
+    } catch {
+      turns = []
+    }
+    const recent = turns.slice(-windowSize)
+    let nudgeInjected = 0
+    let nudgeFollowed = 0
+    let nudgeSucceeded = 0
+    let calls = 0
+    for (const row of recent) {
+      nudgeInjected += Number.isFinite(row?.nudgeInjected) ? row.nudgeInjected : 0
+      nudgeFollowed += Number.isFinite(row?.nudgeFollowed) ? row.nudgeFollowed : 0
+      nudgeSucceeded += Number.isFinite(row?.nudgeSucceeded) ? row.nudgeSucceeded : 0
+      calls += Number.isFinite(row?.calls) ? row.calls : 0
+    }
+    return { windowSize, turns: recent.length, nudgeInjected, nudgeFollowed, nudgeSucceeded, calls }
   }
 
   /**
@@ -531,6 +615,7 @@ export function createInsights(deps) {
     recordFallback,
     recordIgnore,
     recordTurnSummary,
+    recentTurnStats,
     noteResponse,
     observeEvent,
     settleTurn,

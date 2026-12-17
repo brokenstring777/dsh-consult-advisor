@@ -108,7 +108,7 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 - **Config** (not exposed in the settings page yet — the defaults and a profile patch are the only ways to change it): `auditPolicy` (`off`|`explicit`, default `explicit`), `auditDepth` (fixed `blind` in the first version), `auditTemplate` (fixed `general` in the first version), `auditFamilyPolicy` (`require_verified_different`|`prefer_different`, default `prefer_different`; `require_verified_different` does not send when the lineage cannot be verified locally and closes as `family_unverified`), `auditTimeoutMs` (default `100000`) and `auditMarkTtlMs` (default `1800000`).
 - **Not in the first version**: the A2 verification request, cross-lineage constraints, domain templates and automatic queueing by risk.
 
-Status: 0.12.0 (DSH 0.3.0-rc.3 support; DSH 0.2.x users should stay on 0.11.4; includes all 0.11.4 CT-06 output-integrity fixes and the 0.3 adapter work).
+Status: 0.12.1 (DSH 0.3.0-rc.3 support; DSH 0.2.x users should stay on 0.11.4; includes all 0.11.4 CT-06 output-integrity fixes and the 0.3 adapter work).
 
 ## Three collaboration strategies
 
@@ -235,6 +235,12 @@ See [SECURITY.md](.github/SECURITY.md) for details.
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | No (patch) | Log path and rotation thresholds |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | No (patch) | Per-session / per-day advisor token caps, `0` = unlimited (single-process scope; known tokens from dispatched failures count) |
 | `auditPolicy` / `auditDepth` / `auditTemplate` / `auditFamilyPolicy` / `auditTimeoutMs` / `auditMarkTtlMs` | No (patch, no Settings UI) | Explicit independent audit channel settings (`off`\|`explicit`, fixed `blind`/`general`, lineage policy, 100s timeout, 30 min mark TTL); see [Explicit independent audit](#explicit-independent-audit-advisor-audit) |
+
+### Route normalization (`route` vs `provider`/`model`)
+
+- **When both `provider` and `model` are non-empty they win**: any stale `route` field is ignored. The effective route is always `provider/model`, and `/advisor status` plus the Settings "Active trigger combination" area show a configuration-conflict warning when `route` disagrees.
+- **Only when both `provider` and `model` are empty** is `route` split at its first `/` into provider and model (each trimmed). A `route` without a valid `/` counts as unconfigured.
+- Setting only one of `provider` or `model` is not back-filled from `route` (validation fails when enabled). Picking a model in Settings writes all three consistently. The plugin **never rewrites existing configuration**; remove the stale `route` or align it with the effective route manually.
 
 ## Contributing
 

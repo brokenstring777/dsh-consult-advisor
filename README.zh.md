@@ -110,7 +110,7 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 - **配置**（**尚未暴露到设置页**，只能靠默认值与 profile patch 生效）：`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。
 - **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
-状态：0.12.0（支持 DSH 0.3.0-rc.3；DSH 0.2.x 用户请留在 0.11.4；包含 0.11.4 全量 CT-06 输出完整性修复与 0.3 适配改动）。
+状态：0.12.1（支持 DSH 0.3.0-rc.3；DSH 0.2.x 用户请留在 0.11.4；包含 0.11.4 全量 CT-06 输出完整性修复与 0.3 适配改动）。
 
 ## 三档协作模式
 
@@ -231,6 +231,12 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 否（patch） | 会话内 / 每日的顾问 token 上限，`0` = 不限（单进程范围；已真实派发的已知 token 计入） |
 | `auditPolicy` / `auditDepth` / `auditTemplate` / `auditFamilyPolicy` / `auditTimeoutMs` / `auditMarkTtlMs` | 否（patch，无设置页入口） | 显式独立复核通道配置（`off`\|`explicit`、首版固定 `blind`/`general`、谱系策略、100s 超时、30 分钟标记有效期）；详见[显式独立复核](#显式独立复核advisor-audit) |
+
+### 路由归一化规则（`route` 与 `provider`/`model`）
+
+- **`provider` 与 `model` 同时非空时优先**：即使配置里还留着旧的 `route` 字段，实际生效路由始终是 `provider/model`；不一致的旧 `route` 会被忽略，并在 `/advisor status` 与设置页「生效触发组合」区域显示配置冲突警告。
+- **只有 `provider` 与 `model` 都为空时**，才从 `route` 按第一个 `/` 切分为 provider 与 model（各自去首尾空格）。若 `route` 没有有效 `/`，视为未配置路由。
+- 两者只填其一不会被 `route` 补全（启用时校验报错）；设置页选择模型会同时写入一致的 `provider`、`model`、`route`。插件**不会自动改写**已有配置，请手动删除旧 `route` 或将其对齐到实际生效路由。
 
 ## 参与维护
 

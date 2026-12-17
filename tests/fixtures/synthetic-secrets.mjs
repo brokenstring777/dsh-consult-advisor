@@ -96,3 +96,15 @@ export const SYNTHETIC_TRUNCATED_PEM_CASES = [
   ['same-line-trailing', '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z1abcdef [truncated]', 'MIIEowIBAAKCAQEA'],
   ['single-line-pem', '-----BEGIN RSA PRIVATE KEY-----MIIEowIBAAKCAQEA0Z1abcdef', 'MIIEowIBAAKCAQEA'],
 ]
+
+/** 安全 P1-1：XML 命名空间未闭合凭据标签（合成字面量）。 */
+export const SYNTHETIC_XML_UNCLOSED_CREDENTIAL = '<ns:apiKey>UnclosedXmlSecret7766'
+
+/** 安全 P1-2：自然语言 api key 标签 + 假 sk_live 令牌（合成字面量）。 */
+export const SYNTHETIC_SK_LIVE_KEY_SAMPLE = 'api key: sk_live_abc12345678'
+
+/** 脱敏两档：XML 命名空间未闭合凭据标签变体（合成字面量）。 */
+export const SYNTHETIC_UNCLOSED_XML_VARIANT = '<ns:apiKey>SyntheticUnclosedXmlSecret77'
+
+/** 脱敏两档：自然语言 api key 标签 + 合成 sk_live 令牌（合成字面量）。 */
+export const SYNTHETIC_API_KEY_LABEL_SAMPLE = 'api key: synthetic_live_abc12345678'

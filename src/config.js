@@ -262,6 +262,7 @@ function bool(value, fallback) {
 const implicitConversationBudgets = new WeakSet()
 const implicitOutputBudgets = new WeakSet()
 const implicitInputBudgets = new WeakSet()
+const implicitEventWindows = new WeakSet()
 
 /**
  * 归一化插件行配置。
@@ -360,7 +361,11 @@ export function normalizeConfig(raw) {
   if (!config.maxConversationBytesExplicit) implicitConversationBudgets.add(config)
   config.maxConversationBytes = Math.min(1_048_576, positiveInt(rawConversationBytes, DEFAULTS.maxConversationBytes))
   config.maxFocusCodePoints = Math.min(8192, Math.max(256, positiveInt(read('maxFocusCodePoints', DEFAULTS.maxFocusCodePoints), DEFAULTS.maxFocusCodePoints)))
-  config.maxEvents = positiveInt(read('maxEvents', DEFAULTS.maxEvents), DEFAULTS.maxEvents)
+  const rawMaxEvents = read('maxEvents', undefined)
+  config.maxEventsExplicit = rawMaxEvents !== undefined
+    && !(rawMaxEvents === DEFAULTS.maxEvents && implicitEventWindows.has(source))
+  if (!config.maxEventsExplicit) implicitEventWindows.add(config)
+  config.maxEvents = positiveInt(rawMaxEvents, DEFAULTS.maxEvents)
   config.confirmationTimeoutMs = positiveInt(read('confirmationTimeoutMs', DEFAULTS.confirmationTimeoutMs), DEFAULTS.confirmationTimeoutMs)
   config.requestTimeoutMs = positiveInt(read('requestTimeoutMs', DEFAULTS.requestTimeoutMs), DEFAULTS.requestTimeoutMs)
   config.proactiveTimeoutMs = positiveInt(read('proactiveTimeoutMs', DEFAULTS.proactiveTimeoutMs), DEFAULTS.proactiveTimeoutMs)

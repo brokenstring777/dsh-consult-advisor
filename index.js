@@ -471,6 +471,7 @@ export function apply(ctx, rawConfig) {
       readSession: sessionId => advisorState.get(sessionId),
       readStats: sessionId => runtime.statsOf(sessionId),
       readRuntimeStatus: sessionId => runtime.sessionStatusOf?.(sessionId),
+      readRecentTurnStats: () => insights.recentTurnStats?.(),
       readAuditStatus: sessionId => auditState.statusOf?.(sessionId),
       writeSession: (sessionId, patch) => {
         const next = advisorState.set(sessionId, patch)

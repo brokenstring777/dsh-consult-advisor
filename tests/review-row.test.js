@@ -74,7 +74,8 @@ test('忽略动作：写一条独立的 kind:ignore 记录（只追加，不改�
     })
 
     // 先模拟一次已送达的建议。
-    insights.record({
+    const decisionId = insights.record({
+      id: 'd-mfk3n2-1',
       sessionId: 's1',
       channel: 'finalReview',
       status: 'ok',
@@ -83,7 +84,7 @@ test('忽略动作：写一条独立的 kind:ignore 记录（只追加，不改�
       route: 'antigravity/gemini-4-neon',
     })
     // 推断给出结论（rewrite）。
-    insights.noteResponse({ id: 'd-mfk3n2-1', response: 'rewrite', sessionId: 's1' })
+    insights.noteResponse({ id: decisionId, response: 'rewrite', sessionId: 's1' })
 
     const result = handleReviewAction(
       { insights },
@@ -163,6 +164,7 @@ test('忽略动作：runtime 转发到观测层', () => {
       now: () => 1_700_000_000_000,
     })
     const runtime = createRuntime({ insights })
+    insights.record({ id: 'd-a-1', sessionId: 's1', channel: 'tool', status: 'ok', outcome: 'advice' })
     const result = runtime.recordAdvisorIgnore({
       sessionId: 's1',
       decisionId: 'd-a-1',
@@ -172,6 +174,19 @@ test('忽略动作：runtime 转发到观测层', () => {
     assert.ok(typeof result.id === 'string' && result.id !== '')
     const ignore = readRecords(file).find(record => record.kind === 'ignore')
     assert.equal(ignore.decisionId, 'd-a-1')
+
+    // 同一 decisionId 重复 ignore 幂等，不重复落盘。
+    const dup = runtime.recordAdvisorIgnore({ sessionId: 's1', decisionId: 'd-a-1' })
+    assert.equal(dup.recorded, false)
+    assert.equal(dup.reason, 'already_ignored')
+    assert.equal(readRecords(file).filter(r => r.kind === 'ignore').length, 1)
+
+    // 未知 decisionId 拒绝落盘，防止 HTTP ignore 刷爆日志轮转池。
+    const unknown = handleReviewAction({ insights }, { action: 'ignore', decisionId: 'd-unknown-99' })
+    assert.equal(unknown.ok, false)
+    assert.equal(unknown.status, 'not_found')
+    assert.equal(unknown.reason, 'unknown_decision_id')
+    assert.equal(readRecords(file).filter(r => r.kind === 'ignore').length, 1)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -185,6 +200,7 @@ test('忽略动作端点：注册 POST 路由，校验来源与方法', async ()
       readConfig: () => ({ decisionLogEnabled: true, decisionLogPath: file }),
       now: () => 1_700_000_000_000,
     })
+    insights.record({ id: 'd-a-1', sessionId: 's1', channel: 'tool', status: 'ok', outcome: 'advice' })
 
     const registered = []
     const ctx = {

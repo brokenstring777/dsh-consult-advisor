@@ -297,7 +297,10 @@ export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
       reasoningActive,
       dynamicCandidate: dynamicTarget,
       clampedBy,
-      explicitBelowDynamic: reasoningActive && maxTokens < dynamicTarget,
+      dynamicClampedBy,
+      explicitBelowDynamic: (reasoningActive || dynamicSource === 'dynamic_audit')
+        && maxTokens < dynamicTarget
+        && clampedBy !== 'max_input_tokens',
       legacyMigrationHint: isLegacy2048 && (reasoningActive || dynamicTarget > maxTokens),
     })
   }
@@ -308,6 +311,7 @@ export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
     reasoningActive,
     dynamicCandidate: dynamicTarget,
     clampedBy: dynamicClampedBy,
+    dynamicClampedBy,
     explicitBelowDynamic: false,
     legacyMigrationHint: false,
   })

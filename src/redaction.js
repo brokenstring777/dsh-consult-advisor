@@ -139,21 +139,23 @@ function isWordChar(code) {
 
 const EMAIL_DOMAIN_RE = /^(?:[\p{L}\p{N}-]+\.)+[\p{L}]{2,}$/u
 
-function findNextAtIndex(text, from) {
-  const ascii = text.indexOf('@', from)
-  const full = text.indexOf('\uff20', from)
-  if (ascii === -1) return full
-  if (full === -1) return ascii
-  return Math.min(ascii, full)
-}
-
 /**
  * 线性时间邮箱脱敏：先定位 `@` / `＠` 再向左右扩展，支持国际化本地名与 IDN 域名，无回溯。
+ * 分别缓存 ASCII `@` 与全角 `＠` 的下次命中位置，避免无全角文本对每个 `@` 重复扫到文末（O(n²)）。
  * @param {string} text 原文本。
  * @returns {string} 脱敏后的文本。
  */
 function scrubEmails(text) {
-  let at = findNextAtIndex(text, 0)
+  let nextAscii = text.indexOf('@', 0)
+  let nextFull = text.indexOf('\uff20', 0)
+  const nextAtFrom = from => {
+    if (nextAscii !== -1 && nextAscii < from) nextAscii = text.indexOf('@', from)
+    if (nextFull !== -1 && nextFull < from) nextFull = text.indexOf('\uff20', from)
+    if (nextAscii === -1) return nextFull
+    if (nextFull === -1) return nextAscii
+    return Math.min(nextAscii, nextFull)
+  }
+  let at = nextAtFrom(0)
   if (at === -1) return text
   let out = ''
   let cursor = 0
@@ -203,12 +205,12 @@ function scrubEmails(text) {
         out += `${text.slice(cursor, localStart)}[邮箱已省略]`
         cursor = domainEnd
         lastScanStop = domainEnd
-        at = findNextAtIndex(text, domainEnd)
+        at = nextAtFrom(domainEnd)
         continue
       }
     }
     lastScanStop = at + 1
-    at = findNextAtIndex(text, at + 1)
+    at = nextAtFrom(at + 1)
   }
   if (cursor === 0) return text
   return out + text.slice(cursor)
@@ -745,7 +747,7 @@ const PWD_KEY_RE = new RegExp(`(?:^|[_.-])pwd${KEY_VERSION_SUFFIX}$`, 'i')
 const PASS_KEY_RE = new RegExp(`(?:^|[_.-])pass${KEY_VERSION_SUFFIX}$`, 'i')
 
 const STRONG_CREDENTIAL_KEY_RE = new RegExp(
-  `(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|pwd|secrets?|tokens?|api[_-]?keys?|api[_-]?tokens?|api[_-]?secrets?|secret[_-]?keys?|secret[_-]?tokens?|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?keys?|access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)${KEY_VERSION_SUFFIX}$|(?:密码|口令|密钥)${CN_KEY_VERSION_SUFFIX}$`,
+  `(?:^|[_.-])(?:passwords?|passwd|passphrases?|pgpassword|pwd|secrets?|tokens?|api[_-]?keys?|api[_-]?tokens?|api[_-]?secrets?|secret[_-]?keys?|secret[_-]?tokens?|client[_-]?keys?|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?keys?|signing[_-]?secrets?|consumer[_-]?keys?|consumer[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?keys?|access[_-]?tokens?|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|otp(?:[_-]?(?:codes?|secrets?|tokens?))?|totp[_-]?secrets?|mnemonics?|seed[_-]?phrases?|recovery[_-]?(?:keys?|codes?|phrases?)|authorization|cookies?|set[_-]?cookie|x[_-]?api[_-]?keys?|x[_-]?auth[_-]?tokens?)${KEY_VERSION_SUFFIX}$|(?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)${CN_KEY_VERSION_SUFFIX}$`,
   'i',
 )
 
@@ -759,6 +761,7 @@ function normalizeArgKey(key) {
   // 键分类规则均为后缀锚定；截取有界尾窗并消除 ([A-Z]+) 回溯，防止长大写 key 触发二次复杂度。
   const bounded = trimmed.length > 128 ? `~${trimmed.slice(-127)}` : trimmed
   return bounded
+    .replace(/\s+/g, '_')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
     .toLowerCase()
@@ -791,7 +794,7 @@ function isSensitiveLongKeyValue(keyName, value) {
 function isChineseProseHint(value) {
   if (typeof value !== 'string') return false
   if (!/^[\u4e00-\u9fff]+$/.test(value)) return false
-  return /(?:请|不要|不能|不可|勿|应该|需要|建议|通过|硬编码|源码|联系|管理员|重置|配置|设置|说明|注意|避免|为空|未设置)/.test(value)
+  return /(?:请|不要|不能|不可|勿|应该|需要|建议|通过|硬编码|源码|联系|管理员|重置|配置|设置|说明|注意|避免|为空|空的|未设置|无效|已过期|已修改|保存在|存储在|位于)/.test(value)
 }
 
 function isPwdKey(keyName) {
@@ -817,10 +820,13 @@ function looksLikeFilePath(raw) {
 
 /** 通用高置信凭据键名片段（与结构化共用键表；排除裸 `key`，非凭据键、路径型 `*pwd` 与长值键良性枚举由共享谓词过滤）。 */
 const CREDENTIAL_KEY_CORE =
-  `(?:(?:api[_-]?(?:keys?|tokens?|secrets?)|secret[_-]?(?:keys?|tokens?)|client[_-]?secrets?|app[_-]?secrets?|jwt[_-]?secrets?|signing[_-]?secrets?|webhook[_-]?secrets?|private[_-]?keys?|access[_-]?(?:keys?|tokens?)|auth[_-]?tokens?|refresh[_-]?tokens?|session[_-]?tokens?|bearer[_-]?tokens?|encryption[_-]?keys?|master[_-]?keys?|passphrases?|passwd|passwords?|pgpassword|secrets?|tokens?|pwd|pass|auth|credentials?|session[_-]?ids?|sessionids?)${KEY_VERSION_SUFFIX}|(?:密码|口令|密钥)${CN_KEY_VERSION_SUFFIX})`
+  `(?:(?:api[_ -]?(?:keys?|tokens?|secrets?)|secret[_ -]?(?:keys?|tokens?)|client[_ -]?(?:keys?|secrets?)|app[_ -]?secrets?|jwt[_ -]?secrets?|signing[_ -]?(?:keys?|secrets?)|consumer[_ -]?(?:keys?|secrets?)|webhook[_ -]?secrets?|private[_ -]?keys?|access[_ -]?(?:keys?|tokens?)|auth[_ -]?tokens?|refresh[_ -]?tokens?|session[_ -]?tokens?|bearer[_ -]?tokens?|encryption[_ -]?keys?|master[_ -]?keys?|otp(?:[_ -]?(?:codes?|secrets?|tokens?))?|totp[_ -]?secrets?|mnemonics?|seed[_ -]?phrases?|recovery[_ -]?(?:keys?|codes?|phrases?)|passphrases?|passwd|passwords?|pgpassword|secrets?|tokens?|pwd|pass|auth|credentials?|session[_ -]?ids?|sessionids?)${KEY_VERSION_SUFFIX}|(?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)${CN_KEY_VERSION_SUFFIX})`
+
+/** YAML 节点修饰前缀（可选锚点 `&anchor` 或标签 `!!str` / `!secret`，仅匹配同行水平空白）。 */
+const YAML_VALUE_DECORATOR = '(?:(?:&[A-Za-z0-9_-]+|![!A-Za-z0-9_./:-]+)[ \\t]+){0,2}'
 
 const ASSIGNED_KEY_PREFIX =
-  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)`
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*${YAML_VALUE_DECORATOR})`
 
 /** 双引号内凭据值原子（允许空格、重音、中文、emoji 及 JSON 转义序列；排除闭合双引号、未转义反斜杠与控制字符；零回溯）。 */
 const DOUBLE_QUOTED_CRED_VALUE =
@@ -1004,7 +1010,253 @@ function isSensitiveAssignedPair(keyName, value, bareCtx) {
   return true
 }
 
+const NATURAL_LANGUAGE_EN_PROSE_WORDS = new Set([
+  'required', 'optional', 'missing', 'expired', 'invalid', 'unknown',
+  'encrypted', 'decrypted', 'hashed', 'salted', 'rotated', 'revoked',
+  'configured', 'generated', 'provided', 'injected', 'exported', 'imported',
+  'protected', 'restricted', 'disabled', 'enabled', 'verified', 'validated',
+  'accepted', 'rejected', 'expected', 'specified', 'included', 'excluded',
+  'attached', 'replaced', 'redacted', 'omitted', 'masked', 'hidden',
+  'public', 'private', 'internal', 'external', 'default', 'different',
+  'identical', 'unchanged', 'deprecated', 'supported', 'mandatory',
+  'available', 'unavailable', 'accessible', 'sensitive', 'confidential',
+  'compromised', 'leaked', 'exposed', 'incorrect', 'accurate',
+  'anything', 'something', 'nothing', 'everything', 'whatever',
+  'somewhere', 'anywhere', 'elsewhere', 'automatically', 'manually',
+  'currently', 'actually', 'probably', 'possibly', 'typically',
+  'normally', 'usually', 'already', 'stored', 'loaded', 'parsed',
+  'passed', 'shared', 'copied', 'cached', 'logged', 'printed',
+  'checked', 'tested', 'defined', 'declared', 'assigned', 'returned',
+  'resolved', 'fetched', 'created', 'updated', 'deleted', 'removed',
+  'changed', 'cleared', 'blocked', 'allowed', 'ignored', 'skipped',
+  'trimmed', 'clipped', 'truncated', 'wrong', 'correct', 'empty',
+  'blank', 'null', 'none', 'secret', 'password', 'token', 'string',
+])
+
+const NATURAL_LANGUAGE_CN_PREFIX = '((?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)\\s*(?:(?:是|为|為)\\s*)?[:=\\uff1a\\uff1d]\\s*|(?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)\\s*(?:是|为|為)\\s*[:=\\uff1a\\uff1d]?\\s*)'
+const NATURAL_LANGUAGE_EN_KEY =
+  '(?:api\\s+(?:key|token|secret)|secret\\s+(?:key|token)|client\\s+(?:key|secret)|signing\\s+(?:key|secret)|consumer\\s+(?:key|secret)|private\\s+key|access\\s+(?:key|token)|auth\\s+token|refresh\\s+token|session\\s+token|master\\s+key|encryption\\s+key|seed\\s+phrase|recovery\\s+(?:key|code|phrase)|totp\\s+secret|otp(?:\\s+(?:code|secret|token))?|passphrase|passwd|password|mnemonic)'
+const NATURAL_LANGUAGE_EN_PREFIX =
+  `((?<![A-Za-z0-9_.-])(${NATURAL_LANGUAGE_EN_KEY})\\s+is\\s+)`
+
+const NL_CN_QUOTED_RE = new RegExp(
+  `${NATURAL_LANGUAGE_CN_PREFIX}(["'\`])(?!\\[凭据已脱敏\\])([^"'\\\`\\r\\n\\\\]{8,})\\2`,
+  'g',
+)
+const NL_CN_BARE_RE = new RegExp(
+  `${NATURAL_LANGUAGE_CN_PREFIX}(?!["'\`])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
+  'g',
+)
+const NL_EN_QUOTED_RE = new RegExp(
+  `${NATURAL_LANGUAGE_EN_PREFIX}(["'\`])(?!\\[凭据已脱敏\\])([^"'\\\`\\r\\n\\\\]{8,})\\3`,
+  'gi',
+)
+const NL_EN_BARE_RE = new RegExp(
+  `${NATURAL_LANGUAGE_EN_PREFIX}(?!["'\`])(?!\\[凭据已脱敏\\])(${BARE_CRED_VALUE})`,
+  'gi',
+)
+
+function isEnglishNaturalProseValue(value) {
+  if (typeof value !== 'string') return false
+  const cleaned = value.replace(/[.,!?;:]+$/, '')
+  if (cleaned.length < 8) return true
+  const lower = cleaned.toLowerCase()
+  if (NATURAL_LANGUAGE_EN_PROSE_WORDS.has(lower)) return true
+  // 纯英文常见被动/名词化形容词尾，避免把 "password is authenticated / authorization" 等误判为裸凭据。
+  if (/^[a-z]+(?:ed|ing|tion|sion|ment|able|ible|ness|ity|less|ious|eous|ally)$/.test(lower)) return true
+  return false
+}
+
+function hasNaturalLanguageCredential(text) {
+  for (const [re, isEn, isBare, valIdx] of [
+    [NL_CN_QUOTED_RE, false, false, 3],
+    [NL_CN_BARE_RE, false, true, 2],
+    [NL_EN_QUOTED_RE, true, false, 4],
+    [NL_EN_BARE_RE, true, true, 3],
+  ]) {
+    re.lastIndex = 0
+    let match
+    while ((match = re.exec(text)) !== null) {
+      const rawVal = match[valIdx]
+      const val = isBare ? rawVal.replace(/[.,!?;:。，！？；：]+$/, '') : rawVal
+      if (val.length < 8 || isBenignPlaceholderValue(val)) continue
+      if (!isEn && isChineseProseHint(val)) continue
+      if (isEn && isBare && isEnglishNaturalProseValue(val)) continue
+      const bareCtx = isBare
+        ? { text, matchStart: match.index, prefix: match[1], endIndex: match.index + match[1].length + val.length }
+        : undefined
+      if (isEn && isBare && isBareCodeExpression(match[2], val, bareCtx)) continue
+      return true
+    }
+  }
+  return false
+}
+
+function maskNaturalLanguageCredentials(text) {
+  let out = text.replace(NL_CN_QUOTED_RE, (full, prefix, quote, val) => {
+    if (isBenignPlaceholderValue(val) || isChineseProseHint(val)) return full
+    return `${prefix}${quote}[凭据已脱敏]${quote}`
+  })
+  out = out.replace(NL_CN_BARE_RE, (full, prefix, rawVal) => {
+    const trail = /[.,!?;:。，！？；：]+$/.exec(rawVal)?.[0] ?? ''
+    const val = trail ? rawVal.slice(0, -trail.length) : rawVal
+    if (val.length < 8 || isBenignPlaceholderValue(val) || isChineseProseHint(val)) return full
+    return `${prefix}[凭据已脱敏]${trail}`
+  })
+  out = out.replace(NL_EN_QUOTED_RE, (full, prefix, _key, quote, val) => {
+    if (isBenignPlaceholderValue(val)) return full
+    return `${prefix}${quote}[凭据已脱敏]${quote}`
+  })
+  out = out.replace(NL_EN_BARE_RE, (full, prefix, keyName, rawVal, offset, whole) => {
+    const trail = /[.,!?;:]+$/.exec(rawVal)?.[0] ?? ''
+    const val = trail ? rawVal.slice(0, -trail.length) : rawVal
+    if (val.length < 8 || isBenignPlaceholderValue(val) || isEnglishNaturalProseValue(val)) return full
+    const bareCtx = { text: whole, matchStart: offset, prefix, endIndex: offset + prefix.length + val.length }
+    if (isBareCodeExpression(keyName, val, bareCtx)) return full
+    return `${prefix}[凭据已脱敏]${trail}`
+  })
+  return out
+}
+
+const KV_PAIR_NAME_KEYS = '(?:name|key|header)'
+const KV_PAIR_VALUE_KEYS = '(?:value|val|secret)'
+const JSON_KV_PAIR_FORWARD_RE = new RegExp(
+  `((?:\\\\)?["']${KV_PAIR_NAME_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["']([^"'\\\\\\r\\n]{1,64})(?:\\\\)?["']\\s*,\\s*(?:\\\\)?["']${KV_PAIR_VALUE_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["'])(?!\\[凭据已脱敏\\])((?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[^"'\\\\\\r\\n]){8,})((?:\\\\)?["'])`,
+  'gi',
+)
+const JSON_KV_PAIR_REVERSE_RE = new RegExp(
+  `((?:\\\\)?["']${KV_PAIR_VALUE_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["'])(?!\\[凭据已脱敏\\])((?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[^"'\\\\\\r\\n]){8,})((?:\\\\)?["']\\s*,\\s*(?:\\\\)?["']${KV_PAIR_NAME_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["']([^"'\\\\\\r\\n]{1,64})(?:\\\\)?["'])`,
+  'gi',
+)
+
+const YAML_BLOCK_SCALAR_HEADER_RE = new RegExp(
+  `^([ \\t]*(?:-[ \\t]+)?)(?:["']?)([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:["']?)[ \\t]*:[ \\t]*${YAML_VALUE_DECORATOR}[|>][+-]?\\d?[ \\t]*(?:#[^\\r\\n]*)?$`,
+  'i',
+)
+const YAML_KV_NAME_LINE_RE = /^([ \t]*(?:-[ \t]+)?)(?:["']?)(?:name|key|header)(?:["']?)[ \t]*:[ \t]*(?:["']?)([^"'\r\n#]{1,64})(?:["']?)[ \t]*(?:#[^\r\n]*)?$/i
+const YAML_KV_VALUE_LINE_RE = /^([ \t]*(?:-[ \t]+)?(?:["']?)(?:value|val|secret)(?:["']?)[ \t]*:[ \t]*(?:(?:&[A-Za-z0-9_-]+|![!A-Za-z0-9_./:-]+)[ \t]+){0,2})(["']?)(?!\[凭据已脱敏\])([^"'\r\n]{8,})\2([ \t]*(?:#[^\r\n]*)?)$/i
+
+function yamlLineIndent(prefix) {
+  let indent = 0
+  for (let i = 0; i < prefix.length; i += 1) {
+    indent += prefix[i] === '\t' ? 2 : 1
+  }
+  return indent
+}
+
+function processYamlContainerSecrets(text, mode) {
+  if (typeof text !== 'string' || !text.includes('\n') || !text.includes(':')) {
+    return mode === 'scan' ? false : text
+  }
+  const hasCrlf = text.includes('\r\n')
+  const lines = text.split(/\r?\n/)
+  let changed = false
+
+  // 1) YAML 块标量（`password: |\n  secret` / `password: >-\n  secret`）
+  for (let i = 0; i < lines.length; i += 1) {
+    const headerMatch = YAML_BLOCK_SCALAR_HEADER_RE.exec(lines[i])
+    if (!headerMatch) continue
+    const keyName = headerMatch[2]
+    if (classifyCredentialKey(keyName) === null) continue
+    const baseIndent = yamlLineIndent(headerMatch[1])
+    let j = i + 1
+    let bodyIndent = ''
+    const bodyLines = []
+    while (j < lines.length) {
+      const line = lines[j]
+      if (line.trim() === '') {
+        bodyLines.push('')
+        j += 1
+        continue
+      }
+      const lead = /^([ \t]*)/.exec(line)?.[1] ?? ''
+      if (yamlLineIndent(lead) <= baseIndent) break
+      if (bodyIndent === '') bodyIndent = lead
+      bodyLines.push(line.slice(lead.length))
+      j += 1
+    }
+    const nonEmpty = bodyLines.filter(l => l.trim().length > 0)
+    const combined = nonEmpty.join('\n').trim()
+    if (combined.length >= 4 && combined !== '[凭据已脱敏]' && isSensitiveAssignedPair(keyName, combined)) {
+      if (mode === 'scan') return true
+      let maskedFirst = false
+      for (let k = i + 1; k < j; k += 1) {
+        if (lines[k].trim() === '') continue
+        if (!maskedFirst) {
+          lines[k] = `${bodyIndent || '  '}[凭据已脱敏]`
+          maskedFirst = true
+        } else {
+          lines[k] = ''
+        }
+      }
+      changed = true
+      i = j - 1
+    }
+  }
+
+  // 2) K8s env / headers 数组式 YAML 键值对（`- name: API_KEY\n  value: ...` 与反序）
+  for (let i = 0; i + 1 < lines.length; i += 1) {
+    const mName = YAML_KV_NAME_LINE_RE.exec(lines[i])
+    const mVal = YAML_KV_VALUE_LINE_RE.exec(lines[i + 1])
+    if (mName && mVal) {
+      const pairKey = mName[2].trim()
+      const rawVal = mVal[3].trim()
+      if (isSensitiveAssignedPair(pairKey, rawVal)) {
+        if (mode === 'scan') return true
+        lines[i + 1] = `${mVal[1]}${mVal[2]}[凭据已脱敏]${mVal[2]}${mVal[4]}`
+        changed = true
+        i += 1
+        continue
+      }
+    }
+    const revVal = YAML_KV_VALUE_LINE_RE.exec(lines[i])
+    const revName = YAML_KV_NAME_LINE_RE.exec(lines[i + 1])
+    if (revVal && revName) {
+      const pairKey = revName[2].trim()
+      const rawVal = revVal[3].trim()
+      if (isSensitiveAssignedPair(pairKey, rawVal)) {
+        if (mode === 'scan') return true
+        lines[i] = `${revVal[1]}${revVal[2]}[凭据已脱敏]${revVal[2]}${revVal[4]}`
+        changed = true
+        i += 1
+      }
+    }
+  }
+
+  if (mode === 'scan') return false
+  return changed ? lines.join(hasCrlf ? '\r\n' : '\n') : text
+}
+
+function hasContainerPairCredential(text) {
+  if (typeof text !== 'string' || text.length < 16) return false
+  JSON_KV_PAIR_FORWARD_RE.lastIndex = 0
+  let match
+  while ((match = JSON_KV_PAIR_FORWARD_RE.exec(text)) !== null) {
+    if (isSensitiveAssignedPair(match[2], match[3])) return true
+  }
+  JSON_KV_PAIR_REVERSE_RE.lastIndex = 0
+  while ((match = JSON_KV_PAIR_REVERSE_RE.exec(text)) !== null) {
+    if (isSensitiveAssignedPair(match[4], match[2])) return true
+  }
+  return processYamlContainerSecrets(text, 'scan') === true
+}
+
+function maskContainerPairCredentials(text) {
+  if (typeof text !== 'string' || text.length < 16) return text
+  let out = text.replace(JSON_KV_PAIR_FORWARD_RE, (full, prefix, keyName, val, quoteClose) => {
+    if (!isSensitiveAssignedPair(keyName, val)) return full
+    return `${prefix}[凭据已脱敏]${quoteClose}`
+  })
+  out = out.replace(JSON_KV_PAIR_REVERSE_RE, (full, prefix, val, suffix, keyName) => {
+    if (!isSensitiveAssignedPair(keyName, val)) return full
+    return `${prefix}[凭据已脱敏]${suffix}`
+  })
+  return processYamlContainerSecrets(out, 'mask')
+}
+
 function hasAssignedCredential(text) {
+  if (hasNaturalLanguageCredential(text)) return true
+  if (hasContainerPairCredential(text)) return true
   for (const [re, valueGroup, isBare] of [
     [ASSIGNED_DOUBLE_QUOTED_RE, 4, false],
     [ASSIGNED_SINGLE_QUOTED_RE, 4, false],
@@ -1045,7 +1297,9 @@ function hasAssignedCredential(text) {
 }
 
 function maskAssignedCredentials(text) {
-  let out = text.replace(ASSIGNED_DOUBLE_QUOTED_RE, (full, prefix, keyName, quote, val) => {
+  let out = maskContainerPairCredentials(text)
+  out = maskNaturalLanguageCredentials(out)
+  out = out.replace(ASSIGNED_DOUBLE_QUOTED_RE, (full, prefix, keyName, quote, val) => {
     if (!isSensitiveAssignedPair(keyName, val)) return full
     return `${prefix}${quote}[凭据已脱敏]${quote}`
   })
@@ -2212,6 +2466,9 @@ export function scanStructuredSecrets(value, options = {}) {
         }
         return
       }
+      const pairKeyName = typeof node.name === 'string' ? node.name
+        : (typeof node.key === 'string' ? node.key : (typeof node.header === 'string' ? node.header : ''))
+      const pairKind = pairKeyName ? classifyCredentialKey(pairKeyName) : null
       for (const [childKey, childVal] of Object.entries(node)) {
         if (typeof childVal === 'function' || typeof childVal === 'symbol') continue
         const keyBytes = Buffer.byteLength(childKey, 'utf8')
@@ -2225,7 +2482,13 @@ export function scanStructuredSecrets(value, options = {}) {
         scannedChars += Math.min(childKey.length, bounds.perLeafCharChargeCap)
         actualBytes += keyBytes
         for (const id of scanHighConfidenceSecrets(childKey)) hits.add(id)
-        walk(childVal, childKey, depth + 1, sensitiveKind)
+        const isPairValueField = pairKind !== null
+          && /^(?:value|val|secret)$/i.test(childKey)
+          && !(isPwdKey(pairKeyName) && typeof childVal === 'string' && looksLikeFilePath(childVal))
+        const childSensitive = isPairValueField
+          ? (sensitiveKind === 'strong' ? 'strong' : pairKind)
+          : sensitiveKind
+        walk(childVal, isPairValueField ? pairKeyName : childKey, depth + 1, childSensitive)
       }
     } finally {
       ancestors.delete(node)
@@ -2374,6 +2637,9 @@ export function sanitizeStructuredValueWithMeta(value, options = {}) {
         return out
       }
       const out = {}
+      const pairKeyName = typeof node.name === 'string' ? node.name
+        : (typeof node.key === 'string' ? node.key : (typeof node.header === 'string' ? node.header : ''))
+      const pairKind = pairKeyName ? classifyCredentialKey(pairKeyName) : null
       for (const [childKey, childVal] of Object.entries(node)) {
         // 丢弃函数/符号叶子（含自有 toJSON），禁止在后续 JSON.stringify 时触发钩子重生秘密。
         if (typeof childVal === 'function' || typeof childVal === 'symbol') continue
@@ -2393,7 +2659,13 @@ export function sanitizeStructuredValueWithMeta(value, options = {}) {
         }
         scannedChars += Math.min(childKey.length, bounds.perLeafCharChargeCap)
         actualBytes += keyBytes
-        const cleanedVal = walk(childVal, childKey, depth + 1, sensitiveKind)
+        const isPairValueField = pairKind !== null
+          && /^(?:value|val|secret)$/i.test(childKey)
+          && !(isPwdKey(pairKeyName) && typeof childVal === 'string' && looksLikeFilePath(childVal))
+        const childSensitive = isPairValueField
+          ? (sensitiveKind === 'strong' ? 'strong' : pairKind)
+          : sensitiveKind
+        const cleanedVal = walk(childVal, isPairValueField ? pairKeyName : childKey, depth + 1, childSensitive)
         const baseKey = childKey === '__proto__' ? childKey : sanitizeText(childKey, { mask, scrub })
         const targetKey = baseKey === '__proto__' ? '__proto__' : resolveUniqueSanitizedKey(out, baseKey)
         if (targetKey === '__proto__') {
@@ -2507,13 +2779,20 @@ const UNCLOSED_CRED_ASSIGN_START_RE = new RegExp(
   `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.\\\\-]{0,64}(?:${CREDENTIAL_KEY_CORE}|authorization|cookies?|set[_-]?cookie|[A-Za-z0-9_.-]*\\\\u[0-9a-fA-F]{4}[A-Za-z0-9_.-]*))(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)(\\\\?["'\`])`,
   'gi',
 )
-const UNCLOSED_CRED_TAG_RE =
-  /<(passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|credentials?|auth[_-]?tokens?|authorization|cookies?)\b[^>]{0,128}>/gi
+const XML_CRED_TAG_LOCAL =
+  '(?:passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|signing[_-]?keys?|consumer[_-]?(?:keys?|secrets?)|credentials?|auth[_-]?tokens?|authorization|cookies?|otp(?:[_-]?(?:codes?|secrets?|tokens?))?|mnemonics?)'
 
-const CLOSED_CRED_TAG_RE =
-  /<\/(passwords?|passwd|passphrases?|secrets?|tokens?|api[_-]?keys?|access[_-]?keys?|private[_-]?keys?|credentials?|auth[_-]?tokens?|authorization|cookies?)\s*>/gi
+const UNCLOSED_CRED_TAG_RE = new RegExp(
+  `<((?:[A-Za-z_][\\w.-]{0,32}:)?${XML_CRED_TAG_LOCAL})\\b[^>]{0,128}>`,
+  'gi',
+)
 
-/** 线性查找已闭合的 XML/HTML 凭据标签（如 `<password>...</password>`），避免未闭合标签洪泛导致二次复杂度。 */
+const CLOSED_CRED_TAG_RE = new RegExp(
+  `<\\/((?:[A-Za-z_][\\w.-]{0,32}:)?${XML_CRED_TAG_LOCAL})\\s*>`,
+  'gi',
+)
+
+/** 线性查找已闭合（含命名空间前缀）或同行未闭合的 XML/HTML 凭据标签，避免未闭合标签洪泛导致二次复杂度。 */
 function findClosedXmlCredentialSpans(text) {
   if (typeof text !== 'string' || !text.includes('<')) return []
   const closeByTag = new Map()
@@ -2528,7 +2807,6 @@ function findClosedXmlCredentialSpans(text) {
     }
     list.push({ start: cm.index, end: cm.index + cm[0].length })
   }
-  if (closeByTag.size === 0) return []
 
   const spans = []
   const cursorByTag = new Map()
@@ -2536,24 +2814,39 @@ function findClosedXmlCredentialSpans(text) {
   let match
   while ((match = UNCLOSED_CRED_TAG_RE.exec(text)) !== null) {
     const key = match[1].toLowerCase()
-    const closes = closeByTag.get(key)
-    if (!closes) continue
     const valueStart = match.index + match[0].length
-    let ptr = cursorByTag.get(key) ?? 0
-    while (ptr < closes.length && closes[ptr].start < valueStart) ptr += 1
-    if (ptr >= closes.length) {
+    const closes = closeByTag.get(key)
+    if (closes) {
+      let ptr = cursorByTag.get(key) ?? 0
+      while (ptr < closes.length && closes[ptr].start < valueStart) ptr += 1
       cursorByTag.set(key, ptr)
-      continue
+      if (ptr < closes.length) {
+        const closeMatch = closes[ptr]
+        const valueEnd = closeMatch.start
+        const rawVal = text.slice(valueStart, valueEnd)
+        const trimmed = rawVal.trim()
+        if (trimmed.length >= 4 && trimmed !== '[凭据已脱敏]' && !isBenignPlaceholderValue(trimmed)) {
+          spans.push({ valueStart, valueEnd })
+        }
+        cursorByTag.set(key, ptr + 1)
+        UNCLOSED_CRED_TAG_RE.lastIndex = closeMatch.end
+        continue
+      }
     }
-    const closeMatch = closes[ptr]
-    const valueEnd = closeMatch.start
+    // 未闭合 XML/HTML 凭据标签（如日志或片段中 `<sec:password>secret1234` 缺少闭合标签）：
+    // 仅取到下一个 `<` 或行尾，线性扫描且不吞并后续文档。
+    let valueEnd = valueStart
+    while (valueEnd < text.length) {
+      const ch = text[valueEnd]
+      if (ch === '<' || ch === '\r' || ch === '\n') break
+      valueEnd += 1
+    }
     const rawVal = text.slice(valueStart, valueEnd)
     const trimmed = rawVal.trim()
-    if (trimmed.length >= 4 && trimmed !== '[凭据已脱敏]' && !isBenignPlaceholderValue(trimmed)) {
+    if (trimmed.length >= 8 && trimmed !== '[凭据已脱敏]' && !isBenignPlaceholderValue(trimmed)) {
       spans.push({ valueStart, valueEnd })
+      UNCLOSED_CRED_TAG_RE.lastIndex = valueEnd
     }
-    cursorByTag.set(key, ptr + 1)
-    UNCLOSED_CRED_TAG_RE.lastIndex = closeMatch.end
   }
   return spans
 }

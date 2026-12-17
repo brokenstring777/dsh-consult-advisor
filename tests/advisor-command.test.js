@@ -177,3 +177,32 @@ test('/advisor models 在空目录时给出明确错误', async () => {
   assert.equal(result.kind, 'error')
   assert.ok(result.text.includes('empty catalog'))
 })
+
+test('renderAdvisorStatus 在显式 maxOutputTokens 低于推理动态目标时给出明确提示', () => {
+  const capped = renderAdvisorStatus({
+    ...GLOBAL,
+    reasoningEffort: 'high',
+    maxOutputTokens: 8192,
+    maxOutputTokensExplicit: true,
+  })
+  assert.ok(capped.includes('maxOut=8192 (explicit_config; explicit cap below dynamic target 16384'), capped)
+  assert.ok(capped.includes('raise or remove maxOutputTokens'), capped)
+
+  const legacy = renderAdvisorStatus({
+    ...GLOBAL,
+    reasoningEffort: 'high',
+    maxOutputTokens: 2048,
+    maxOutputTokensExplicit: true,
+  })
+  assert.ok(legacy.includes('maxOut=2048 (legacy_persisted_2048; legacy persisted cap (dynamic target 16384)'), legacy)
+  assert.ok(legacy.includes('remove maxOutputTokens'), legacy)
+
+  const sufficient = renderAdvisorStatus({
+    ...GLOBAL,
+    reasoningEffort: 'high',
+    maxOutputTokens: 16384,
+    maxOutputTokensExplicit: true,
+  })
+  assert.ok(sufficient.includes('maxOut=16384 (explicit_config; config baseline'), sufficient)
+  assert.ok(!sufficient.includes('explicit cap below dynamic target'), sufficient)
+})

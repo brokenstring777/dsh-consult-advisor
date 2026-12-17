@@ -52,6 +52,21 @@ window.__ModuleLoader__.load({
         finalReviewHint: '回合收尾时由运行时请顾问复核一次（初答可能已显示）；有建议就让主模型补充或改写回复。顾问判断无必改硬伤时保持沉默。',
         finalReviewOn: '已开启',
         finalReviewOff: '已关闭',
+        triggersTitle: '生效触发组合',
+        triggersStrategy: '策略',
+        triggersFinalReview: '收尾复核',
+        triggersProactive: '定时巡检',
+        triggersProactiveOn: '开启',
+        triggersProactiveOff: '关闭（仅策略为定时巡检时启用）',
+        triggersStuckNudge: '卡住提醒',
+        triggerNoFallbackWarn: '当前为「疑难会诊 + 收尾复核关闭」：主模型不调用 consult_advisor 时没有任何自动兜底（提醒本身不会外发）。如需兜底，请开启收尾复核或改用定时巡检。',
+        recentTurnsTitle: '近 {n} 回合提醒响应',
+        recentTurnsEmpty: '近 N 回合暂无回合记录（决策日志关闭或尚无完成的回合），提醒注入/跟随计数为 0。',
+        recentTurnsLine: '注入 {injected} 次 · 跟随 {followed} 次 · 成功 {succeeded} 次 · 咨询调用 {calls} 次',
+        recentTurnsLoading: '正在读取近 20 回合提醒计数…',
+        recentTurnsUnavailable: '近 20 回合提醒计数暂不可用（可点击下方刷新重试）',
+        routeConflictWarn: '配置冲突：route「{route}」与 provider/model 不一致，route 已被忽略；实际生效路由为 {effective}。请移除旧 route 字段或与 provider/model 对齐。',
+        effectiveRouteLabel: '实际生效路由：{route}',
         reviewRowTitle: '顾问审阅建议',
         reviewRowPartialTitle: '顾问审阅建议（审阅不完整）',
         reviewRowFailedTitle: '顾问本轮未给出意见',
@@ -252,6 +267,21 @@ window.__ModuleLoader__.load({
         finalReviewHint: 'At turn end (initial reply may already be visible) the runtime asks the advisor once; if there is advice the main model follows up or rewrites its reply. The advisor stays silent when there is nothing to fix.',
         finalReviewOn: 'On',
         finalReviewOff: 'Off',
+        triggersTitle: 'Active trigger combination',
+        triggersStrategy: 'Strategy',
+        triggersFinalReview: 'Turn-end review',
+        triggersProactive: 'Proactive patrol',
+        triggersProactiveOn: 'On',
+        triggersProactiveOff: 'Off (only active when strategy is proactive)',
+        triggersStuckNudge: 'Stuck reminder',
+        triggerNoFallbackWarn: 'Breakthrough + turn-end review OFF: there is NO automatic fallback if the main model does not call consult_advisor (the reminder itself sends nothing). Turn on turn-end review or switch to proactive patrol for a fallback.',
+        recentTurnsTitle: 'Reminder response in the last {n} turns',
+        recentTurnsEmpty: 'No completed turns recorded in the recent window (decision log off or no turn finished yet); reminder injection/follow counts are 0.',
+        recentTurnsLine: 'Injected {injected} · followed {followed} · succeeded {succeeded} · consult calls {calls}',
+        recentTurnsLoading: 'Loading reminder counts for the last 20 turns…',
+        recentTurnsUnavailable: 'Reminder counts for the last 20 turns are unavailable (refresh below to retry)',
+        routeConflictWarn: 'Config conflict: route "{route}" disagrees with provider/model, so route is ignored; the effective route is {effective}. Remove the stale route field or align it with provider/model.',
+        effectiveRouteLabel: 'Effective route: {route}',
         reviewRowTitle: 'Advisor review',
         reviewRowPartialTitle: 'Advisor review (incomplete)',
         reviewRowFailedTitle: 'Advisor gave no advice this turn',
@@ -1378,6 +1408,14 @@ window.__ModuleLoader__.load({
         var resolvedRoute = resolveAdvisorRoute(value)
         var provider = resolvedRoute.provider
         var model = resolvedRoute.model
+        var rawRouteField = typeof value.route === 'string' ? value.route.trim() : ''
+        var routeConflict = false
+        if (rawRouteField !== '' && provider !== '' && model !== '') {
+          var conflictSlash = rawRouteField.indexOf('/')
+          var conflictProvider = conflictSlash > 0 ? rawRouteField.slice(0, conflictSlash).trim() : ''
+          var conflictModel = conflictSlash > 0 && conflictSlash < rawRouteField.length - 1 ? rawRouteField.slice(conflictSlash + 1).trim() : ''
+          routeConflict = conflictProvider !== provider || conflictModel !== model
+        }
         var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
         var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
         var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
@@ -1456,6 +1494,25 @@ window.__ModuleLoader__.load({
           }, 1000)
           return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
         }, [remoteReady, statsState.status, statsState.data && statsState.data.activeRequests ? statsState.data.activeRequests.length : 0])
+
+        // 触发可见性：打开设置页即自动读取一次近 N 回合提醒计数（不轮询；主动请求仅在活跃时进行）。
+        useEffect(function () {
+          if (!remoteReady || statsState.status !== 'idle') return
+          var live = true
+          setStatsState({ status: 'loading', data: null })
+          fetchStats().then(function (result) {
+            if (!live) return
+            if (result && result.ok === true && result.global && typeof result.global === 'object') {
+              setStatsState({ status: 'ready', data: result.global })
+              return
+            }
+            setStatsState({ status: 'unavailable', data: null })
+          }).catch(function () {
+            if (!live) return
+            setStatsState({ status: 'unavailable', data: null })
+          })
+          return function () { live = false }
+        }, [remoteReady])
 
         useEffect(function () {
           if (!remoteReady) return
@@ -1738,6 +1795,33 @@ window.__ModuleLoader__.load({
               : null)
         }
 
+        var triggerSection = h('div', { className: 'ca-section', 'data-section': 'triggers' },
+          h('div', { className: 'ca-title' }, t.triggersTitle),
+          h('div', { className: 'ca-hint', 'data-trigger-combo': strategy + ':finalReview=' + (finalReview ? 'on' : 'off') },
+            t.triggersStrategy + '：' + (strategy === 'breakthrough' ? t.strategyBreakthrough : (strategy === 'proactive' ? t.strategyProactive : t.strategyMinimax))
+            + ' · ' + t.triggersFinalReview + '：' + (finalReview ? t.finalReviewOn : t.finalReviewOff)
+            + ' · ' + t.triggersProactive + '：' + (strategy === 'proactive' ? t.triggersProactiveOn : t.triggersProactiveOff)
+            + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? '开启' : '关闭')),
+          strategy === 'breakthrough' && !finalReview
+            ? h('div', { className: 'ca-error', 'data-trigger-warning': 'no-fallback' }, t.triggerNoFallbackWarn)
+            : null,
+          routeConflict
+            ? h('div', { className: 'ca-error', 'data-route-conflict': 'true' },
+              t.routeConflictWarn.replace('{route}', rawRouteField).replace('{effective}', provider + '/' + model))
+            : (hasModel ? h('div', { className: 'ca-hint', 'data-effective-route': 'true' }, t.effectiveRouteLabel.replace('{route}', provider + '/' + model)) : null),
+          h('div', { className: 'ca-hint', 'data-recent-turns': 'true' }, (function () {
+            if (statsState.status === 'loading' || statsState.status === 'idle') return t.recentTurnsLoading
+            var recent = statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object' ? statsState.data.recentTurns : null
+            if (!recent || typeof recent !== 'object') return t.recentTurnsUnavailable
+            var windowN = typeof recent.windowSize === 'number' ? recent.windowSize : 20
+            if (!(recent.turns > 0)) return t.recentTurnsEmpty
+            return t.recentTurnsTitle.replace('{n}', String(windowN)) + '：'
+              + t.recentTurnsLine
+                .replace('{injected}', String(recent.nudgeInjected || 0))
+                .replace('{followed}', String(recent.nudgeFollowed || 0))
+                .replace('{succeeded}', String(recent.nudgeSucceeded || 0))
+                .replace('{calls}', String(recent.calls || 0))
+          })()))
         return h('div', { className: 'ca-card' },
           // 1. 状态总览卡 + 全局开关
           h('div', { className: 'ca-heroCard', 'data-state': heroState },
@@ -1884,7 +1968,9 @@ window.__ModuleLoader__.load({
                 onClick: onToggleFinalReview,
               }, h('span', { className: 'ca-knob' })))),
 
-          // 3.6 预算上限 + 决策日志（效果观测与成本闸门）
+          // 3.5.1 生效触发组合、路由冲突与近 N 回合提醒计数
+          triggerSection,
+
           h('div', { className: 'ca-section', 'data-section': 'budget' },
             h('div', { className: 'ca-row' },
               h('div', null,

@@ -705,7 +705,7 @@ for (const channel of channels) {
         assert.deepEqual(detail?.causes, [options.edit ? 'edited_clip' : 'budget_trim'])
         assert.equal(detail.maxConversationBytes, 1024)
         if (channel === 'tool') assert.deepEqual(detail, review.result.inputTruncation)
-      } else assert.equal(detail, undefined)
+      } else assert.equal(detail, null, '无输入截断时日志显式写 null，而不是缺字段')
       if (channel === 'tool') assert.deepEqual(review.result.partialReasons, [reason])
       else {
         assert.match(review.notices[0].content[0].text, /partial/i)

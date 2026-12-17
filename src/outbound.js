@@ -8,6 +8,7 @@
  */
 
 import {
+  COMPACT_TOOL_KEEP,
   DEFAULT_MAX_SESSION_EVENTS,
   OMITTED_MARKER,
   boundSessionEvents,
@@ -24,6 +25,7 @@ import {
   resolveRouteCapacity,
 } from './context-budget.js'
 import {
+  KNOWN_READONLY_TOOLS,
   allocateDynamicBudget,
   buildCoverageSummary,
   buildEvidenceInventory,
@@ -81,6 +83,14 @@ export function escapeTranscriptBody(text) {
   if (typeof text !== 'string' || text.length === 0) return ''
   return text
     .replace(/^([ \t]*)(###(?:\s|$))/gm, '$1\\$2')
+    .replace(
+      /^([ \t]*(?:>[ \t]*)+)(#{1,6}[ \t]*(?:User|Assistant|Tool\b|Runtime\b|Notice\b|Batch\b|Evidence\b)|###(?:\s|$))/gim,
+      '$1\\$2',
+    )
+    .replace(
+      /^([ \t]*)(#{1,6}[ \t]*(?:User|Assistant|Tool\s+result|Runtime\s+notice|Batch\s+finding|Evidence)\b)/gim,
+      '$1\\$2',
+    )
     .replace(
       /^([ \t]*)(\[(?:Review phase:|Privacy tier:|The other model asked you to look at:|Independent audit pack|runtime notice\b|…earlier messages omitted|\d+ message\(s\) in this transcript|\d+ earlier message\(s\) omitted))/gm,
       '$1\\$2',
@@ -370,22 +380,34 @@ export function applyImageLimits(images, limits) {
 export function applyEditedPayload(edited, options) {
   const raw = typeof edited === 'string' ? edited : ''
   if (raw.trim() === '') return { blocked: true }
-  if (options?.secretPolicy === 'block' && scanHighConfidenceSecrets(raw).length > 0) {
-    return { blocked: true }
-  }
-  const sanitizeOpts = { mask: true, scrub: options?.redactBeforeSend === true }
-  const cleaned = sanitizeText(raw, sanitizeOpts)
   const maxBytes = typeof options?.maxConversationBytes === 'number' && options.maxConversationBytes > 0
     ? options.maxConversationBytes
     : 120000
-  const originalBytes = Buffer.byteLength(cleaned, 'utf8')
+  // 改稿扫描上限：防止数 MB 粘贴文本在截断前同步阻塞事件循环，同时对截断边界 fail-closed。
+  const maxRawScanBytes = Math.max(maxBytes * 2, MAX_RAW_CONTENT_SCAN_BYTES)
+  const rawBytes = utf8Bytes(raw)
+  const scanCapped = rawBytes > maxRawScanBytes
+  if (scanCapped && options?.secretPolicy === 'block') {
+    return { blocked: true }
+  }
+  const boundedRaw = scanCapped ? cutToBytes(raw, maxRawScanBytes).text : raw
+  if (options?.secretPolicy === 'block' && scanHighConfidenceSecrets(boundedRaw).length > 0) {
+    return { blocked: true }
+  }
+  const sanitizeOpts = { mask: true, scrub: options?.redactBeforeSend === true }
+  let cleaned = sanitizeText(boundedRaw, sanitizeOpts)
+  if (scanCapped && scanTruncatedTailSecrets(cleaned)) {
+    cleaned = maskTruncatedTailSecrets(cleaned)
+  }
+  const originalBytes = scanCapped ? rawBytes : Buffer.byteLength(cleaned, 'utf8')
   const requiredTail = Array.isArray(options?.requiredTail)
     ? options.requiredTail.filter(item => typeof item === 'string' && item.trim().length > 0)
     : []
   const cut = cutToBytes(cleaned, maxBytes)
+  const wasTruncated = cut.truncated || scanCapped
   // 截断必须**留痕**：用户改的稿尾部被无声切掉时，用户和顾问都该知道。
   // 之前这里直接取 `.text`，把 `.truncated` 丢了——改稿被截时用户毫无察觉。
-  if (!cut.truncated) {
+  if (!wasTruncated) {
     return { blocked: false, text: cut.text, truncated: false, originalBytes, sentBytes: originalBytes, maxBytes }
   }
   const marker = '[Your edited request package was cut off here at the conversation size limit; the tail was not sent.]'
@@ -477,6 +499,26 @@ export function prepareAdvisorOutbound(messages, options = {}) {
   addScanIdx(lastAssistantScanIdx)
   for (let i = toolScanIndices.length - 1; i >= Math.max(0, toolScanIndices.length - 2); i -= 1) {
     addScanIdx(toolScanIndices[i])
+  }
+  // 其次优先扫描本轮全部必保工具（错误/写/命令/未知工具）及最新人工前最近 3 条关键工具，
+  // 防止后续普通背景或大只读日志耗尽累计扫描配额、饿死早期 required 证据。
+  const isCriticalScanTool = msg => {
+    if (msg?.role !== 'tool' || isPriorAdviceTool(msg)) return false
+    if (msg.isError === true) return true
+    const lower = String(msg.name ?? '').toLowerCase()
+    return COMPACT_TOOL_KEEP.has(lower) || !KNOWN_READONLY_TOOLS.has(lower)
+  }
+  for (let i = tieredMsgs.length - 1; i > lastHumanScanIdx; i -= 1) {
+    if (isCriticalScanTool(tieredMsgs[i])) addScanIdx(i)
+  }
+  if (lastHumanScanIdx > 0) {
+    let recentHistAdded = 0
+    for (let i = lastHumanScanIdx - 1; i >= 0 && recentHistAdded < 3; i -= 1) {
+      if (isCriticalScanTool(tieredMsgs[i])) {
+        addScanIdx(i)
+        recentHistAdded += 1
+      }
+    }
   }
   // 其余消息按从新到旧分配剩余扫描配额。
   for (let i = tieredMsgs.length - 1; i >= 0; i -= 1) {
@@ -950,6 +992,24 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     }
   }
 
+  // 显式 maxConversationBytes 渲染后硬顶复核：防止省略标记、转义膨胀与协议头使最终外发载荷越过用户显式上限。
+  if (options.maxConversationBytesExplicit === true && budgetPlan.maxConversationBytes > 0) {
+    const hardCap = budgetPlan.maxConversationBytes
+    const reportedCap = budgetPlan.effectiveConversationBytes
+    for (let pass = 0; pass < 3; pass += 1) {
+      const renderedBytes = utf8Bytes(rendered.payloadText)
+      if (renderedBytes <= hardCap) break
+      const overshoot = renderedBytes - hardCap
+      const nextBudget = Math.max(0, effectiveBudgetBytes - overshoot - (pass === 0 ? 64 : 128))
+      if (nextBudget >= effectiveBudgetBytes) break
+      effectiveBudgetBytes = nextBudget
+      allocation = allocateDynamicBudget(sanitized, inventory, effectiveBudgetBytes, allocationOptions)
+      trim = allocation.trim
+      rendered = buildRenderedAndMetrics(allocation, trim, reportedCap)
+      if (effectiveBudgetBytes === 0) break
+    }
+  }
+
   return {
     blocked: false,
     insufficientCapacity: false,
@@ -1049,6 +1109,8 @@ export function createRouteReplanner(options) {
           : undefined,
         maxTokens: fallbackMaxTokens,
         maxOutputTokensSource: fallbackBudget.source,
+        explicitBelowDynamic: fallbackBudget.explicitBelowDynamic,
+        dynamicCandidate: fallbackBudget.dynamicCandidate,
         resized: reEdited.truncated,
       }
     }
@@ -1072,6 +1134,8 @@ export function createRouteReplanner(options) {
       imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
       maxTokens: fallbackMaxTokens,
       maxOutputTokensSource: fallbackBudget.source,
+      explicitBelowDynamic: fallbackBudget.explicitBelowDynamic,
+      dynamicCandidate: fallbackBudget.dynamicCandidate,
       resized: fbBytes < primaryBytes,
     }
   }

@@ -179,7 +179,7 @@ export function buildAdvisorPolicy(profile = 'general', mode = 'review') {
 
 /** 工具终审和自动首审共用；只放在转录后的阶段说明，不改系统前缀。 */
 export const FINAL_EVIDENCE_CHECK = [
-  '1) Deliverable fit FIRST: separate the requested deliverable (type, format, perspective) from any request reported in the material (e.g., drafting a record/note vs answering a reported request). For a wrong task, contrast requested and actual outputs before details. Apply user corrections in order: drop superseded terms; keep those that still apply.',
+  '1) Deliverable fit FIRST: separate the requested deliverable (type, format, perspective) from any request reported in the material (e.g., drafting a record/note vs answering a reported request). If a brief wrapper instruction conflicts with a deliverable type/format explicitly required in the material, flag the conflict rather than assuming one. For a wrong task, contrast requested and actual outputs before details. Apply user corrections in order: drop superseded terms; keep those that still apply.',
   '2) Evidence & logic: independently test key claims and any decisive implicit premise against the visible source and strongest counterexample; before claiming missing information, trace linked records by key and version (same entity is not same record). Filter eligible options before comparing and recompute from the right baseline; compare current state to requested state (separate pending/completed steps; flag redundant changes). Check the actual deliverable (not earlier discussion); unseen/clipped text is not proof of omission; cite the triggering fact for conditional omissions.',
   '3) Reversal bar: pair each specific defect with supporting evidence and the smallest correction. Reversal needs decisive evidence against the original and for its replacement under the same constraints; another valid option is not a defect. If only the original is refuted, advise retraction without guessing; if independently supported, fix only the reasoning; missing support is not a contradiction (name missing fact and deciding check).',
 ].join('\n')
@@ -276,7 +276,7 @@ export function stuckNudge(stuck) {
     }
   }
   if (parts.length === 0) return ''
-  return `[Advisor intervention: ${parts.join(' ')} If still blocked after cheap checks, we strongly recommend \`consult_advisor\` (phase: "stuck" or "solve") with a short \`focus\` on the failure and evidence. Consultation is optional; this reminder sends nothing.]`
+  return `[Advisor intervention: ${parts.join(' ')} Repeating the same failing action is unlikely to resolve this. We strongly recommend calling \`consult_advisor\` now (phase: "stuck" or "solve") with a short \`focus\` on the failure, what you already tried, and the exact evidence. Consultation is optional and non-binding; this reminder sends nothing by itself.]`
 }
 
 /**
@@ -321,7 +321,7 @@ export function mainModelSection(strategy = 'minimax', reviewEverySteps = 10, pr
       '',
       'Across coding, academic writing, slides/PPT, research, learning or planning, prefer a low-cost self-check when a small test, derivation or source lookup can settle the question. Skip consultation for routine work and avoid redundant `final` checks after clean verification.',
       'Consider `plan` or `decide` before committing to a design, method or irreversible choice where a wrong turn would cause heavy rework. Use `pivot` for a disputed change of direction.',
-      'For a hard problem or repeated failures (`phase: "solve"` or `"stuck"`), consider a second opinion if still blocked. `[Advisor intervention: ...]` is optional; tool volume, elapsed time and repeated reads alone are not reasons to consult.',
+      'For a hard problem or repeated failures (`phase: "solve"` or `"stuck"`), consider a second opinion if still blocked. When the runtime injects an `[Advisor intervention: ...]` note, treat it as a direct cue: call `consult_advisor` now with the failure and what you already tried before repeating the same failing action. Such a reminder is non-binding; tool volume, elapsed time and repeated reads alone are not reasons to consult.',
       '',
       'Keep `focus` short and in plain text. Include what applies: question or trade-off; what you tried and actual vs expected results; permitted evidence pointers; counterevidence or a blind spot. Ask the user directly about unclear intent.',
       'Call it as its own step, never in the same batch as file writes or other mutations.',

@@ -961,13 +961,13 @@ function allocateMessages(sanitizedMessages, inventory, maxBytes, options) {
       bgOtherItems.push(item)
     }
   }
+  // 若已有超出软上限的必要项待回补，先为必要项留足差额，绝不因保留背景项（bgRead 或 bgOther）把必要证据降级为 partial。
+  const totalRequiredDeficit = selectedRequired.reduce((sum, item) => {
+    const fullCost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
+    const currentAlloc = allocatedByIndex.get(item.index) ?? 0
+    return sum + Math.max(0, fullCost - currentAlloc)
+  }, 0)
   if (bgReadItems.length > 0 && remainingBudget > 0) {
-    // 若已有超出软上限的必要项待回补，先为必要项留足差额，绝不因保留本轮背景只读把必要证据降级为 partial。
-    const totalRequiredDeficit = selectedRequired.reduce((sum, item) => {
-      const fullCost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
-      const currentAlloc = allocatedByIndex.get(item.index) ?? 0
-      return sum + Math.max(0, fullCost - currentAlloc)
-    }, 0)
     const bgReadBudget = Math.max(0, remainingBudget - totalRequiredDeficit)
     const bgReadsNewestFirst = [...bgReadItems].sort((a, b) => b.index - a.index)
     const minBgReadCost = MESSAGE_FRAMING_BYTES + COMPACT_READ_PREVIEW_BYTES
@@ -1003,12 +1003,14 @@ function allocateMessages(sanitizedMessages, inventory, maxBytes, options) {
     }
   }
   const backgroundNewestFirst = [...bgOtherItems].sort((a, b) => b.index - a.index)
+  let bgOtherBudget = Math.max(0, remainingBudget - totalRequiredDeficit)
   for (const item of backgroundNewestFirst) {
     const cost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
-    if (cost <= remainingBudget) {
+    if (cost <= bgOtherBudget) {
       keptIndices.add(item.index)
       allocatedByIndex.set(item.index, cost)
       remainingBudget -= cost
+      bgOtherBudget -= cost
     }
   }
 

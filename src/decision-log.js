@@ -263,6 +263,11 @@ function normalizeFocusLimit(value) {
 
 const COVERAGE_STATUS_SET = new Set(COVERAGE_STATUSES)
 const CONTEXT_STRATEGY_SET = new Set(CONTEXT_STRATEGIES)
+/** 覆盖快照未取到时的原因枚举（与显式 coverage:null 成对落盘）。 */
+export const COVERAGE_MISSING_REASONS = Object.freeze([
+  'not_captured', 'pre_dispatch', 'not_built', 'legacy_unknown',
+])
+const COVERAGE_MISSING_REASON_SET = new Set(COVERAGE_MISSING_REASONS)
 
 function normalizeOutputTruncation(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -369,14 +374,26 @@ export function sanitizeLogEntry(entry, ts) {
       const partial = normalizePartialList(entry.partialReasons)
       if (partial.length > 0) out.partialReasons = partial
     }
-    const inputTruncation = normalizeInputTruncation(entry.inputTruncation)
-    if (inputTruncation !== undefined) out.inputTruncation = inputTruncation
-    const outputTruncation = normalizeOutputTruncation(entry.outputTruncation)
-    if (outputTruncation !== undefined) out.outputTruncation = outputTruncation
+    // 显式 null = 已确认无截断；对象 = 有结构化明细；缺省只可能来自旧版本日志。
+    if (entry.inputTruncation === null) out.inputTruncation = null
+    else {
+      const inputTruncation = normalizeInputTruncation(entry.inputTruncation)
+      if (inputTruncation !== undefined) out.inputTruncation = inputTruncation
+    }
+    if (entry.outputTruncation === null) out.outputTruncation = null
+    else {
+      const outputTruncation = normalizeOutputTruncation(entry.outputTruncation)
+      if (outputTruncation !== undefined) out.outputTruncation = outputTruncation
+    }
     const outputDiagnostics = normalizeOutputDiagnostics(entry.outputDiagnostics)
     if (outputDiagnostics !== undefined) out.outputDiagnostics = outputDiagnostics
-    const coverage = normalizeCoverage(entry.coverage)
-    if (coverage !== undefined) out.coverage = coverage
+    if (entry.coverage === null) out.coverage = null
+    else {
+      const coverage = normalizeCoverage(entry.coverage)
+      if (coverage !== undefined) out.coverage = coverage
+    }
+    const coverageMissingReason = enumOf(entry.coverageMissingReason, COVERAGE_MISSING_REASON_SET)
+    if (coverageMissingReason !== undefined) out.coverageMissingReason = coverageMissingReason
     const verdict = enumOf(entry.verdict, LOG_VERDICTS)
     if (verdict !== undefined) out.verdict = verdict
     const route = safeToken(entry.route)
@@ -735,7 +752,16 @@ export function createDecisionLog(options = {}) {
     if (payload === null) return false
     // 版本归属：决策记录一律带上**写入方**的插件版本（调用方显式给的值优先）。
     // 旧日志没有这个字段，读取侧不得把它补成当前版本，报告按 `unknown` 单列。
-    if (payload.kind === 'decision' && payload.pluginVersion === undefined) payload.pluginVersion = pluginVersion()
+    if (payload.kind === 'decision') {
+      if (payload.pluginVersion === undefined) payload.pluginVersion = pluginVersion()
+      // 每条决策都带可机读的“无截断/无覆盖”标记，成功与失败终态同一口径；旧记录读取侧不回填。
+      if (payload.inputTruncation === undefined) payload.inputTruncation = null
+      if (payload.outputTruncation === undefined) payload.outputTruncation = null
+      if (payload.coverage === undefined) {
+        payload.coverage = null
+        if (payload.coverageMissingReason === undefined) payload.coverageMissingReason = 'not_captured'
+      }
+    }
     try {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
       if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)

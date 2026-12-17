@@ -32,7 +32,7 @@ export const PARTIAL_REASONS = Object.freeze([
   'max_tokens', 'collection_limit', 'local_clip',
   ...OUTPUT_INCOMPLETE_REASONS,
   'input_truncated', 'images_missing', 'insufficient_evidence', 'synthesis_condensed',
-  'privacy_summary', 'empty_inventory',
+  'privacy_summary', 'empty_inventory', 'unverified_edited_evidence', 'capacity_exceeded',
 ])
 
 /**
@@ -98,9 +98,18 @@ export function partialReasonsOf(request, response, parsed) {
   if (parsed?.truncated) add('local_clip')
   if (response?.synthesisInputCondensed === true) add('synthesis_condensed')
   if (request?.payloadTruncated) add('input_truncated')
-  if (request?.coverage?.gaps?.includes('privacy_summary')) add('privacy_summary')
+  const coverageGaps = Array.isArray(request?.coverage?.gaps) ? request.coverage.gaps : []
+  if (coverageGaps.includes('privacy_summary')) add('privacy_summary')
+  if (coverageGaps.includes('edited_clip')) add('input_truncated')
+  if (!request?.payloadTruncated && coverageGaps.includes('user_edited')) add('unverified_edited_evidence')
+  if (coverageGaps.includes('missing_chunks')) add('input_truncated')
+  if (coverageGaps.includes('synthesis_condensed')) add('synthesis_condensed')
+  if (coverageGaps.includes('insufficient_capacity')) add('capacity_exceeded')
   if (request?.coverage?.emptyInventory === true) add('empty_inventory')
   if (request?.imagesMissing || response?.imagesOmitted) add('images_missing')
+  if (request?.coverage?.status === 'partial' && reasons.length === 0) {
+    add('input_truncated')
+  }
   // 阻断项前置后，原来在裁剪线内的缺口声明仍有效；新露出的声明也不能漏掉。
   if (hasInsufficientEvidenceSignal(parsed?.text, parsed)
     || (parsed?.truncated && hasInsufficientEvidenceSignal(parsed.assessmentText, parsed))) {
@@ -524,6 +533,7 @@ export function sanitizeAdvisorResponse(text, isFindingLabel) {
   out = out.replace(HTML_IMG_TAG_RE, '[外部图片已移除]')
   out = out.replace(HTML_DANGEROUS_ANCHOR_RE, '[已移除危险链接]')
   out = out.replace(MD_DANGEROUS_LINK_RE, '$1 [已移除危险链接]')
+  out = out.replace(/\[(\s*advisor-meta\s*:)/gi, '［$1')
   out = escapeRawHtmlAndFramingTags(out)
   return out
 }

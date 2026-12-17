@@ -275,6 +275,12 @@ async function requestWithRetry(ctx, request) {
           ...(typeof replanned.maxOutputTokensSource === 'string' && replanned.maxOutputTokensSource !== ''
             ? { maxOutputTokensSource: replanned.maxOutputTokensSource }
             : {}),
+          ...(typeof replanned.explicitBelowDynamic === 'boolean'
+            ? { explicitBelowDynamic: replanned.explicitBelowDynamic }
+            : {}),
+          ...(Number.isSafeInteger(replanned.dynamicCandidate) && replanned.dynamicCandidate > 0
+            ? { dynamicCandidate: replanned.dynamicCandidate }
+            : {}),
         }
         replannedMeta = {
           payloadText: targetFields.payloadText,
@@ -286,6 +292,12 @@ async function requestWithRetry(ctx, request) {
           ...(Number.isSafeInteger(targetFields.maxTokens) && targetFields.maxTokens > 0 ? { maxTokens: targetFields.maxTokens } : {}),
           ...(typeof targetFields.maxOutputTokensSource === 'string' && targetFields.maxOutputTokensSource !== ''
             ? { maxOutputTokensSource: targetFields.maxOutputTokensSource }
+            : {}),
+          ...(typeof targetFields.explicitBelowDynamic === 'boolean'
+            ? { explicitBelowDynamic: targetFields.explicitBelowDynamic }
+            : {}),
+          ...(Number.isSafeInteger(targetFields.dynamicCandidate) && targetFields.dynamicCandidate > 0
+            ? { dynamicCandidate: targetFields.dynamicCandidate }
             : {}),
         }
         if (replanned.resized === true) {
@@ -306,17 +318,20 @@ async function requestWithRetry(ctx, request) {
       }
     }
     // 备用路由也失败：**报主路由的类别**（它解释了为什么会发生这次切换，
-    // 也是用户自己配的那条路由），备用路由自己的类别单列在 fallbackTried 里。
+    // 也是用户自己配的那条路由），备用路由自己的类别与重算元数据单列在 fallbackTried / effectiveRequest 里。
     const fallbackFailure = decorateFailure(retry)
     return {
       ...fallbackFailure,
       failureKind: result.failureKind,
       failureText: result.failureText,
+      ...(replannedMeta !== undefined ? { effectiveRequest: replannedMeta } : {}),
       fallbackTried: {
         provider: fallback.provider,
         model: fallback.model,
         reason: result.failureKind,
         failureKind: fallbackFailure.failureKind,
+        ...(typeof fallbackFailure.status === 'string' ? { status: fallbackFailure.status } : {}),
+        ...(typeof fallbackFailure.reason === 'string' ? { failureReason: fallbackFailure.reason } : {}),
       },
     }
   }

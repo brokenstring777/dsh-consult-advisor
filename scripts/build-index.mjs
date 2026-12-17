@@ -22,6 +22,7 @@ const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
 const args = process.argv.slice(2)
 const useGit = args.includes('--git')
 const allowPrerelease = args.includes('--allow-prerelease')
+const requireRelease = args.includes('--require-release')
 const outIndex = args.includes('--out')
   ? resolve(ROOT, args[args.indexOf('--out') + 1])
   : resolve(ROOT, 'market/index.json')
@@ -72,15 +73,50 @@ function headCommitTime() {
   return Math.floor(Date.parse(iso) / 1000)
 }
 
+/**
+ * 取指定版本 tag（vX.Y.Z）指向的 commit sha；不存在时返回空串。
+ * @param {string} ver 版本号。
+ * @returns {string} sha 或空串。
+ */
+function tagCommitFor(ver) {
+  try {
+    return execFileSync('git', ['rev-parse', '--verify', `refs/tags/v${ver}^{commit}`], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim()
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 取指定 git ref 的提交时间（Unix 秒）。
+ * @param {string} ref git ref / commit sha。
+ * @returns {number} 秒。
+ */
+function commitTime(ref) {
+  const iso = execFileSync('git', ['show', '-s', '--format=%cI', ref], { cwd: ROOT, encoding: 'utf8' }).trim()
+  return Math.floor(Date.parse(iso) / 1000)
+}
+
 const npmTime = await npmPublishTime()
 const useNpm = !useGit && npmTime !== null
+const releaseTagCommit = tagCommitFor(pkg.version)
+
+if (!useNpm && requireRelease && releaseTagCommit === '') {
+  console.error(`consult-advisor: refusing to build public market/index.json for unreleased version ${pkg.version} (neither published on npm nor tagged v${pkg.version}).`)
+  process.exit(1)
+}
+
+const gitTargetRef = releaseTagCommit !== '' ? releaseTagCommit : headCommit()
 
 const version = {
   version: pkg.version,
-  publishTimestamp: useNpm ? npmTime : headCommitTime(),
+  publishTimestamp: useNpm ? npmTime : commitTime(gitTargetRef),
   source: useNpm
     ? { type: 'npm', registry: `${REGISTRY}/` }
-    : { type: 'git', url: pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '.git'), commit: headCommit() },
+    : { type: 'git', url: pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '.git'), commit: gitTargetRef },
   engines: { dsh: pkg.engines.dsh },
 }
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createFinalReviewHook, buildFinalReviewMessage } from '../src/final-review.js'
 import { createInsights } from '../src/insights.js'
 import { createRuntime } from '../src/runtime.js'
-import { buildAdvisorPolicy } from '../src/policy.js'
+import { buildAdvisorPolicy, FINAL_EVIDENCE_CHECK } from '../src/policy.js'
 import {
   ADVISOR_REVIEW_OPENING_TAG,
   REVIEW_NOTE_ANSWER,
@@ -812,3 +812,44 @@ async function checkPartialNotice(reply) {
   assert.equal(conv.messages.length, 1, '零建议的本地 partial notice 不得在后续轮次重复外发')
   assert.ok(!noticeText.includes(reply), '通知只保留残缺原因，不回传被过滤正文')
 }
+
+test('explicitBelowDynamic 诊断闭环：final-review 在显式 8192 + high 推理遇到 max_tokens 截断时透出动态推荐值 16384', async () => {
+  const ctx = makeCtx('')
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      yield { type: 'finish', reason: { kind: 'max_tokens' } }
+    },
+  })
+  const runtime = createRuntime()
+  const appended = []
+  const session = {
+    id: 's-final-explicit-below-dynamic',
+    header: { delegationDepth: 0, isSeeded: false },
+    append(type, data, opts) { appended.push({ type, data, opts }); return { seq: appended.length } },
+  }
+  const agent = makeAgent(session)
+  runtime.recordSessionEvent(session, userMessage('检查这段代码'), 100)
+  runtime.recordSessionEvent(session, toolCallWith('write', '{"path":"a.js","content":"ok"}'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('已修改。'), 100)
+
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({
+      ...CONFIG,
+      reasoningEffort: 'high',
+      maxOutputTokens: 8192,
+      maxOutputTokensExplicit: true,
+    }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+  await hook({ agent, turn: 1, signal: new AbortController().signal })
+
+  assert.equal(appended.length, 1, '应写入可见失败提示')
+  const noticeText = appended[0].data.content[0].text
+  assert.match(noticeText, /maxTokens=8192/)
+  assert.match(noticeText, /低于当前推理动态推荐值 16384/)
+  assert.match(noticeText, /移除显式 maxOutputTokens/)
+  assert.match(FINAL_EVIDENCE_CHECK, /wrapper instruction conflicts with a deliverable type\/format explicitly required in the material/i)
+})

@@ -850,3 +850,45 @@ test('P0-07 实测回归：思考模型消耗 outputTokens 但未返回可见正
   assert.equal(res.usage?.outputTokens, 561)
   assert.match(res.failureText, /561.*思考链|reasoningEffort/)
 })
+
+test('explicitBelowDynamic 诊断闭环：显式 8192 + high 推理触发 max_tokens 截断时提示动态推荐值 16384', async () => {
+  const makeTruncCtx = () => {
+    const ctx = makeCtx()
+    ctx.llm.prepareCall = async config => ({
+      config: { ...config },
+      async *stream() {
+        yield { type: 'finish', reason: { kind: 'max_tokens' } }
+      },
+    })
+    return ctx
+  }
+
+  const cappedCfg = normalizeConfig({
+    enabled: true,
+    pilotPreset: 'pilot',
+    provider: 'llm-deepseek',
+    model: 'deepseek-v4',
+    confirmBeforeSend: false,
+    reasoningEffort: 'high',
+    maxOutputTokens: 8192,
+  }).config
+  const cappedRes = await createTool(makeTruncCtx(), cappedCfg, createRuntime()).execute({ phase: 'final' }, exec())
+  assert.equal(cappedRes.status, 'truncated')
+  assert.equal(cappedRes.reason, 'max_tokens')
+  assert.match(cappedRes.failureText ?? '', /maxTokens=8192/)
+  assert.match(cappedRes.failureText ?? '', /低于当前推理动态推荐值 16384/)
+  assert.match(cappedRes.failureText ?? '', /移除显式 maxOutputTokens/)
+
+  const dynamicCfg = normalizeConfig({
+    enabled: true,
+    pilotPreset: 'pilot',
+    provider: 'llm-deepseek',
+    model: 'deepseek-v4',
+    confirmBeforeSend: false,
+    reasoningEffort: 'high',
+  }).config
+  const dynamicRes = await createTool(makeTruncCtx(), dynamicCfg, createRuntime()).execute({ phase: 'final' }, exec())
+  assert.equal(dynamicRes.status, 'truncated')
+  assert.match(dynamicRes.failureText ?? '', /maxTokens=16384/)
+  assert.doesNotMatch(dynamicRes.failureText ?? '', /低于当前推理动态推荐值/)
+})
