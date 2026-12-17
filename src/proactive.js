@@ -48,7 +48,7 @@ function boundSummary(summary) {
  * `source.decisionId` 是这条巡检结论在决策日志里的决策 id：它同时是
  * 「事件确认送达」的关联令牌——只有会话事件里真的出现这条消息，才算送达。
  * 令牌里只有 id，**没有建议正文**。
- * @param {{route: string, everySteps: number, step: number, advice: string, truncated?: boolean, verdict?: string, decisionId?: string}} info 巡检结果信息。
+ * @param {{route: string, everySteps: number, step: number, advice: string, truncated?: boolean, verdict?: string, decisionId?: string, noticeOnly?: boolean, coverageStatus?: string}} info 巡检结果信息。
  * @returns {object} 冻结的 UserMessage 对象。
  */
 export function buildProactiveNoticeMessage(info) {
@@ -59,7 +59,9 @@ export function buildProactiveNoticeMessage(info) {
   const decisionId = typeof info.decisionId === 'string' ? info.decisionId : ''
   const text = buildReviewAdviceText({
     advice: info.advice,
+    coverageStatus: info.coverageStatus,
     final: false,
+    partialSilent: info.noticeOnly === true,
     header: `[${label} · proactive check (${stepLabel}, ${info.route})${trunc}]`,
   })
   return Object.freeze({
@@ -571,6 +573,8 @@ export function createProactivePreStep(deps) {
         maxResponseBytes: config.maxResponseBytes,
       })
       const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)
+      // 残缺状态仍需可见，但没有正文就不生成采纳令牌或投递记录。
+      const hasAdvice = gate.inject && !gate.noticeOnly
       const outputDiagnostics = buildOutputDiagnostics({
         provider: effectiveProvider,
         response,
@@ -579,16 +583,18 @@ export function createProactivePreStep(deps) {
         maxOutputTokens: resolvedMaxTokens,
         maxOutputTokensSource: resolvedMaxTokensSource,
         maxResponseBytes: config.maxResponseBytes,
-        hostVisibility: gate.inject ? 'unknown' : 'not_delivered',
+        hostVisibility: hasAdvice ? 'unknown' : 'not_delivered',
       })
       // 决策 id 先预留（notice 里的「事件确认送达」令牌必须先于提交存在）。
-      const decisionId = gate.inject ? (runtime.reserveDecisionId?.() ?? '') : ''
+      const decisionId = hasAdvice ? (runtime.reserveDecisionId?.() ?? '') : ''
       const notice = gate.inject
         ? buildProactiveNoticeMessage({
           route: effectiveRoute,
           everySteps,
           step,
           advice: gate.advice,
+          coverageStatus: effectiveReq.coverage?.status,
+          noticeOnly: gate.noticeOnly,
           truncated: parsed.truncated || response.truncated === true,
           verdict: outcome,
           decisionId,
@@ -628,12 +634,12 @@ export function createProactivePreStep(deps) {
         usage: response.usage,
         proactive: true,
         channel: 'proactive',
-        advice: gate.inject ? gate.advice : undefined,
+        advice: hasAdvice ? gate.advice : undefined,
         severity: {
           ...gate.counts,
           dropped: gate.dropped,
           gate: gate.gate,
-          injected: gate.inject,
+          injected: hasAdvice,
         },
         ...proactiveMeta,
         payloadBytes,
@@ -651,7 +657,7 @@ export function createProactivePreStep(deps) {
         severity: gate.counts,
         dropped: gate.dropped,
         durationMs,
-        adviceChars: gate.inject ? gate.advice.length : 0,
+        adviceChars: hasAdvice ? gate.advice.length : 0,
         usage: response.usage ?? null,
       })
       if (outcome !== 'partial') runtime.resetProactiveSteps(agent.session, true)

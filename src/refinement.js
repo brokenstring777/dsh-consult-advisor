@@ -56,16 +56,17 @@ export function buildRefinementPrompt({ confidence, refinement, max, advice }) {
 /**
  * 从顾问建议正文里尽力读出模型自评的完成度。
  *
- * 顾问不一定给数字，所以这里只认明确的写法（"80%", "0.8", "8/10"），
+ * 百分比要求有自评语境（如 "80% complete"）；小数和十分制沿用原规则。
  * 读不到就返回 undefined——绝不猜。
  * @param {string} text 建议正文。
  * @returns {number|undefined} 0–1 的完成度。
  */
 export function readConfidence(text) {
   if (typeof text !== 'string' || text.length === 0) return undefined
-  const percent = /\b(\d{1,3})\s*%\s*(?:complete|done|met|correct|ready)?/i.exec(text)
+  // 材料中的比例不是自评；只接受同一行的评分标签或完成度表述，保留原文先后顺序。
+  const percent = /(?:\b(?:completeness|progress|confidence)\b|需求覆盖率|完成度|置信度)[ \t]*[:：=]?[ \t]*(\d{1,3})[ \t]*%|(?<!\.)\b(\d{1,3})[ \t]*%[ \t]*(?:complete|done|met|correct|ready)\b/i.exec(text)
   if (percent !== null) {
-    const value = Number(percent[1])
+    const value = Number(percent[1] ?? percent[2])
     if (value >= 0 && value <= 100) return value / 100
   }
   const fraction = /\b(?:completeness|progress|confidence)\s*[:=]\s*(0?\.\d+|1(?:\.0+)?)\b/i.exec(text)

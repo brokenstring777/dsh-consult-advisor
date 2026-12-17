@@ -24,12 +24,12 @@ import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { advisorCardView } from './dsh-go/views.js'
 import { buildCoverageSummary } from './evidence-inventory.js'
 import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
-import { isNoConcerns } from './review.js'
+import { clipFinalFindings, isFindingLabel, isNoConcerns } from './review.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, resolvePresetId } from './config.js'
 import { CONFIRM_LABEL } from './consent.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
-import { failureText } from './failure.js'
+import { failureText, httpStatusOf } from './failure.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
@@ -613,6 +613,7 @@ export function createTool(
         const batchConfirmNotice = batchPlan
           ? (warnHighCost ? `【高调用成本】本次确认含重试和换路，最坏物理派发 ${batchPlan.worstCaseDispatches} 次，未设置会话或每日调用次数上限。\n` : '')
             + `多批审阅计划预计用量：约 ${batchPlan.estimatedTotalTokens} tokens（按计划调用估算）。`
+            + (batchPlan.sharedDraft ? `助手原稿 ${batchPlan.sharedDraft.evidenceId} 随每批发送，综合时仅在有余量时再附一次。` : '')
           : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
@@ -652,6 +653,8 @@ export function createTool(
               note: freshOutbound.note ?? '',
               slots: freshOutbound.slots,
               privacyTier: freshOutbound.tier,
+              // 初次规划可能因预算保留普通分块；确认后只复建获批的方案，仍逐包校验指纹。
+              allowSharedDraft: !!batchPlan.sharedDraft,
               remainingTurnCalls: Math.max(0, maxInTurn - (runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey))),
             })
             return { ...freshOutbound, batchPlan: freshPlan.feasible === true ? freshPlan : undefined }
@@ -695,6 +698,14 @@ export function createTool(
 
         const startedAt = Date.now()
         const requestWindow = makePhaseSignal([guard.signal], config.requestTimeoutMs, 'request')
+        const parseOptions = {
+          maxBodyBytes: config.maxResponseBytes,
+          isFindingLabel: phase === 'final' ? isFindingLabel : undefined,
+        }
+        const parseForDelivery = (text, upstream) => parseAdvisorOutput(text, {
+          ...parseOptions,
+          clipForDelivery: phase === 'final' ? (body, original) => clipFinalFindings(body, upstream, original) : undefined,
+        })
         let response
         let superseded = false
         let batchOutcome
@@ -748,8 +759,8 @@ export function createTool(
                 }
                 return batchRes
               },
-              parseBatchOutput: text => parseAdvisorOutput(text, { maxBodyBytes: config.maxResponseBytes }),
-              parseSynthesisOutput: text => parseAdvisorOutput(text, { maxBodyBytes: config.maxResponseBytes }),
+              parseBatchOutput: text => parseAdvisorOutput(text, parseOptions),
+              parseSynthesisOutput: parseForDelivery,
             })
             superseded = guard.signal.aborted
             if (batchOutcome.status === 'ok') {
@@ -897,7 +908,7 @@ export function createTool(
             failureKind: response.failureKind,
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             outputDiagnostics: failedDiagnostics,
-            httpStatus: Number.isInteger(response.failure?.status) ? response.failure.status : undefined,
+            httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
             ...response.observation === undefined ? {} : { observation: response.observation },
           })
           return buildResult(response.status, {
@@ -917,7 +928,7 @@ export function createTool(
           void writeDiag('route_observation', { route: effectiveRoute, observation: response.observation })
         }
 
-        const parsed = batchOutcome?.parsed ?? parseAdvisorOutput(response.text, { maxBodyBytes: config.maxResponseBytes })
+        const parsed = batchOutcome?.parsed ?? parseForDelivery(response.text, response)
         if (!parsed.ok) {
           const invalidDiagnostics = buildOutputDiagnostics({
             provider: effectiveProvider,
@@ -939,7 +950,20 @@ export function createTool(
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
-          return buildResult('invalid_output', { reason: parsed.reason, route: effectiveRoute, durationMs })
+          const emptyOutTokens = parsed.reason === 'empty_output' && Number.isInteger(sanitizedRecordUsage?.outputTokens) && sanitizedRecordUsage.outputTokens > 0
+            ? sanitizedRecordUsage.outputTokens
+            : 0
+          const invalidFailureText = emptyOutTokens > 0
+            ? `${failureText('unparsable_output')}（上游消耗了 ${emptyOutTokens} 个输出 token 但未返回可见正文，可能全耗在思考链中；可重试或适当降低 reasoningEffort）`
+            : undefined
+          return buildResult('invalid_output', {
+            reason: parsed.reason,
+            route: effectiveRoute,
+            durationMs,
+            failureKind: 'unparsable_output',
+            ...invalidFailureText === undefined ? {} : { failureText: invalidFailureText },
+            ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
+          })
         }
 
         const finalCoverage = batchOutcome?.batchSummary !== undefined
@@ -965,6 +989,8 @@ export function createTool(
           maxOutputTokensSource: resolvedMaxOutputTokensSource,
           maxResponseBytes: config.maxResponseBytes,
         })
+        const partial = partialReasons.length > 0
+        const noticeOnly = (partial || phase === 'final') && isNoConcerns(parsed.text)
         const outputDiagnostics = buildOutputDiagnostics({
           provider: effectiveProvider,
           response,
@@ -973,12 +999,11 @@ export function createTool(
           maxOutputTokens: resolvedMaxOutputTokens,
           maxOutputTokensSource: resolvedMaxOutputTokensSource,
           maxResponseBytes: config.maxResponseBytes,
-          hostVisibility: 'unknown',
+          hostVisibility: noticeOnly ? 'not_delivered' : 'unknown',
         })
-        const partial = partialReasons.length > 0
-        const verdict = partial ? 'insufficient_evidence' : parsed.verdict
-        const advice = partial && isNoConcerns(parsed.text) ? 'Incomplete review; no conclusion.' : parsed.text
-        // 已收到可用正文就计入成功额度；只有完整且未删减改稿的结论才按发包快照推进完整覆盖。
+        const verdict = partial ? 'insufficient_evidence' : noticeOnly ? 'on_track' : parsed.verdict
+        const advice = noticeOnly ? '' : parsed.text
+        // 完整静默也算成功覆盖，但没有解决卡住问题的建议；残缺结果不推进覆盖。
         runtime.noteSuccess?.(turnKey)
         if (!partial) {
           runtime.noteConsultCovered?.(agent.session, {
@@ -987,11 +1012,12 @@ export function createTool(
             protocol,
             scope: effectiveOutbound.tier ?? 'full',
             limited: prepared.request.edited === true,
+            noticeOnly,
           })
         }
 
         // 改进轮次：顾问自评完成度低于阈值时附跟进提示，并放宽本轮额度。
-        const confidence = readConfidence(parsed.text)
+        const confidence = noticeOnly ? undefined : readConfidence(parsed.assessmentText ?? parsed.text)
         const nextRefinement = refinements + 1
         const refine = shouldRefine({
           confidence,
@@ -1006,13 +1032,13 @@ export function createTool(
             confidence: confidence ?? 0,
             refinement: nextRefinement,
             max: config.maxRefinements,
-            advice: parsed.text,
+            // renderResult 已交付 advice，跟进提示不再复制正文，避免触发宿主中段修剪。
           })
           : undefined
 
         const totalUsage = response.totalUsage ?? response.usage
         const sanitizedUsage = totalUsage === undefined ? undefined : sanitizeUsage(totalUsage)
-        const decisionId = runtime.reserveDecisionId?.() ?? ''
+        const decisionId = noticeOnly ? '' : (runtime.reserveDecisionId?.() ?? '')
         runtime.recordAdvisorCall?.(sessionId, {
           ...(decisionId === '' ? {} : { id: decisionId }),
           status: 'ok',
@@ -1027,7 +1053,8 @@ export function createTool(
           ...(sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage }),
           proactive: false,
           channel: 'tool',
-          advice,
+          ...(noticeOnly && !partial ? { finalOutcome: 'no_concerns' } : {}),
+          advice: noticeOnly ? undefined : advice,
           ...callMeta,
         })
         void writeDiag('usage', {

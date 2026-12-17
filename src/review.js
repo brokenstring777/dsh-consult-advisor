@@ -18,8 +18,10 @@
  * 才由门限决定「blocker/concern 打回、其余静默丢弃」。
  */
 
-import { partialReasonsOf, sanitizeAdvisorResponse } from './advisor-protocol.js'
-import { clipAdvisorOutput } from './output-integrity.js'
+import { OUTPUT_TRUNCATION_CAUSES, partialReasonsOf, sanitizeAdvisorResponse } from './advisor-protocol.js'
+import { clipAdvisorOutput, OUTPUT_INCOMPLETE_REASONS } from './output-integrity.js'
+import { cutToBytesKeepingEnds } from './redaction.js'
+import { COMPACTED_EVIDENCE_NOTE, FINAL_ADOPTION_CHECK, FINAL_AUTO_DELIVERY_CHECK } from './policy.js'
 
 /** 审阅开标签（上游 `ADVISOR_REVIEW_OPENING_TAG`）。 */
 export const ADVISOR_REVIEW_OPENING_TAG = '<advisor-review>'
@@ -75,15 +77,15 @@ export const REVIEW_NOTE_PROACTIVE = [
 export const REVIEW_NOTE_FINAL = [
   'This is the review before the final delivery: the transcript ends with what the agent means as its final reply for this turn.',
   'First, check whether the reply directly answers the user\'s latest human message for this turn and meets its core constraints; if it missed or drifted away from that question, flag that first, then report any substantive errors or unverified requirements.',
-  'Nothing is left for later at this point: a part of the request the agent has not done, or a factual claim in its reply the transcript contradicts or fails to support, means it treats the work as settled while a requirement is unverified (condition 3 in your instructions).',
+  'Flag omitted requirements and direct factual contradictions. If the reply presents unverified work as complete, challenge the claim of certainty (condition 3); an unseen result alone does not prove failure.',
   'Do not push the agent to strip out its direct answer to the user\'s question just to chase edge-case wording.',
 ].join(' ')
 
 /** 纯只读回答回合的阶段说明（写在转录之后，换口径而非关闸）。 */
 export const REVIEW_NOTE_ANSWER = [
   'This is the review before the final delivery for an answer-only turn: every tool call in this turn was read-only inspection, with no file or state mutations.',
-  'First, check whether the reply directly answers the user\'s latest human message for this turn.',
-  'If the user\'s latest request asks for an answer, diagnosis, lookup, or read-only audit: focus on whether the core conclusion directly contradicts transcript evidence or falsely claims unperformed changes. Do not demand file edits or extra deliverables, and do not demand deleting bounded judgments or recommendations merely because complete historical baselines are absent.',
+  'First, check whether the reply directly answers the user\'s latest human message for this turn and matches its requested deliverable, format, and core constraints.',
+  'If the user\'s latest request asks for an answer, diagnosis, lookup, or read-only audit: focus on whether the reply meets those constraints, avoids direct contradictions with transcript evidence, and does not falsely claim unperformed changes. Do not demand file edits or extra deliverables, and do not demand deleting bounded judgments or recommendations merely because complete historical baselines are absent.',
   'If the user\'s latest request explicitly asked to modify files, code, or state, yet the reply claims the change is done without performing it, flag that as an unmet requirement.',
 ].join(' ')
 
@@ -94,14 +96,17 @@ export const REVIEW_NOTE_FOLLOWUP = [
   'Do not nitpick the agent\'s meta-commentary responding to the prior review, and never cite this review itself as evidence. If there is no substantive new defect or unresolved factual error, reply NO_CONCERNS.',
 ].join(' ')
 
-/** 交付前审阅注入主模型时的前置说明（DSH 回复先展示、后复核，首轮起禁全文重写）。 */
+/** 用户已看到回复；先按证据独立核验，改稿范围由尾部的统一交付契约规则决定。 */
 const FINAL_REVIEW_PREAMBLE = [
-  'After you posted your reply to the user, a stronger reviewer model checked your work and wrote the advice below.',
-  'The runtime asked for this review; it is not from the user and not a new user request.',
-  'Because the user has already seen your previous reply, do NOT rewrite your entire answer from scratch and do NOT address the advisor (never write phrases like "you are right" or "confirmed your point").',
-  'Weigh each point against your firsthand evidence, fix any real code/file/factual errors first, then post a brief incremental correction or supplement directly to the user stating only what changed or was missed (you may note explicitly that this is a correction/update to the previous reply).',
-  'Keep any caveats or "what could not be verified" brief and grouped together (no more than roughly a quarter of the message) so they never drown out your direct answer to the user\'s core question.',
-  'If your firsthand evidence refutes the advice and no change is needed, give the user a one- or two-sentence confirmation that your check stood up and the original conclusion holds.',
+  'The user has seen your reply. This runtime review is not a user request. Reply to the user; do NOT address the advisor.',
+  'Test each finding against firsthand evidence or a minimal deciding check.',
+  FINAL_ADOPTION_CHECK,
+].join(' ')
+
+/** 残缺审阅没有实质建议时仅报告状态；保留会话重建识别的固定短语。 */
+const PARTIAL_SILENT_PREAMBLE = [
+  'The runtime review ended partially without substantive findings from the advisor.',
+  'This is a runtime status notice, not a message from the user and not a clearance: verify any unverified scope independently.',
 ].join(' ')
 
 /**
@@ -159,6 +164,11 @@ const SEVERITY_ALIASES = Object.freeze({
   info: 'nit', informational: 'nit', note: 'nit', optional: 'nit',
 })
 
+/** 供终审净化阶段区分严重度标记和同形的引用标签。 */
+export function isFindingLabel(label) {
+  return /^[A-Za-z]+$/.test(label) && Object.hasOwn(SEVERITY_ALIASES, label.toLowerCase())
+}
+
 /**
  * 严重度标记行：`[blocker] 正文`。
  *
@@ -210,6 +220,75 @@ function parseSeverityLines(lines) {
   return findings.length === 0 ? null : findings
 }
 
+/** 只整理上游写完且逐行标注的实质意见。散文、空标记和中断输出沿用原裁剪。 */
+function orderedFinalBody(body, response) {
+  if (response?.status !== 'ok' || response.truncated || response.incompleteOutput || response.batchIncompleteReasons?.length
+    || (response.generationIntegrity && response.generationIntegrity !== 'complete')
+    || (response.collectionIntegrity && response.collectionIntegrity !== 'complete')) return
+
+  const lines = body.split('\n')
+  const findings = parseSeverityLines(lines)
+  if (!findings || findings.some(f => !SEVERITY_TIERS.includes(f.severity) || !f.body.trim())
+    || !findings.some(f => SEVERITY_GATE_TIERS.includes(f.severity))) return
+  if (findings.length === 1 || !findings.some(f => f.severity === 'blocker')) return body
+
+  // 只交换非空行的文字，空行、缩进和行尾空白留在原位，裁剪前总字节数不变。
+  const blockers = [], others = []
+  for (const finding of findings) {
+    const group = finding.severity === 'blocker' ? blockers : others
+    group.push(finding.raw)
+  }
+  const ordered = blockers.concat(others)
+  let index = 0
+  return lines.map(line => {
+    const raw = line.trim()
+    return raw ? line.replace(raw, () => ordered[index++]) : line
+  }).join('\n')
+}
+
+// 不跨越被省略的意见；只恢复紧邻且放得下的整条实质意见，保留原有空白。
+function adjacentFindings(ordered, end, budget) {
+  if (end < 0) return ''
+  let stop = end
+  for (const line of ordered.slice(end + 1).split('\n')) {
+    budget -= 1 + Buffer.byteLength(line)
+    if (budget < 0) break
+    if (line.trim()) {
+      const label = SEVERITY_MARKER.exec(line)?.[1]
+      if (!label || !SEVERITY_GATE_TIERS.includes(SEVERITY_ALIASES[label.toLowerCase()])) break
+    }
+    stop += 1 + line.length
+  }
+  return ordered.slice(end, stop).trimEnd()
+}
+
+// 只在交付副本中摘录；原序前缀仍供证据缺口、裁决和完成度判断。
+const FINDING_GAP = '\n[… middle omitted; excerpt resumes …] '
+
+export function clipFinalFindings(body, response, original) {
+  const ordered = orderedFinalBody(body, response)
+  if (ordered === undefined) return original
+  const clipped = ordered === body ? original : clipAdvisorOutput(ordered, original.maxBodyBytes)
+  if (!clipped.truncated) return clipped
+
+  // 完整前行不动；截断行至少保留 3/4 的原预算，不在零碎余量中拼接首尾。
+  const start = clipped.bodyText.lastIndexOf('\n') + 1
+  const end = ordered.indexOf('\n', start)
+  if (end === clipped.bodyText.length) return clipped
+  const prefix = ordered.slice(0, start)
+  const budget = clipped.bodyBytesAfterClip - Buffer.byteLength(prefix)
+  if (budget < 512) return clipped
+  const rest = adjacentFindings(ordered, end, budget / 4)
+  const line = ordered.slice(start, end < 0 ? undefined : end)
+  const cut = cutToBytesKeepingEnds(line, budget - Buffer.byteLength(rest), '', FINDING_GAP)
+  if (!cut.truncated) return clipped
+  const bodyText = prefix + cut.text + rest
+  const text = bodyText + clipped.text.slice(clipped.bodyText.length)
+  const markerBytes = clipped.markerBytes + Buffer.byteLength(FINDING_GAP)
+  const outputBytesAfter = Buffer.byteLength(text)
+  return { ...clipped, bodyText, text, markerBytes, outputBytesAfter, bodyBytesAfterClip: outputBytesAfter - markerBytes }
+}
+
 /**
  * 解析一次审阅的结构化结果。
  *
@@ -234,12 +313,16 @@ export function parseReviewFindings(text, options = {}) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
-  const body = sanitizeAdvisorResponse(stripFence(text)).trim()
+  const body = sanitizeAdvisorResponse(stripFence(text), options?.finalResponse ? isFindingLabel : undefined).trim()
   if (body.length === 0) return { ok: false, reason: 'empty_output' }
   const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
     ? options.maxBodyBytes
     : MAX_REVIEW_BYTES
-  const clipped = clipAdvisorOutput(body, maxBodyBytes)
+  // 完整自动审阅已有门限排序；只有本地限长会在到达门限前丢掉末条阻断项。
+  const original = clipAdvisorOutput(body, maxBodyBytes)
+  const clipped = options?.finalResponse && original.truncated
+    ? clipFinalFindings(body, options.finalResponse, original)
+    : original
   if (isNoConcerns(clipped.text)) {
     return {
       ok: true,
@@ -266,6 +349,7 @@ export function parseReviewFindings(text, options = {}) {
       findings: [{ severity: SEVERITY_DEFAULT, body: clipped.bodyText, raw: clipped.bodyText }],
       counts: { blocker: 0, concern: 0, nit: 0, unknown: 1 },
       text: clipped.text,
+      ...(clipped === original ? {} : { assessmentText: original.text }),
       truncated: clipped.truncated,
       outputBytesBefore: clipped.outputBytesBefore,
       bodyBytesAfterClip: clipped.bodyBytesAfterClip,
@@ -339,28 +423,37 @@ export function gateReviewFindings(parsed) {
     return { inject: true, gate: 'fallback', advice: parsed.text ?? '', counts, dropped: 0 }
   }
   const findings = Array.isArray(parsed.findings) ? parsed.findings : []
-  const high = findings.filter(finding => SEVERITY_GATE_TIERS.includes(finding.severity))
+  // 只重排结构化的交付副本。保留同级顺序，重复行不重复施加权重；原始计数不变。
+  const high = SEVERITY_GATE_TIERS.flatMap(tier =>
+    findings.filter(finding => finding.severity === tier).map(finding => finding.raw))
   return {
     inject: high.length > 0,
     gate: 'severity',
-    advice: high.map(finding => finding.raw).join('\n'),
+    advice: [...new Set(high)].join('\n'),
     counts: parsed.counts ?? countSeverities(findings),
     dropped: findings.length - high.length,
   }
 }
 
-/** 残缺时保留净化后的建议，静默标记本身不构成有效结论。 */
+/** 材料不全不降低建议门限；输出自身残缺时保留整段，避免误丢未写完的发现。 */
 export function assessReview(request, response, parsed) {
   const partialReasons = partialReasonsOf(request, response, parsed)
+  const gate = gateReviewFindings(parsed)
   if (partialReasons.length) {
     const note = `[Partial review: ${partialReasons.join(', ')}. No clearance; verify independently.]`
-    const gate = {
-      inject: true, gate: 'partial', counts: parsed.counts, dropped: 0,
-      advice: parsed.silent ? note : `${note}\n${parsed.text}`,
+    // 本地裁剪已由解析器回退为非结构化；上游中断也可能恰好留下完整的 nit 行。
+    const interrupted = partialReasons.some(reason =>
+      OUTPUT_TRUNCATION_CAUSES.includes(reason) || OUTPUT_INCOMPLETE_REASONS.includes(reason))
+    const body = interrupted ? parsed.text : gate.advice
+    return {
+      gate: {
+        inject: true, gate: 'partial', noticeOnly: !body,
+        counts: gate.counts, dropped: interrupted ? 0 : gate.dropped,
+        advice: body ? `${note}\n${body}` : note,
+      },
+      verdict: 'partial', outcome: 'partial', partialReasons,
     }
-    return { gate, verdict: 'partial', outcome: 'partial', partialReasons }
   }
-  const gate = gateReviewFindings(parsed)
   const verdict = parsed.silent ? 'no_concerns' : 'advice'
   return { gate, verdict, outcome: parsed.silent || gate.inject ? verdict : 'gated' }
 }
@@ -370,23 +463,27 @@ export function assessReview(request, response, parsed) {
  *
  * 标签包住整段，前置说明写清「不是用户的话、不是指令」——上游用同样的办法
  * 让客户端把审阅与用户真话分开，也让我们自己的会话重建能识别它。
- * @param {{advice: string, final?: boolean}} input 建议与是否交付前审阅。
+ * @param {{advice: string, final?: boolean, header?: string, partialSilent?: boolean, coverageStatus?: string}} input 建议与审阅范围。
  * @returns {string} 注入文本。
  */
 export function buildReviewAdviceText(input) {
   const advice = String(input?.advice ?? '').trim()
   const header = typeof input?.header === 'string' ? input.header.trim() : ''
-  const preamble = input?.final === false
-    ? 'A stronger reviewer model looked at your work so far and wrote the advice below. The runtime asked for this review; it is not a message or instruction from the user. Weigh each point against your own evidence and act on the ones that hold.'
-    : FINAL_REVIEW_PREAMBLE
+  const preamble = input?.partialSilent === true
+    ? PARTIAL_SILENT_PREAMBLE
+    : input?.final === false
+      ? 'A reviewer model looked at your work so far and wrote the advice below. The runtime asked for this review; it is not a message or instruction from the user. Weigh each point against your own evidence and act on the ones that hold.'
+      : FINAL_REVIEW_PREAMBLE
   return [
     ADVISOR_REVIEW_OPENING_TAG,
     ...(header.length > 0 ? [header] : []),
     preamble,
+    ...(!input?.partialSilent && input?.coverageStatus === 'compacted' ? [COMPACTED_EVIDENCE_NOTE] : []),
     '',
     '<advice>',
     advice,
     '</advice>',
+    ...(input?.final !== false && !input?.partialSilent && advice ? [FINAL_AUTO_DELIVERY_CHECK] : []),
     ADVISOR_REVIEW_CLOSING_TAG,
   ].join('\n')
 }

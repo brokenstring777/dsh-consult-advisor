@@ -350,6 +350,16 @@ export function unwrapToolCall(name, rawArgs, parsedArgs) {
   return { name: baseName, args: rawArgs }
 }
 
+/** 识别零实质建议的残缺终审本地状态通知（只留给用户看，不再外发给外部顾问）。 */
+function isPartialSilentNoticeText(text) {
+  if (!text.includes('without substantive findings from the advisor')) return false
+  const open = text.indexOf('<advice>')
+  const close = text.lastIndexOf('</advice>')
+  if (open === -1 || close <= open) return true
+  const body = text.slice(open + '<advice>'.length, close).trim()
+  return /^\[Partial review:[^\r\n]+\]$/.test(body)
+}
+
 /**
  * 从会话事件重建完整对话。
  *
@@ -442,13 +452,16 @@ export function buildConversation(events) {
       const message = event.data
       const kind = message?.source?.kind
       if (kind === 'plugin:consult-advisor') {
-        // 失败状态行（outcome=failed / <failure> / [Advisor patrol failed]）只留本地给用户看，
+        // 失败状态行（outcome=failed / <failure> / [Advisor patrol failed]）与零建议残缺通知只留本地给用户看，
         // 绝不再重发给外部顾问。
         if (message?.source?.outcome === 'failed') continue
         const { text } = splitBlocks(message.content)
         const trimmed = text.trim()
         if (trimmed.length > 0) {
           if (trimmed.startsWith('[Advisor patrol failed') || /<failure\b/i.test(trimmed)) {
+            continue
+          }
+          if (message?.source?.outcome === 'partial' && isPartialSilentNoticeText(trimmed)) {
             continue
           }
           // 交付前审阅的建议用 <advisor-review> 标签包住（上游同款）：顾问看到自己

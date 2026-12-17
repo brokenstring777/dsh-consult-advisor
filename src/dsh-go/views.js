@@ -11,7 +11,7 @@
  */
 
 import { normalizeUsage } from '../usage.js'
-import { hasInputTruncation, reviewLimits } from '../result.js'
+import { hasInputTruncation, isFinalNoConcerns, reviewLimits } from '../result.js'
 
 function inputTruncationText(info) {
   const causes = Array.isArray(info?.causes) ? info.causes : []
@@ -91,7 +91,8 @@ function coverageCardDetails(coverage) {
 
 function coverageCardText(coverage, advisorInsufficient) {
   if (!coverage || typeof coverage !== 'object') return ''
-  const synthNote = (coverage.batchesPlanned ?? 1) > 1 ? ' · 综合仅见各批发现' : ''
+  const synthNote = (coverage.batchesPlanned ?? 1) <= 1 ? ''
+    : coverage.synthesisSawDraft === true ? ' · 综合见助手原稿和各批发现，未见完整分块' : ' · 综合仅见各批发现'
   const condensedNote = Array.isArray(coverage.gaps) && coverage.gaps.includes('synthesis_condensed')
     ? ' · 综合输入已浓缩'
     : ''
@@ -113,7 +114,7 @@ function coverageCardText(coverage, advisorInsufficient) {
   }
   if (coverage.status === 'chunked_complete') {
     const chunks = Math.max(1, (coverage.batchesPlanned ?? 2) - 1)
-    return `分批审阅 · ${chunks}/${chunks} 块 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} · 综合仅见各批发现`
+    return `分批审阅 · ${chunks}/${chunks} 块 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${synthNote}`
   }
   return `部分审阅 · 必要证据 ${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0}${missingPart}${condensedNote}${synthNote}`
 }
@@ -246,11 +247,11 @@ function cardTitle(value) {
 
 /**
  * 构建 `consult_advisor` 的原生工具卡视图。
- * @param {unknown} _args 工具参数（本卡片不使用）。
+ * @param {unknown} args 工具参数（区分显式终审与其他咨询）。
  * @param {object} value 工具结果值。
  * @returns {object} 视图树。
  */
-export function advisorCardView(_args, value) {
+export function advisorCardView(args, value) {
   const status = typeof value?.status === 'string' ? value.status : ''
   const meta = STATUS_VIEW[status] ?? { label: '顾问复核', tone: 'muted', hint: '' }
   const children = []
@@ -284,7 +285,8 @@ export function advisorCardView(_args, value) {
         text: clipped.truncated ? `${clipped.text}\n（建议较长，卡片里只显示开头）` : clipped.text,
       })
     } else {
-      children.push({ type: 'text', text: '顾问没有留下正文。', tone: 'muted' })
+      const text = isFinalNoConcerns(args, value) ? '顾问在本次审阅范围内未提出问题。' : '顾问没有留下正文。'
+      children.push({ type: 'text', text, tone: 'muted' })
     }
     const row = { type: 'row', children: [] }
     if (typeof value.durationMs === 'number') {

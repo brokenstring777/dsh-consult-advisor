@@ -327,6 +327,12 @@ function renderBatchPayload({
       content: bodyParts.join('\n\n'),
     })
   }
+  // 显式终审的 E<n> 是原始位置，分块只追加 #<块号>。按数值稳定排序，
+  // 避免分块的旧要求出现在新更正之后，同时保持同一项参数和正文的块序。
+  if (phase === 'final' && (advisorMode === 'review' || advisorMode === 'breakthrough')) {
+    const position = message => Number.parseInt(message.evidenceId.slice(1), 10)
+    batchMessages.sort((a, b) => position(a) - position(b))
+  }
   const effectiveSlots = [headerSlot, ...(Array.isArray(slots) ? slots : [])]
   return renderConversation(
     { messages: batchMessages, omitted: 0 },
@@ -360,6 +366,7 @@ function renderBatchPayload({
  *   remainingTurnCalls?: number,
  *   budgetCheck?: (pendingTokens: number, plannedCalls: number) => {allowed: boolean, reason?: string, scope?: string},
  *   overlapBytes?: number,
+ *   allowSharedDraft?: boolean,
  * }} input 规划参数。
  * @returns {object} 规划结果（`feasible: true` 含完整 `batches`；否则含 `reason` 与缺口细节）。
  */
@@ -376,24 +383,23 @@ export function planMultiBatchReview(input) {
     return Object.freeze({ feasible: false, reason: 'empty_inventory', plannedBatches: 0, plannedCalls: 0 })
   }
 
-  // 任务锚点（短人工指令）每批携带；超长人工指令自身也参与分块，避免把每批空间占满。
+  // 终审优先让较新的更正进入每一批及综合请求；未入选的旧要求仍按原文分块。
+  const finalReview = input.phase === 'final' && (input.advisorMode === 'review' || input.advisorMode === 'breakthrough')
+  const candidates = requiredItems.filter(item => item.level === 'required_task' && item.argsBytes === 0)
+  if (finalReview) candidates.reverse()
   const maxTaskReserve = Math.floor(budgetBytes * 0.35)
   const taskMessages = []
-  const taskIncludedIds = new Set()
   let taskBytes = 0
-  for (const item of requiredItems) {
-    if (item.level !== 'required_task') continue
-    const msg = list[item.index]
+  for (const item of candidates) {
     const cost = item.totalBytes + 96
-    if (cost <= Math.max(512, maxTaskReserve - taskBytes) && item.argsBytes === 0) {
-      taskMessages.push({
-        ...msg,
-        evidenceId: item.id,
-      })
-      taskIncludedIds.add(item.id)
-      taskBytes += cost
-    }
+    const remaining = maxTaskReserve - taskBytes
+    // 终审共享一次预留；不能让每条短指令都再获得 512 字节。
+    if (cost > (finalReview ? remaining : Math.max(512, remaining))) continue
+    taskMessages.push({ ...list[item.index], evidenceId: item.id })
+    taskBytes += cost
   }
+  if (finalReview) taskMessages.reverse()
+  const taskIncludedIds = new Set(taskMessages.map(message => message.evidenceId))
 
   const fixedNoteBytes = utf8Bytes(input.note ?? '')
     + (Array.isArray(input.slots) ? input.slots.reduce((s, slot) => s + utf8Bytes(slot?.text ?? ''), 0) : 0)
@@ -408,6 +414,36 @@ export function planMultiBatchReview(input) {
     })
   }
 
+  const context = { list, requiredItems, taskMessages, taskIncludedIds, taskBytes, perBatchRoom,
+    maxBatches, maxChunkRetries, maxOutputTokens }
+  const original = buildBatchPlan(input, context)
+  if (!finalReview || !original.feasible || original.plannedBatches < 2 || input.allowSharedDraft === false
+    || input.privacyTier === 'summary' || inventory.excluded?.length) return original
+
+  // 只共享最近人工要求之后的完整短稿；助手消息仍是待核对的陈述，不是任务指令。
+  const task = requiredItems.findLast(item => item.level === 'required_task')
+  const draft = inventory.items.findLast(item => item.role === 'assistant')
+  if (!task || !taskIncludedIds.has(task.id) || list[task.index]?.human !== true
+    || !draft?.required || draft.index <= task.index || draft.availability !== 'complete'
+    || draft.argsBytes !== 0 || draft.contentBytes > 2048) return original
+  const msg = list[draft.index]
+  if (msg?.role !== 'assistant' || !msg.content?.trim() || msg.clipped || msg.compacted) return original
+  const cost = utf8Bytes(escapeTranscriptBody(msg.content)) + 96
+  if (taskBytes + cost > maxTaskReserve || perBatchRoom - cost < MIN_CHUNK_BODY_BYTES) return original
+
+  // 原计划是调用次数上限。重排后若需更多批次或超过预算，仍可照原计划审完。
+  const sharedDraft = Object.freeze({ role: 'assistant', evidenceId: draft.id, content: msg.content, cost })
+  const candidate = buildBatchPlan(input, { ...context, maxBatches: original.plannedBatches }, sharedDraft)
+  return candidate.feasible ? candidate : original
+}
+
+function buildBatchPlan(input, context, sharedDraft) {
+  const { list, requiredItems, taskMessages, taskIncludedIds, taskBytes, maxBatches, maxChunkRetries, maxOutputTokens } = context
+  const inventory = input.inventory
+  const perBatchRoom = context.perBatchRoom - (sharedDraft?.cost ?? 0)
+  const sharedMessages = sharedDraft ? [...taskMessages, sharedDraft] : taskMessages
+  const sharedIds = new Set(sharedMessages.map(m => m.evidenceId))
+
   // 把每条待覆盖必要证据（含超长任务项与工具参数/正文）按结构切块。
   const allChunks = []
   const requiredSegments = []
@@ -415,8 +451,8 @@ export function planMultiBatchReview(input) {
 
   for (const item of requiredItems) {
     const msg = list[item.index]
-    if (taskIncludedIds.has(item.id)) {
-      // 该短任务项已完整进入每批上下文，登记为整段已涵盖。
+    if (sharedIds.has(item.id)) {
+      // 每批都有完整的共享项，覆盖只算一次。
       requiredSegments.push(Object.freeze({
         itemId: item.id,
         field: 'content',
@@ -536,7 +572,7 @@ export function planMultiBatchReview(input) {
       batchIndex,
       batchCount,
       planVersion,
-      taskMessages,
+      taskMessages: sharedMessages,
       chunkEntries,
       phase: input.phase,
       advisorMode: input.advisorMode,
@@ -559,7 +595,7 @@ export function planMultiBatchReview(input) {
   })
 
   // 预估综合调用 Token（任务锚点 + 每批约 2KB 发现摘要 + 输出预留）。
-  const estimatedSynthesisBytes = taskBytes + batchCount * 2048 + 1024
+  const estimatedSynthesisBytes = taskBytes + (sharedDraft?.cost ?? 0) + batchCount * 2048 + 1024
   const estimatedSynthesisTokens = estimateTokens({ bytes: estimatedSynthesisBytes, maxTokens: maxOutputTokens })
   const estimatedTotalTokens = batches.reduce((sum, b) => sum + b.estimatedTokens, 0) + estimatedSynthesisTokens
 
@@ -599,7 +635,7 @@ export function planMultiBatchReview(input) {
   }
   const itemBreakdown = Object.freeze(
     (inventory?.items ?? []).map(item => {
-      if (taskIncludedIds.has(item.id)) {
+      if (sharedIds.has(item.id)) {
         return Object.freeze({
           id: item.id,
           level: item.level,
@@ -645,6 +681,7 @@ export function planMultiBatchReview(input) {
     inventoryVersion: inventory.version,
     batches: Object.freeze(batches),
     taskMessages: Object.freeze(taskMessages),
+    ...(sharedDraft ? { sharedDraft } : {}),
     taskIncludedIds: Object.freeze([...taskIncludedIds]),
     requiredSegments: Object.freeze(requiredSegments),
     itemBreakdown,

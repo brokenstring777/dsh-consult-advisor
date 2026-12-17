@@ -49,6 +49,16 @@ test('从正文读完成度：百分比', () => {
   assert.equal(readConfidence('需求覆盖率 60%'), 0.6)
 })
 
+test('从正文读完成度：百分比需有自评语境，不从普通数字或单词前缀猜分', () => {
+  assert.equal(readConfidence('20%'), undefined)
+  assert.equal(readConfidence('Battery at 50% charged. 10% metal.'), undefined)
+  assert.equal(readConfidence('20% off. Confidence: 90%'), 0.9)
+  assert.equal(readConfidence('降幅 80%，完成度：40%'), 0.4)
+  assert.equal(readConfidence('Battery: 90%. 40% done.'), 0.4)
+  assert.equal(readConfidence('Confidence: 95%. 40% complete.'), 0.95)
+  assert.equal(readConfidence('999% complete.'), undefined)
+})
+
 test('从正文读完成度：小数与分制', () => {
   assert.equal(readConfidence('completeness: 0.75'), 0.75)
   assert.equal(readConfidence('confidence = 1.0'), 1)

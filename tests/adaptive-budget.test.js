@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { normalizeConfig } from '../src/config.js'
-import { computeEvidenceBudget, resolveRouteCapacity } from '../src/context-budget.js'
+import { computeEvidenceBudget, resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from '../src/context-budget.js'
+import { COMPACT_TOOL_KEEP } from '../src/conversation.js'
+import { allocateDynamicBudget, buildEvidenceInventory, KNOWN_READONLY_TOOLS } from '../src/evidence-inventory.js'
 
 const normalized = raw => normalizeConfig(raw).config
 const capacity = contextWindow => resolveRouteCapacity({ modelInfo: { contextWindow } })
@@ -28,12 +30,12 @@ test('二次归一化保留原始配置来源，显式覆盖不沿用旧的缺�
   }
 })
 
-test('主动 tool 与显式 audit 且缺省上限时，可信窗口取安全容量与 320000 的交集', () => {
+test('主动 tool、显式 audit 与 finalReview 且缺省上限时，可信窗口取安全容量与 320000 的交集', () => {
   const config = normalized(normalized({}))
   const catalog = capacity(200_000)
   const route = resolveRouteCapacity({ preparedConfig: { contextWindow: 1_000_000 } })
   const nested = resolveRouteCapacity({ modelInfo: { context: { contextWindow: 1_000_000 }, defaultMaxTokens: 128_000 } })
-  for (const channel of ['tool', 'audit']) {
+  for (const channel of ['tool', 'audit', 'finalReview']) {
     for (const source of [catalog, route, nested]) {
       const budget = computeEvidenceBudget({ ...config, channel, capacity: source })
       assert.equal(budget.maxConversationBytes, 320_000)
@@ -50,7 +52,6 @@ test('显式 120000、未知窗口与自动通道都保持原行为', () => {
     { channel: 'tool', maxConversationBytesExplicit: false, capacity: { ...capacity(200_000), estimated: true } },
     { channel: 'tool', maxConversationBytesExplicit: false, capacity: { ...capacity(200_000), windowSource: 'unknown' } },
     { channel: 'audit', maxConversationBytesExplicit: true, capacity: capacity(200_000) },
-    { channel: 'finalReview', maxConversationBytesExplicit: false, capacity: capacity(200_000) },
     { channel: 'proactive', maxConversationBytesExplicit: false, capacity: capacity(200_000) },
   ]
   for (const options of cases) {
@@ -75,4 +76,70 @@ test('新安装补丁省略 maxConversationBytes / maxOutputTokens / maxInputTok
   for (const key of ['maxConversationBytes', 'maxOutputTokens', 'maxInputTokens', 'maxEvents']) {
     assert.equal(new RegExp(`^\\s*${key}\\s*:`, 'm').test(patch), false, `cordis.patch.yml 不得硬编码 ${key}`)
   }
+})
+
+test('P0-1 回归：KNOWN_READONLY_TOOLS 复用只读全集，包含 web_fetch / skill / skill_view / read_page', () => {
+  for (const name of ['web_fetch', 'webfetch', 'skill', 'skill_view', 'read_page', 'x_search', 'search_web']) {
+    assert.equal(KNOWN_READONLY_TOOLS.has(name), true, `应识别为只读工具: ${name}`)
+  }
+})
+
+test('P0-1 回归：COMPACT_TOOL_KEEP 优先于 KNOWN_READONLY_TOOLS，compact + smart 下关键状态工具仍归 required_evidence 且不压缩为 1200B 预览', () => {
+  const keepTools = ['task_board_get', 'job_output', 'terminal_read', 'ask_user_question']
+  for (const name of keepTools) {
+    assert.equal(KNOWN_READONLY_TOOLS.has(name), true, `${name} 应同时在 KNOWN_READONLY_TOOLS 中`)
+    assert.equal(COMPACT_TOOL_KEEP.has(name), true, `${name} 应同时在 COMPACT_TOOL_KEEP 中`)
+  }
+  const largePayload = tag => `${tag}_START_` + 'x'.repeat(2400) + `_${tag}_END`
+  const messages = [
+    { role: 'user', human: true, content: '核对任务板、后台作业与问答状态' },
+    ...keepTools.map(name => ({ role: 'tool', name, args: '{}', content: largePayload(name), isError: false })),
+    { role: 'tool', name: 'read', args: '{"path":"a.log"}', content: largePayload('plain_read'), isError: false },
+    // 尾部再放两条普通工具调用，确保上述工具不在 recentToolIndices（最近 2 条）内
+    { role: 'tool', name: 'read', args: '{"path":"tail1.txt"}', content: 'tail1', isError: false },
+    { role: 'tool', name: 'read', args: '{"path":"tail2.txt"}', content: 'tail2', isError: false },
+    { role: 'assistant', content: '已核对完毕。' },
+  ]
+  const opts = { contextMode: 'compact', strategy: 'smart' }
+  const inventory = buildEvidenceInventory(messages, opts)
+  const allocation = allocateDynamicBudget(messages, inventory, 320_000, opts)
+
+  for (const name of keepTools) {
+    const item = inventory.items.find(entry => entry.name === name)
+    assert.ok(item, `清单应包含 ${name}`)
+    assert.equal(item.level, 'required_evidence', `${name} 必须归入 required_evidence`)
+    const delivered = allocation.trim.messages.find(msg => msg.name === name)
+    assert.ok(delivered, `输出消息应保留 ${name}`)
+    assert.notEqual(delivered.compacted, true, `${name} 不得被压缩`)
+    assert.equal(delivered.content, largePayload(name), `${name} 应完整保留超 1200B 输出`)
+  }
+
+  const plainReadItem = inventory.items.find(entry => entry.name === 'read' && entry.totalBytes > 2000)
+  assert.equal(plainReadItem?.level, 'optional_history', '普通超长只读工具在 compact + smart 下应归入 optional_history')
+  const compactedRead = allocation.trim.messages.find(msg => msg.name === 'read' && msg.args === '{"path":"a.log"}')
+  assert.equal(compactedRead?.compacted, true, '普通超长只读工具应被压缩为 1200B 预览')
+  assert.ok(!compactedRead.content.includes('_plain_read_END'), '普通只读工具预览不应保留尾部')
+})
+
+test('P0-07 实测回归：布尔 reasoning:true 识别为思考模型获 16384 动态上限；显式 8192 低于动态目标时标明 explicitBelowDynamic', () => {
+  const boolCap = resolveRouteCapacity({ modelInfo: { contextWindow: 400_000, reasoning: true } })
+  assert.equal(boolCap.supportsReasoning, true)
+  const dynamicMeta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({}),
+    routeCapacity: boolCap,
+    channel: 'tool',
+  })
+  assert.equal(dynamicMeta.reasoningActive, true)
+  assert.equal(dynamicMeta.source, 'dynamic_reasoning')
+  assert.equal(dynamicMeta.maxTokens, 16384)
+  assert.equal(dynamicMeta.explicitBelowDynamic, false)
+
+  const cappedMeta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({ maxOutputTokens: 8192, reasoningEffort: 'high' }),
+    routeCapacity: boolCap,
+    channel: 'tool',
+  })
+  assert.equal(cappedMeta.maxTokens, 8192)
+  assert.equal(cappedMeta.dynamicCandidate, 16384)
+  assert.equal(cappedMeta.explicitBelowDynamic, true)
 })

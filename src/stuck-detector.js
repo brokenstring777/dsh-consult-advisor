@@ -14,10 +14,11 @@
  */
 
 import { createHash } from 'node:crypto'
+import { unwrapToolCall } from './conversation.js'
 
 const FILE_READ_TOOLS = new Set(['read', 'read_file', 'read_image'])
 const FILE_WRITE_TOOLS = new Set(['write', 'edit', 'write_file', 'edit_file', 'apply_patch'])
-const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'shell', 'terminal', 'run_command'])
+const COMMAND_TOOLS = new Set(['pwsh', 'bash', 'ops_bash', 'shell', 'terminal', 'run_command'])
 
 const SEARCH_OR_READONLY_CMD_RE = /^\s*(?:rg|grep|select-string|findstr|get-childitem|gci|ls|dir|cat|type|get-content|gc|head|tail|pwd|test-path|which|where(?:\.exe)?|git\s+(?:status|diff|log|show|branch))\b/i
 const VERIFICATION_CMD_RE = /\b(?:node\s+--test|npm\s+(?:test|run\s+(?:test|check|lint|build|verify))|pnpm\s+(?:test|run\s+(?:test|check|lint|build|verify))|yarn\s+(?:test|check|lint|build|verify)|pytest|py(?:thon3?)?(?:\s+-\d+(?:\.\d+)?)?\s+-m\s+(?:pytest|unittest)|vitest|jest|mocha|ava|tap|cargo\s+(?:test|check)|go\s+test|tsc\b|eslint\b|ruff\b|mypy\b|flake8\b)\b/i
@@ -43,25 +44,8 @@ export function explicitFailureCount(text) {
     if (worst === undefined || count > worst) worst = count
   }
   for (const match of text.matchAll(/\b(\d+)\s+(?:failed|failing)\b/gi)) take(match[1])
-  for (const match of text.matchAll(/^\s*#\s*fail\s+(\d+)\s*$/gim)) take(match[1])
+  for (const match of text.matchAll(/^\s*[#ℹ]\s*fail\s+(\d+)\s*$/gim)) take(match[1])
   return worst
-}
-
-/**
- * 一次验证是否失败。
- *
- * 判定顺序：工具报错 → 非零退出码 / 超时（宿主说成功也不算通过）→
- * **明确终态**（失败数为 0 即通过）→ 失败特征串。
- * @param {string} text 工具输出文本。
- * @param {boolean} isError 工具结果是否报错。
- * @returns {boolean} 是否失败。
- */
-function verificationFailed(text, isError) {
-  if (isError) return true
-  if (EXIT_FAILURE_RE.test(text)) return true
-  const explicit = explicitFailureCount(text)
-  if (explicit !== undefined) return explicit > 0
-  return TEST_FAIL_OUTPUT_RE.test(text)
 }
 
 /**
@@ -103,12 +87,15 @@ export function isShadowVerifier(command) {
   return invocation.search(VERIFICATION_CMD_RE) === 0
 }
 
-/** 区别于候选检测，空输出、后台排队、无终态的输出均不证明通过。 */
+/** 提醒和影子评分共用终态：报错/非零退出优先，其次看明确计数，未知不算通过。 */
 export function verificationOutcome(text, isError = false) {
   if (isError) return 'failed'
   if (typeof text !== 'string') return 'unknown'
-  if (verificationFailed(text, false) || /^(?:✖|ℹ fail [1-9]|FAILED\b)/im.test(text)) return 'failed'
-  if (explicitFailureCount(text) === 0 || /\b[1-9]\d* passed\b|^\s*(?:\[exit code: 0\]|ℹ fail 0|# pass [1-9]\d*|0 problems|all tests passed)\s*$/im.test(text)) return 'passed'
+  if (EXIT_FAILURE_RE.test(text)) return 'failed'
+  const explicit = explicitFailureCount(text)
+  if (explicit !== undefined) return explicit > 0 ? 'failed' : 'passed'
+  if (TEST_FAIL_OUTPUT_RE.test(text) || /^(?:✖|FAILED\b)/im.test(text)) return 'failed'
+  if (/\b[1-9]\d* passed\b|^\s*(?:\[exit code: 0\]|# pass [1-9]\d*|0 problems|all tests passed)\s*$/im.test(text)) return 'passed'
   return 'unknown'
 }
 
@@ -303,8 +290,11 @@ export function isVerificationCommand(command) {
   if (typeof command !== 'string') return false
   const trimmed = command.trim()
   if (trimmed === '') return false
+  // 检索词不是验证命令；若只读查询后另起命令，仍识别实际执行的自测。
+  if (SEARCH_OR_READONLY_CMD_RE.test(trimmed)) {
+    return trimmed.replace(/"[^"]*"|'[^']*'/g, ' ').split(/&&|[;|\n]/).slice(1).some(isShadowVerifier)
+  }
   if (VERIFICATION_CMD_RE.test(trimmed)) return true
-  if (SEARCH_OR_READONLY_CMD_RE.test(trimmed)) return false
   return SCRIPT_EXEC_CMD_RE.test(trimmed)
 }
 
@@ -402,8 +392,8 @@ export function createSessionStuckTracker(options = {}) {
 
     if (event.type === 'tool/call') {
       const data = event.data ?? {}
-      const rawName = typeof data.name === 'string' ? data.name : ''
-      const toolName = rawName.toLowerCase()
+      const effective = unwrapToolCall(data.name, data.arguments ?? data.args ?? data.input)
+      const toolName = effective.name.toLowerCase()
       if (toolName === 'consult_advisor') {
         // 仅登记调用元信息，不在此刻清零卡住窗口：调用可能超时、被拒或路由失败，
         // 只有确认拿到成功建议后（tool/result 成功或 runtime.noteConsultCovered）才清零。
@@ -419,7 +409,7 @@ export function createSessionStuckTracker(options = {}) {
       }
       toolCallsSinceReset += 1
       const step = typeof data.step === 'number' ? data.step : (currentStep > 0 ? currentStep : stepsSinceReset + 1)
-      const args = parseCallArgs(data.arguments ?? data.args ?? data.input)
+      const args = parseCallArgs(effective.args)
       const fileOps = extractFileOps(toolName, args)
       const isCommand = COMMAND_TOOLS.has(toolName)
       const command = isCommand ? String(args.command ?? args.CommandLine ?? args.cmd ?? '') : ''
@@ -477,9 +467,8 @@ export function createSessionStuckTracker(options = {}) {
       const meta = typeof callId === 'string' ? callMeta.get(callId) : undefined
       if (meta?.name === 'consult_advisor') {
         const text = resultTextOf(message).trimStart()
-        // 仅当顾问确实返回了有效建议（renderResult 成功分支以 `[advisor` 开头且无错误标记）才清零；
-        // 失败/拒绝/超限不抹掉卡住信号，也不计为主模型连续工具错误。
-        if (message?.isError !== true && text.startsWith('[advisor')) {
+        // 只认 renderResult 的建议头；[advisor-status]、元数据或失败都不代表拿到了帮助。
+        if (message?.isError !== true && /^\[advisor(?:\]| — )/.test(text)) {
           resetWindow(atMs)
         }
         return
@@ -498,11 +487,12 @@ export function createSessionStuckTracker(options = {}) {
         const key = meta.verifierKey !== undefined && meta.verifierKey !== ''
           ? meta.verifierKey
           : verifierKeyOf(meta.command)
-        if (verificationFailed(text, isError)) {
+        const outcome = verificationOutcome(text, isError)
+        if (outcome === 'failed') {
           consecutiveTestFailures += 1
           failedVerifiers.set(key, (failedVerifiers.get(key) ?? 0) + 1)
           lastVerificationPassed = false
-        } else {
+        } else if (outcome === 'passed') {
           consecutiveTestFailures = 0
           // 成功只清**这个验证器**的失败集合：别的验证器 / 别的脚本的问题留存。
           failedVerifiers.delete(key)

@@ -382,6 +382,52 @@ function runVerification(tracker, step, callId, command, text, isError = false) 
   tracker.observeEvent(resultEvent(step, callId, text, isError))
 }
 
+for (const [tool, failure] of [
+  ['ops_bash', '[exit code: 1]'],
+  ['pwsh', 'ℹ tests 6\nℹ pass 4\nℹ fail 2'],
+  ['agy_tool', '# fail 2'],
+]) {
+  test(`连续验证：${tool} 第二次失败提醒，通过后清除`, () => {
+    const tracker = createSessionStuckTracker()
+    const input = { command: 'node --test' }
+    const args = tool === 'agy_tool' ? { tool: 'pwsh', input } : input
+    const verify = (step, text) => {
+      tracker.observeEvent(callEvent(step, `v${step}`, tool, args))
+      tracker.observeEvent(resultEvent(step, `v${step}`, text))
+      return stuckNudge(tracker.evaluate())
+    }
+    assert.equal(verify(1, failure), '')
+    assert.match(verify(2, failure), /Self-tests\/checks failed 2 times/)
+    assert.equal(verify(3, 'ℹ pass 6\nℹ fail 0'), '')
+  })
+}
+
+test('连续验证：后台排队不证明上次失败已解决', () => {
+  const tracker = createSessionStuckTracker()
+  runVerification(tracker, 1, 'a', 'npm test', '# fail 1')
+  runVerification(tracker, 2, 'b', 'npm test', 'still running')
+  assert.equal(stuckNudge(tracker.evaluate()), '')
+  runVerification(tracker, 3, 'c', 'npm test', '# fail 1')
+  assert.match(stuckNudge(tracker.evaluate()), /Self-tests\/checks failed 2 times/)
+})
+
+test('连续验证：只读前缀不遮蔽随后实际执行的测试', () => {
+  const tracker = createSessionStuckTracker()
+  for (const step of [1, 2]) {
+    runVerification(tracker, step, `v${step}`, 'git status --short && npm test', '# fail 1')
+  }
+  assert.match(stuckNudge(tracker.evaluate()), /Self-tests\/checks failed 2 times/)
+})
+
+test('连续验证：只检索测试命令不触发失败提醒', () => {
+  const tracker = createSessionStuckTracker()
+  for (const step of [1, 2]) {
+    tracker.observeEvent(callEvent(step, `s${step}`, 'ops_bash', { command: 'rg "npm test" src/' }))
+    tracker.observeEvent(resultEvent(step, `s${step}`, '[exit code: 1]'))
+  }
+  assert.equal(stuckNudge(tracker.evaluate()), '')
+})
+
 test('B7 零失败：两次 `12 passed, 0 failed` 不触发 test_failures', () => {
   const clock = fakeClock()
   const tracker = createSessionStuckTracker({ now: clock.now })
@@ -484,6 +530,9 @@ test('影子验证结果：只接受实际验证器，明确终态才认可通�
     assert.equal(isShadowVerifier(cmd), true, cmd)
   }
   assert.equal(explicitFailureCount('Tests: 2 failed, 1 passed'), 2)
+  assert.equal(explicitFailureCount('ℹ pass 2\nℹ fail 3'), 3)
+  assert.equal(verificationOutcome('✖ previous failure\nℹ fail 0'), 'passed')
+  assert.equal(verificationOutcome('ℹ fail 0\n[exit code: 1]'), 'failed')
   assert.equal(verificationOutcome(''), 'unknown')
   assert.equal(verificationOutcome('still running'), 'unknown')
   assert.equal(verificationOutcome('# pass 4\n# fail 0'), 'passed')
