@@ -36,6 +36,16 @@ function failureSignal(stuck) {
     .map(r => r.kind).sort().join('|') || ''
 }
 
+// 卡住提醒的内部强度上限（不新增配置项）：同一签名首次 + 冷却 4 步后至多重提醒一次，
+// 单回合所有签名合计至多 3 次，避免签名变化绕过单签名上限或无限催促。
+const NUDGE_MAX_PER_SIGNATURE = 2
+const NUDGE_MAX_PER_TURN = 3
+const NUDGE_REPEAT_COOLDOWN_STEPS = 4
+const freshNudgeBudget = () => ({ total: 0, bySignature: {} })
+const nudgeSignatureKey = signature => (
+  typeof signature === 'string' && signature !== '' ? signature : JSON.stringify(signature ?? null)
+)
+
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
  * @param {string} phase 阶段名。
@@ -154,6 +164,8 @@ function newSessionState(now) {
     reviewCoverage: null,
     // 实注 nudge 观测：仅在系统上下文实际返回非空提醒文本时置 active，避免靠 stuck 信号反推。
     nudgeState: { active: false },
+    // 单回合提醒预算：跨恢复/签名切换保留，仅在新 turn/新人工输入时清零。
+    nudgeBudget: freshNudgeBudget(),
     // 本轮分母计数（含零调用回合），在 turn/end 落盘后清零。
     turnCounters: newTurnCounters(),
     // 失败提示去重：同一任务、同一原因只第一次算「首次可见」，其余合并成计数。
@@ -459,6 +471,7 @@ export function createRuntime(options = {}) {
         current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
         current.turnCounters = newTurnCounters()
         current.nudgeState = { active: false }
+        current.nudgeBudget = freshNudgeBudget()
       } else if (event.type === 'step/end') {
         current.stepsSinceProactive += 1
         current.turnCounters.totalSteps += 1
@@ -512,6 +525,7 @@ export function createRuntime(options = {}) {
           current.failureNotice = { task: '', kind: '', count: 0 }
           current.declined = { task: '', channel: '', reason: '' }
           current.nudgeState = { active: false }
+          current.nudgeBudget = freshNudgeBudget()
         } else if (kind === 'plugin:consult-advisor') {
           // 插件注入的 notice 不是人工输入，不重置工作计数（否则防环会失效）。
           current.stepsSinceProactive = 0
@@ -956,8 +970,26 @@ export function createRuntime(options = {}) {
       }
       rememberSession(session.id, current)
       const signature = failureSignal(stuck) || stuck
-      if (signature && signature === current.nudgeState.signature) return false
-      current.nudgeState = { signature, active: true }
+      const signatureKey = nudgeSignatureKey(signature)
+      const emittedAtStep = current.turnCounters?.totalSteps ?? 0
+      if (!current.nudgeBudget) current.nudgeBudget = freshNudgeBudget()
+      const budget = current.nudgeBudget
+      const entry = budget.bySignature[signatureKey] ?? (budget.bySignature[signatureKey] = { count: 0, lastStep: emittedAtStep, locked: false })
+      // 单回合总上限先于任何签名分支，防止通过切换签名反复催促。
+      if (budget.total >= NUDGE_MAX_PER_TURN) return false
+      // follow 后同签名锁死（哪怕之后恢复再复发，本回合不再为该签名催促）。
+      if (entry.locked === true) return false
+      // 同签名最多首次 + 冷却后重提醒一次。
+      if (entry.count >= NUDGE_MAX_PER_SIGNATURE) return false
+      // 冷却只约束同一段活跃卡住内的重提醒；失败信号恢复后重新卡住属于新一段，
+      // 仍受同签名每回合最多 2 次与全回合最多 3 次约束。到期只是允许条件，
+      // 仍须调用方确认卡住条件成立才会走到这里。
+      const sameActiveEpisode = current.nudgeState.active === true && current.nudgeState.signature === signature
+      if (sameActiveEpisode && entry.count > 0 && emittedAtStep - entry.lastStep < NUDGE_REPEAT_COOLDOWN_STEPS) return false
+      entry.count += 1
+      entry.lastStep = emittedAtStep
+      budget.total += 1
+      current.nudgeState = { signature, active: true, emittedAtStep }
       current.turnCounters.injected += 1
       return true
     },
@@ -988,6 +1020,9 @@ export function createRuntime(options = {}) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       if (!current?.nudgeState) return false
       if (!current.nudgeState.active) return false
+      const signatureKey = nudgeSignatureKey(current.nudgeState.signature)
+      const entry = current.nudgeBudget?.bySignature?.[signatureKey]
+      if (entry) entry.locked = true
       current.turnCounters.followed += 1
       current.nudgeState.active = false
       return true
@@ -1086,6 +1121,8 @@ export function createRuntime(options = {}) {
         declinedChannel: declined ? current.declined.channel : '',
         hasCoverage: current.consultCoverage !== null && current.consultCoverage.humanGeneration === (current.humanGeneration ?? 0),
         nudgeInjected: current.turnCounters.injected,
+        nudgeFollowed: current.turnCounters.followed,
+        ...(current.lastOutputDispatch === undefined ? {} : { lastOutputDispatch: current.lastOutputDispatch }),
       }
     },
 
@@ -1265,6 +1302,13 @@ export function createRuntime(options = {}) {
             }
             if (entry.nudgeFollowed === true && outcome === 'advice') counters.succeeded += 1
           }
+          if (dispatched && entry.outputDiagnostics && Number.isSafeInteger(entry.outputDiagnostics.maxOutputTokens)) {
+            state.lastOutputDispatch = {
+              maxOutputTokens: entry.outputDiagnostics.maxOutputTokens,
+              maxOutputTokensSource: entry.outputDiagnostics.maxOutputTokensSource,
+              channel: entry.channel ?? effectiveChannel,
+            }
+          }
           if (!physicalOnly && dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
             state.lastConsultHumanGeneration = state.humanGeneration ?? 0
           }
@@ -1273,6 +1317,11 @@ export function createRuntime(options = {}) {
       if (dispatched) applyStatEntry(globalStat, entry)
       // 用量走统一口径（四桶 + 可选 total）；宿主没报时按**未知**单列，不记 0。
       const usage = normalizeUsage(entry.usage)
+      // 失败/截断终态也必须有可机读的覆盖与截断字段：覆盖未取到写显式 null + 原因，
+      // 无截断写显式 null，不能靠“字段缺省”让报告误以为是旧日志。
+      const coverageProvided = entry.coverage !== undefined && entry.coverage !== null
+      const inputTruncation = entry.inputTruncation === undefined ? null : entry.inputTruncation
+      const outputTruncation = entry.outputTruncation === undefined ? null : entry.outputTruncation
       const id = insights?.[physicalOnly ? 'recordPhysicalAttempt' : 'record']?.({
         sessionId,
         // 预留 id（`reserveDecisionId`）：注入消息里的令牌必须先于落盘存在，
@@ -1287,10 +1336,14 @@ export function createRuntime(options = {}) {
         verdict: entry.verdict,
         outcome,
         partialReasons: entry.partialReasons,
-        inputTruncation: entry.inputTruncation,
-        outputTruncation: entry.outputTruncation,
+        inputTruncation,
+        outputTruncation,
         outputDiagnostics: entry.outputDiagnostics,
-        coverage: entry.coverage,
+        coverage: coverageProvided ? entry.coverage : null,
+        ...(coverageProvided ? {} : {
+          coverageMissingReason: entry.coverageMissingReason
+            ?? (dispatched ? 'not_captured' : 'pre_dispatch'),
+        }),
         durationMs: entry.durationMs,
         tokens: usage?.totalTokens,
         usageUnknown: dispatched && usage === undefined,
@@ -1453,6 +1506,7 @@ export function createRuntime(options = {}) {
         ...sumMainFolders(),
         sessionCount: sessionStats.size,
         activeRequests: runtime.activeRequestStats().filter(item => item.outcome === 'pending'),
+        ...(typeof insights?.recentTurnStats === 'function' ? { recentTurns: insights.recentTurnStats() } : {}),
         ...budget === undefined ? {} : { budget },
       }
     },

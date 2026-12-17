@@ -40,7 +40,7 @@ jobs:
               ;;
           esac
       - name: Build the index
-        run: node scripts/build-index.mjs
+        run: node scripts/build-index.mjs --require-release
       - name: Validate the index
         run: node scripts/check-index.mjs
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

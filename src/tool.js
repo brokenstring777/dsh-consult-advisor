@@ -483,6 +483,8 @@ export function createTool(
             proactive: false,
             channel: 'tool',
             dispatched: false,
+            coverage: outbound.coverage,
+            ...(outbound.inputTruncation === undefined ? {} : { inputTruncation: outbound.inputTruncation }),
             ...baseMeta,
           })
           return buildResult('blocked_content', { reason: 'conversation_contains_sensitive_content', route })
@@ -579,6 +581,8 @@ export function createTool(
             proactive: false,
             channel: 'tool',
             dispatched: false,
+            coverage: effectiveOutbound.coverage,
+            ...(effectiveOutbound.inputTruncation === undefined ? {} : { inputTruncation: effectiveOutbound.inputTruncation }),
             ...baseMeta,
           })
           void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
@@ -882,7 +886,7 @@ export function createTool(
         if (response.status !== 'ok') {
           const rawCode = response.code ?? response.failure?.code
           const code = typeof rawCode === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(rawCode) ? rawCode : undefined
-          const failedOutputTruncation = response.status === 'truncated'
+          const failedOutputTruncation = (response.status === 'truncated' || response.truncated === true || response.outputTruncation !== undefined)
             ? buildOutputTruncation(response, undefined, {
               maxOutputTokens: resolvedMaxOutputTokens,
               maxOutputTokensSource: resolvedMaxOutputTokensSource,
@@ -910,6 +914,10 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: response.failureKind,
+            coverage: effectiveReq.coverage ?? effectiveOutbound.coverage,
+            ...(effectiveReq.payloadTruncated === true && effectiveReq.inputTruncation !== undefined
+              ? { inputTruncation: effectiveReq.inputTruncation }
+              : {}),
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             outputDiagnostics: failedDiagnostics,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
@@ -963,6 +971,10 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: 'unparsable_output',
+            coverage: effectiveReq.coverage ?? effectiveOutbound.coverage,
+            ...(effectiveReq.payloadTruncated === true && effectiveReq.inputTruncation !== undefined
+              ? { inputTruncation: effectiveReq.inputTruncation }
+              : {}),
             outputDiagnostics: invalidDiagnostics,
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,

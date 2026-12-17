@@ -29,6 +29,9 @@ import { buildSynthesisPackage, executeMultiBatchReview } from '../src/batch-rev
 import { planMultiBatchReview } from '../src/chunk-planner.js'
 import { createInsights } from '../src/insights.js'
 import { handleReviewAction } from '../src/review-action.js'
+import { resolveEffectiveMaxOutputTokensWithMeta } from '../src/context-budget.js'
+import { renderAdvisorStatus } from '../src/advisor-command.js'
+import { requestAdvisor } from '../src/advisor-client.js'
 import {
   SYNTHETIC_SK_LIVE_KEY_SAMPLE,
   SYNTHETIC_XML_UNCLOSED_CREDENTIAL,
@@ -269,3 +272,85 @@ test('截断 P1-7 & P1-8：partialReasonsOf 接入 coverage.gaps；综合预算�
   assert.equal(res.batchSummary.synthesized, false, '存在缺批时不得同时报告 synthesized=true')
 })
 
+test('截断 P1-9：c88660c 诊断闭环（audit 非思考提示、maxInputTokens 钳制透出、旧配置提示与 fallback 失败透传）', async () => {
+  // 1) audit 非思考通道显式 4096 低于动态 8192 → explicitBelowDynamic=true
+  const auditMeta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: { maxOutputTokens: 4096, maxOutputTokensExplicit: true },
+    channel: 'audit',
+  })
+  assert.equal(auditMeta.dynamicCandidate, 8192)
+  assert.equal(auditMeta.explicitBelowDynamic, true)
+
+  // 2) 旧 maxInputTokens 钳制透出 dynamicClampedBy 并在 /advisor status 提示，同时提示旧 maxConv/maxResp
+  const clampedMeta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: {
+      maxOutputTokens: 8192,
+      maxOutputTokensExplicit: true,
+      maxInputTokens: 6000,
+      maxInputTokensExplicit: true,
+      reasoningEffort: 'high',
+    },
+    channel: 'tool',
+  })
+  assert.equal(clampedMeta.clampedBy, 'max_input_tokens')
+  assert.equal(clampedMeta.dynamicClampedBy, 'max_input_tokens')
+  assert.equal(clampedMeta.explicitBelowDynamic, false)
+
+  const statusText = renderAdvisorStatus({
+    enabled: true,
+    provider: 'custom',
+    model: 'model-a',
+    reasoningEffort: 'high',
+    maxOutputTokens: 8192,
+    maxOutputTokensExplicit: true,
+    maxInputTokens: 6000,
+    maxInputTokensExplicit: true,
+    maxConversationBytes: 120000,
+    maxConversationBytesExplicit: true,
+    maxResponseBytes: 16384,
+  })
+  assert.ok(statusText.includes('clamped by legacy maxInputTokens'), statusText)
+  assert.ok(statusText.includes('maxConv=120000B'), statusText)
+  assert.ok(statusText.includes('maxResp=16384B'), statusText)
+
+  // 3) fallback 路由同样失败时透传 replanned effectiveRequest 元数据
+  const ctx = {
+    llm: {
+      async prepareCall({ provider }) {
+        if (provider === 'p1') {
+          const err = new Error('503 service unavailable')
+          err.status = 503
+          throw err
+        }
+        return {
+          config: {},
+          stream() {
+            return (async function* () {
+              yield { type: 'finish', reason: { kind: 'max-tokens' } }
+            })()
+          },
+        }
+      },
+    },
+  }
+  const resp = await requestAdvisor(ctx, {
+    provider: 'p1',
+    model: 'm1',
+    fallbackRoute: 'p2/m2',
+    system: 'sys',
+    payloadText: 'hello',
+    maxTokens: 4096,
+    signal: new AbortController().signal,
+    replanForRoute: async () => ({
+      payloadText: 'hello',
+      maxTokens: 8192,
+      maxOutputTokensSource: 'explicit_config',
+      explicitBelowDynamic: true,
+      dynamicCandidate: 16384,
+    }),
+  })
+  assert.equal(resp.status, 'truncated')
+  assert.equal(resp.effectiveRequest?.maxTokens, 8192)
+  assert.equal(resp.effectiveRequest?.explicitBelowDynamic, true)
+  assert.equal(resp.effectiveRequest?.dynamicCandidate, 16384)
+})

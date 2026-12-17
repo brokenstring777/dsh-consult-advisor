@@ -253,6 +253,7 @@ export function createInsights(deps) {
       ...entry?.outputTruncation === undefined ? {} : { outputTruncation: entry.outputTruncation },
       ...entry?.outputDiagnostics === undefined ? {} : { outputDiagnostics: entry.outputDiagnostics },
       ...entry?.coverage === undefined ? {} : { coverage: entry.coverage },
+      ...entry?.coverageMissingReason === undefined ? {} : { coverageMissingReason: entry.coverageMissingReason },
       ...entry?.verdict === undefined ? {} : { verdict: entry.verdict },
       ...entry?.route === undefined ? {} : { route: entry.route },
       ...Number.isFinite(entry?.durationMs) ? { durationMs: entry.durationMs } : {},
@@ -487,6 +488,36 @@ export function createInsights(deps) {
   }
 
   /**
+   * 最近 N 个回合的提醒注入/跟随计数（只读决策日志的 turn 摘要，不读正文）。
+   * @param {number} [limit=20] 回合窗口大小。
+   * @returns {{windowSize: number, turns: number, nudgeInjected: number, nudgeFollowed: number, nudgeSucceeded: number, calls: number}}
+   */
+  const recentTurnStats = (limit = 20) => {
+    const windowSize = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 200) : 20
+    let turns = []
+    try {
+      const all = decisionLog.writer()?.readAll?.() ?? []
+      for (const item of all) {
+        if (item?.kind === 'turn') turns.push(item)
+      }
+    } catch {
+      turns = []
+    }
+    const recent = turns.slice(-windowSize)
+    let nudgeInjected = 0
+    let nudgeFollowed = 0
+    let nudgeSucceeded = 0
+    let calls = 0
+    for (const row of recent) {
+      nudgeInjected += Number.isFinite(row?.nudgeInjected) ? row.nudgeInjected : 0
+      nudgeFollowed += Number.isFinite(row?.nudgeFollowed) ? row.nudgeFollowed : 0
+      nudgeSucceeded += Number.isFinite(row?.nudgeSucceeded) ? row.nudgeSucceeded : 0
+      calls += Number.isFinite(row?.calls) ? row.calls : 0
+    }
+    return { windowSize, turns: recent.length, nudgeInjected, nudgeFollowed, nudgeSucceeded, calls }
+  }
+
+  /**
    * 观察一次会话事件，产出采纳结论。
    *
    * @param {{id?: string, sessionId?: string}} session 会话对象。
@@ -584,6 +615,7 @@ export function createInsights(deps) {
     recordFallback,
     recordIgnore,
     recordTurnSummary,
+    recentTurnStats,
     noteResponse,
     observeEvent,
     settleTurn,

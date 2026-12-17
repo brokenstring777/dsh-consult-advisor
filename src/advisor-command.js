@@ -90,6 +90,46 @@ export function renderAdvisorStatus(state, isDefault = true) {
   }
 
   const lines = [headline]
+
+  // 触发组合可见性：策略、收尾复核、定时巡检与近期提醒响应一目了然；
+  // breakout + finalReview 关时主模型不调工具就没有任何自动兜底，必须明文警告。
+  const strategyName = typeof state.strategy === 'string' && state.strategy !== '' ? state.strategy : 'minimax'
+  const finalReviewKnown = typeof state.finalReview === 'boolean'
+  const proactiveSweep = strategyName === 'proactive'
+  const triggerParts = [
+    `strategy=${strategyName}`,
+    `finalReview=${finalReviewKnown ? (state.finalReview ? 'on' : 'off') : 'unknown'}`,
+    `proactive=${proactiveSweep ? 'on' : 'off'}`,
+    `stuckNudge=${strategyName === 'breakthrough' ? 'on' : 'off'}`,
+  ]
+  if (proactiveSweep && finalReviewKnown && state.finalReview === false) {
+    triggerParts.push(`proactiveEarlyStopFallback=${state.finalReviewProactiveFallback === true ? 'on' : 'off'}`)
+  }
+  lines.push(`Triggers: ${triggerParts.join(' · ')}`)
+  if (strategyName === 'breakthrough' && finalReviewKnown && state.finalReview === false) {
+    lines.push('Warning: breakthrough + finalReview=off has NO automatic fallback — the only trigger is the main model calling consult_advisor after a reminder. Enable finalReview or switch strategy (e.g. proactive).')
+  }
+  if (state.recentTurnNudges && typeof state.recentTurnNudges === 'object') {
+    const r = state.recentTurnNudges
+    const windowSize = Number.isSafeInteger(r.windowSize) ? r.windowSize : 20
+    lines.push(`Recent ${windowSize} turns (${r.turns ?? 0} recorded): reminders injected ${r.nudgeInjected ?? 0} · followed ${r.nudgeFollowed ?? 0} · succeeded ${r.nudgeSucceeded ?? 0} · consult calls ${r.calls ?? 0}`)
+  } else {
+    lines.push('Recent turns: reminder statistics unavailable in this host')
+  }
+
+  // 路由冲突警告：provider+model 同时非空时优先生效，route 只是遗留/冗余字段。
+  const cfgRoute = typeof state.route === 'string' ? state.route.trim() : ''
+  const cfgProvider = typeof state.provider === 'string' ? state.provider.trim() : ''
+  const cfgModel = typeof state.model === 'string' ? state.model.trim() : ''
+  if (cfgRoute !== '' && cfgProvider !== '' && cfgModel !== '') {
+    const slash = cfgRoute.indexOf('/')
+    const routeProvider = slash > 0 ? cfgRoute.slice(0, slash).trim() : ''
+    const routeModel = slash > 0 && slash < cfgRoute.length - 1 ? cfgRoute.slice(slash + 1).trim() : ''
+    if (routeProvider !== cfgProvider || routeModel !== cfgModel) {
+      lines.push(`Warning: route conflict — route="${cfgRoute}" is ignored because provider/model are both set; effective route is ${cfgProvider}/${cfgModel}. Remove or align the stale route field.`)
+    }
+  }
+
   const effectiveParts = []
   if (typeof state.strategy === 'string' && state.strategy !== '') {
     effectiveParts.push(`strategy=${state.strategy}`)
@@ -121,29 +161,89 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (state.strictPhaseContract === true) {
     effectiveParts.push('phaseContract=strict')
   }
+  let budgetMeta
+  let unconstrainedMeta
+  let routeCapacity
   if (typeof state.maxOutputTokens === 'number' && Number.isSafeInteger(state.maxOutputTokens) && state.maxOutputTokens > 0) {
-    const budgetMeta = resolveEffectiveMaxOutputTokensWithMeta({
-      config: {
-        maxOutputTokens: state.maxOutputTokens,
-        maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
-        maxInputTokens: state.maxInputTokens,
-        maxInputTokensExplicit: state.maxInputTokensExplicit === true,
-        reasoningEffort: state.reasoningEffort,
-      },
+    routeCapacity = typeof state.modelContextWindow === 'number' && Number.isSafeInteger(state.modelContextWindow) && state.modelContextWindow > 0
+      ? { contextWindow: state.modelContextWindow, windowSource: 'config' }
+      : undefined
+    const budgetConfig = {
+      maxOutputTokens: state.maxOutputTokens,
+      maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
+      maxInputTokens: state.maxInputTokens,
+      maxInputTokensExplicit: state.maxInputTokensExplicit === true,
+      reasoningEffort: state.reasoningEffort,
+    }
+    budgetMeta = resolveEffectiveMaxOutputTokensWithMeta({
+      config: budgetConfig,
+      routeCapacity,
       reasoningEffort: state.reasoningEffort,
       channel: 'tool',
     })
+    unconstrainedMeta = resolveEffectiveMaxOutputTokensWithMeta({
+      config: { ...budgetConfig, maxInputTokensExplicit: false },
+      routeCapacity,
+      reasoningEffort: state.reasoningEffort,
+      channel: 'tool',
+    })
+    const clampNote = budgetMeta.dynamicClampedBy === 'max_input_tokens'
+      ? '; dynamic target clamped by legacy maxInputTokens — remove maxInputTokens to unlock full output budget'
+      : (budgetMeta.clampedBy === 'max_input_tokens'
+        ? '; clamped by legacy maxInputTokens — remove maxInputTokens to unlock full output budget'
+        : '')
+    const hardClamp = budgetMeta.clampedBy === 'model_cap' || budgetMeta.clampedBy === 'context_window'
+      || budgetMeta.dynamicClampedBy === 'model_cap' || budgetMeta.dynamicClampedBy === 'context_window'
+    const hardCapSuffix = hardClamp
+      ? ` (already at model/window hard cap ${budgetMeta.dynamicCandidate}; do not raise above it)`
+      : ' (never set above the model hard cap)'
     const hintSuffix = budgetMeta.source === 'legacy_persisted_2048'
       ? (budgetMeta.explicitBelowDynamic && budgetMeta.dynamicCandidate > budgetMeta.maxTokens
-        ? `; legacy persisted cap (dynamic target ${budgetMeta.dynamicCandidate}) — remove maxOutputTokens to use dynamic defaults`
-        : '; legacy persisted cap — remove maxOutputTokens to use dynamic defaults')
+        ? `; legacy persisted cap (dynamic target ${budgetMeta.dynamicCandidate}) — remove maxOutputTokens to use dynamic defaults${hardCapSuffix}`
+        : `; legacy persisted cap — remove maxOutputTokens to use dynamic defaults${hardCapSuffix}`)
       : (budgetMeta.explicitBelowDynamic && budgetMeta.dynamicCandidate > budgetMeta.maxTokens
-        ? `; explicit cap below dynamic target ${budgetMeta.dynamicCandidate} for reasoning — raise or remove maxOutputTokens`
+        ? `; explicit cap below dynamic target ${budgetMeta.dynamicCandidate} for reasoning — raise or remove maxOutputTokens${hardCapSuffix}`
         : '; config baseline (route capacity applied per call)')
-    effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (${budgetMeta.source}${hintSuffix})`)
+    // 与实际派发对齐：若已有真实派发记录，用实际生效的 maxOutputTokens 显示，并在括号里说明配置基线与来源。
+    const last = state.runtimeStatus?.lastOutputDispatch
+    const actualMax = last && Number.isSafeInteger(last.maxOutputTokens) && last.maxOutputTokens > 0 ? last.maxOutputTokens : undefined
+    if (actualMax !== undefined && actualMax !== budgetMeta.maxTokens) {
+      effectiveParts.push(`maxOut=${actualMax} (actual dispatch ${last.maxOutputTokensSource ?? ''}; config baseline ${budgetMeta.maxTokens}, ${budgetMeta.source}${hintSuffix}${clampNote})`)
+    } else if (actualMax !== undefined) {
+      effectiveParts.push(`maxOut=${actualMax} (actual dispatch = config ${budgetMeta.source}${hintSuffix}${clampNote})`)
+    } else {
+      effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (${budgetMeta.source}${hintSuffix}${clampNote})`)
+    }
+  }
+  if (state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' && state.maxConversationBytes > 0 && state.maxConversationBytes <= 120000) {
+    effectiveParts.push(`maxConv=${state.maxConversationBytes}B (explicit cap; remove maxConversationBytes to enable adaptive up to 320KB)`)
+  }
+  if (typeof state.maxResponseBytes === 'number' && state.maxResponseBytes > 0 && state.maxResponseBytes < 32768) {
+    effectiveParts.push(`maxResp=${state.maxResponseBytes}B (below 32KB default)`)
   }
   if (effectiveParts.length > 0) {
     lines.push(`Effective settings: ${effectiveParts.join(' · ')}`)
+  }
+  if (budgetMeta !== undefined) {
+    // 四项历史上限一次列全：每项给出当前值/来源、动态目标、绑定约束与移除指引。
+    const dynamicTarget = budgetMeta.dynamicCandidate
+    const unconstrainedTarget = unconstrainedMeta?.dynamicCandidate ?? dynamicTarget
+    const binding = budgetMeta.clampedBy !== 'none'
+      ? budgetMeta.clampedBy
+      : (state.maxOutputTokensExplicit === true
+        ? `explicit maxOutputTokens=${state.maxOutputTokens}`
+        : (budgetMeta.dynamicClampedBy !== 'none' ? budgetMeta.dynamicClampedBy : 'none'))
+    const inputBinding = budgetMeta.dynamicClampedBy === 'max_input_tokens' || budgetMeta.clampedBy === 'max_input_tokens'
+    const hardBy = budgetMeta.dynamicClampedBy !== 'none'
+      ? `clamped by ${budgetMeta.dynamicClampedBy}`
+      : 'model capacity permitting'
+    lines.push('Legacy caps & dynamic targets:')
+    lines.push(`  - maxOutputTokens: configured=${state.maxOutputTokens}${state.maxOutputTokensExplicit === true ? ' (explicit)' : ' (implicit default)'}, effective=${budgetMeta.maxTokens}, dynamicTarget=${dynamicTarget}${unconstrainedTarget !== dynamicTarget ? ` (unclamped ${unconstrainedTarget}, ${hardBy})` : ` (${hardBy})`}, binding=${binding}; ` + (budgetMeta.source === 'legacy_persisted_2048' || budgetMeta.explicitBelowDynamic
+      ? `remove maxOutputTokens (and maxInputTokens if it binds) to use the dynamic target; do not raise above the model hard cap${budgetMeta.dynamicClampedBy === 'model_cap' || budgetMeta.dynamicClampedBy === 'context_window' ? ` (${dynamicTarget})` : ''}`
+      : (state.maxOutputTokensExplicit === true ? 'baseline is at/above the dynamic target; keep or remove it (never above the model hard cap)' : 'dynamic baseline in effect; no legacy output cap to remove')))
+    lines.push(`  - maxInputTokens: ${state.maxInputTokensExplicit === true ? `configured=${state.maxInputTokens} (legacy validation cap); ${inputBinding ? `currently binds output at ${budgetMeta.dynamicCandidate}` : `not binding while maxOutputTokens=${state.maxOutputTokens} is lower`}${unconstrainedTarget !== budgetMeta.dynamicCandidate ? `; unconstrained dynamic target is ${unconstrainedTarget}` : ''}; remove maxInputTokens from config to drop this cap (do not replace it with a value above the model hard cap)` : `configured=${state.maxInputTokens ?? 'not set'} (not explicit; no legacy constraint to remove)`}`)
+    lines.push(`  - maxConversationBytes: ${state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' ? `configured=${state.maxConversationBytes}B (explicit hard cap); dynamicTarget=up to 320000B when the model window is verified${routeCapacity ? ` (declared window ${routeCapacity.contextWindow})` : ' (window unverified here, stays 120000B)'}; binding=${state.maxConversationBytesExplicit ? 'conversation_bytes' : 'model_window'}; remove maxConversationBytes to enable adaptive up to 320KB` : `configured=${state.maxConversationBytes ?? 'default'}B (implicit adaptive default, up to 320000B with verified window; no legacy cap to remove)`}`)
+    lines.push(`  - maxEvents: configured=${state.maxEvents ?? 'default'}${state.maxEventsExplicit === true ? ` (explicit legacy window; default=${4000}; binding=event_window; remove maxEvents to use the default 4000)` : ' (default/implicit; no explicit legacy cap to remove)'}`)
   }
 
   const runtimeParts = []
@@ -224,8 +324,12 @@ export function createAdvisorCommand(io) {
         enabled: global.enabled === true,
         provider: session.provider || global.provider,
         model: session.model || global.model,
+        route: global.route,
         strategy: global.strategy,
         reviewEverySteps: global.reviewEverySteps,
+        finalReviewProactiveFallback: global.finalReviewProactiveFallback,
+        maxEvents: global.maxEvents,
+        maxEventsExplicit: global.maxEventsExplicit,
         scope: global.scope,
         mainModels: global.mainModels,
         contextMode: global.contextMode,
@@ -238,13 +342,18 @@ export function createAdvisorCommand(io) {
         fallbackRoute: global.fallbackRoute,
         strictPhaseContract: global.strictPhaseContract,
         reasoningEffort: global.reasoningEffort,
+        modelContextWindow: global.modelContextWindow,
         maxOutputTokens: global.maxOutputTokens,
         maxOutputTokensExplicit: global.maxOutputTokensExplicit,
         maxInputTokens: global.maxInputTokens,
         maxInputTokensExplicit: global.maxInputTokensExplicit,
+        maxConversationBytes: global.maxConversationBytes,
+        maxConversationBytesExplicit: global.maxConversationBytesExplicit,
+        maxResponseBytes: global.maxResponseBytes,
         runtimeStatus,
         auditStatus,
         stats,
+        recentTurnNudges: typeof io.readRecentTurnStats === 'function' ? io.readRecentTurnStats() : undefined,
       }
       const isDefault = !session.provider && !session.model
 

@@ -137,6 +137,14 @@ function createAdvisorSection(deps) {
     var resolvedRoute = resolveAdvisorRoute(value)
     var provider = resolvedRoute.provider
     var model = resolvedRoute.model
+    var rawRouteField = typeof value.route === 'string' ? value.route.trim() : ''
+    var routeConflict = false
+    if (rawRouteField !== '' && provider !== '' && model !== '') {
+      var conflictSlash = rawRouteField.indexOf('/')
+      var conflictProvider = conflictSlash > 0 ? rawRouteField.slice(0, conflictSlash).trim() : ''
+      var conflictModel = conflictSlash > 0 && conflictSlash < rawRouteField.length - 1 ? rawRouteField.slice(conflictSlash + 1).trim() : ''
+      routeConflict = conflictProvider !== provider || conflictModel !== model
+    }
     var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
     var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
     var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
@@ -215,6 +223,25 @@ function createAdvisorSection(deps) {
       }, 1000)
       return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
     }, [remoteReady, statsState.status, statsState.data && statsState.data.activeRequests ? statsState.data.activeRequests.length : 0])
+
+    // 触发可见性：打开设置页即自动读取一次近 N 回合提醒计数（不轮询；主动请求仅在活跃时进行）。
+    useEffect(function () {
+      if (!remoteReady || statsState.status !== 'idle') return
+      var live = true
+      setStatsState({ status: 'loading', data: null })
+      fetchStats().then(function (result) {
+        if (!live) return
+        if (result && result.ok === true && result.global && typeof result.global === 'object') {
+          setStatsState({ status: 'ready', data: result.global })
+          return
+        }
+        setStatsState({ status: 'unavailable', data: null })
+      }).catch(function () {
+        if (!live) return
+        setStatsState({ status: 'unavailable', data: null })
+      })
+      return function () { live = false }
+    }, [remoteReady])
 
     useEffect(function () {
       if (!remoteReady) return
@@ -497,6 +524,33 @@ function createAdvisorSection(deps) {
           : null)
     }
 
+    var triggerSection = h('div', { className: 'ca-section', 'data-section': 'triggers' },
+      h('div', { className: 'ca-title' }, t.triggersTitle),
+      h('div', { className: 'ca-hint', 'data-trigger-combo': strategy + ':finalReview=' + (finalReview ? 'on' : 'off') },
+        t.triggersStrategy + '：' + (strategy === 'breakthrough' ? t.strategyBreakthrough : (strategy === 'proactive' ? t.strategyProactive : t.strategyMinimax))
+        + ' · ' + t.triggersFinalReview + '：' + (finalReview ? t.finalReviewOn : t.finalReviewOff)
+        + ' · ' + t.triggersProactive + '：' + (strategy === 'proactive' ? t.triggersProactiveOn : t.triggersProactiveOff)
+        + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? '开启' : '关闭')),
+      strategy === 'breakthrough' && !finalReview
+        ? h('div', { className: 'ca-error', 'data-trigger-warning': 'no-fallback' }, t.triggerNoFallbackWarn)
+        : null,
+      routeConflict
+        ? h('div', { className: 'ca-error', 'data-route-conflict': 'true' },
+          t.routeConflictWarn.replace('{route}', rawRouteField).replace('{effective}', provider + '/' + model))
+        : (hasModel ? h('div', { className: 'ca-hint', 'data-effective-route': 'true' }, t.effectiveRouteLabel.replace('{route}', provider + '/' + model)) : null),
+      h('div', { className: 'ca-hint', 'data-recent-turns': 'true' }, (function () {
+        if (statsState.status === 'loading' || statsState.status === 'idle') return t.recentTurnsLoading
+        var recent = statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object' ? statsState.data.recentTurns : null
+        if (!recent || typeof recent !== 'object') return t.recentTurnsUnavailable
+        var windowN = typeof recent.windowSize === 'number' ? recent.windowSize : 20
+        if (!(recent.turns > 0)) return t.recentTurnsEmpty
+        return t.recentTurnsTitle.replace('{n}', String(windowN)) + '：'
+          + t.recentTurnsLine
+            .replace('{injected}', String(recent.nudgeInjected || 0))
+            .replace('{followed}', String(recent.nudgeFollowed || 0))
+            .replace('{succeeded}', String(recent.nudgeSucceeded || 0))
+            .replace('{calls}', String(recent.calls || 0))
+      })()))
     return h('div', { className: 'ca-card' },
       // 1. 状态总览卡 + 全局开关
       h('div', { className: 'ca-heroCard', 'data-state': heroState },
@@ -643,7 +697,9 @@ function createAdvisorSection(deps) {
             onClick: onToggleFinalReview,
           }, h('span', { className: 'ca-knob' })))),
 
-      // 3.6 预算上限 + 决策日志（效果观测与成本闸门）
+      // 3.5.1 生效触发组合、路由冲突与近 N 回合提醒计数
+      triggerSection,
+
       h('div', { className: 'ca-section', 'data-section': 'budget' },
         h('div', { className: 'ca-row' },
           h('div', null,

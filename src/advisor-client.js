@@ -318,17 +318,20 @@ async function requestWithRetry(ctx, request) {
       }
     }
     // 备用路由也失败：**报主路由的类别**（它解释了为什么会发生这次切换，
-    // 也是用户自己配的那条路由），备用路由自己的类别单列在 fallbackTried 里。
+    // 也是用户自己配的那条路由），备用路由自己的类别与重算元数据单列在 fallbackTried / effectiveRequest 里。
     const fallbackFailure = decorateFailure(retry)
     return {
       ...fallbackFailure,
       failureKind: result.failureKind,
       failureText: result.failureText,
+      ...(replannedMeta !== undefined ? { effectiveRequest: replannedMeta } : {}),
       fallbackTried: {
         provider: fallback.provider,
         model: fallback.model,
         reason: result.failureKind,
         failureKind: fallbackFailure.failureKind,
+        ...(typeof fallbackFailure.status === 'string' ? { status: fallbackFailure.status } : {}),
+        ...(typeof fallbackFailure.reason === 'string' ? { failureReason: fallbackFailure.reason } : {}),
       },
     }
   }

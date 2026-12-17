@@ -236,6 +236,12 @@ See [SECURITY.md](.github/SECURITY.md) for details.
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | No (patch) | Per-session / per-day advisor token caps, `0` = unlimited (single-process scope; known tokens from dispatched failures count) |
 | `auditPolicy` / `auditDepth` / `auditTemplate` / `auditFamilyPolicy` / `auditTimeoutMs` / `auditMarkTtlMs` | No (patch, no Settings UI) | Explicit independent audit channel settings (`off`\|`explicit`, fixed `blind`/`general`, lineage policy, 100s timeout, 30 min mark TTL); see [Explicit independent audit](#explicit-independent-audit-advisor-audit) |
 
+### Route normalization (`route` vs `provider`/`model`)
+
+- **When both `provider` and `model` are non-empty they win**: any stale `route` field is ignored. The effective route is always `provider/model`, and `/advisor status` plus the Settings "Active trigger combination" area show a configuration-conflict warning when `route` disagrees.
+- **Only when both `provider` and `model` are empty** is `route` split at its first `/` into provider and model (each trimmed). A `route` without a valid `/` counts as unconfigured.
+- Setting only one of `provider` or `model` is not back-filled from `route` (validation fails when enabled). Picking a model in Settings writes all three consistently. The plugin **never rewrites existing configuration**; remove the stale `route` or align it with the effective route manually.
+
 ## Contributing
 
 Long-term usability needs more than one maintainer; contributions are welcome:

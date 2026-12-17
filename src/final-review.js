@@ -717,7 +717,7 @@ export function createFinalReviewHook(deps) {
           const resolvedFailDynamicCandidate = Number.isSafeInteger(response.effectiveRequest?.dynamicCandidate) && response.effectiveRequest.dynamicCandidate > 0
             ? response.effectiveRequest.dynamicCandidate
             : primaryOutputBudget.dynamicCandidate
-          const failedOutputTruncation = response.status === 'truncated'
+          const failedOutputTruncation = (response.status === 'truncated' || response.truncated === true || response.outputTruncation !== undefined)
             ? buildOutputTruncation(response, undefined, {
               maxOutputTokens: resolvedFailMaxTokens,
               maxOutputTokensSource: resolvedFailSource,
@@ -747,6 +747,11 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'failed',
             dispatched: recordDispatched,
             failureKind: response.failureKind,
+            coverage: response.effectiveRequest?.coverage ?? prepared.request.coverage ?? effectiveOutbound.coverage,
+            ...((response.effectiveRequest?.payloadTruncated === true || prepared.request.payloadTruncated === true)
+              && (response.effectiveRequest?.inputTruncation ?? prepared.request.inputTruncation) !== undefined
+              ? { inputTruncation: response.effectiveRequest?.inputTruncation ?? prepared.request.inputTruncation }
+              : {}),
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             outputDiagnostics: failedDiagnostics,
             // 已派发的资源照记：失败/被取消的调用也可能已经花掉了 token。
@@ -803,6 +808,10 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'failed',
             dispatched: recordDispatched,
             failureKind: 'unparsable_output',
+            coverage: effectiveReq.coverage ?? effectiveOutbound.coverage,
+            ...(effectiveReq.payloadTruncated === true && effectiveReq.inputTruncation !== undefined
+              ? { inputTruncation: effectiveReq.inputTruncation }
+              : {}),
             outputDiagnostics: invalidDiagnostics,
             ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
@@ -941,6 +950,11 @@ export function createFinalReviewHook(deps) {
             finalReview: true,
             finalOutcome: 'handoff_failed',
             failureKind: 'unknown',
+            coverage: finalCoverage,
+            ...(effectivePayloadTruncated && effectiveReq.inputTruncation !== undefined
+              ? { inputTruncation: effectiveReq.inputTruncation }
+              : {}),
+            ...(outputTruncation === undefined ? {} : { outputTruncation }),
             ...recordUsage === undefined ? {} : { usage: recordUsage },
             ...reviewMeta,
             payloadBytes,

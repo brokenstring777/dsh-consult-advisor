@@ -276,7 +276,7 @@ export function stuckNudge(stuck) {
     }
   }
   if (parts.length === 0) return ''
-  return `[Advisor intervention: ${parts.join(' ')} If still blocked after cheap checks, we strongly recommend \`consult_advisor\` (phase: "stuck" or "solve") with a short \`focus\` on the failure and evidence. Consultation is optional; this reminder sends nothing.]`
+  return `[Advisor intervention: ${parts.join(' ')} Repeating the same failing action is unlikely to resolve this. We strongly recommend calling \`consult_advisor\` now (phase: "stuck" or "solve") with a short \`focus\` on the failure, what you already tried, and the exact evidence. Consultation is optional and non-binding; this reminder sends nothing by itself.]`
 }
 
 /**
@@ -321,7 +321,7 @@ export function mainModelSection(strategy = 'minimax', reviewEverySteps = 10, pr
       '',
       'Across coding, academic writing, slides/PPT, research, learning or planning, prefer a low-cost self-check when a small test, derivation or source lookup can settle the question. Skip consultation for routine work and avoid redundant `final` checks after clean verification.',
       'Consider `plan` or `decide` before committing to a design, method or irreversible choice where a wrong turn would cause heavy rework. Use `pivot` for a disputed change of direction.',
-      'For a hard problem or repeated failures (`phase: "solve"` or `"stuck"`), consider a second opinion if still blocked. `[Advisor intervention: ...]` is optional; tool volume, elapsed time and repeated reads alone are not reasons to consult.',
+      'For a hard problem or repeated failures (`phase: "solve"` or `"stuck"`), consider a second opinion if still blocked. When the runtime injects an `[Advisor intervention: ...]` note, treat it as a direct cue: call `consult_advisor` now with the failure and what you already tried before repeating the same failing action. Such a reminder is non-binding; tool volume, elapsed time and repeated reads alone are not reasons to consult.',
       '',
       'Keep `focus` short and in plain text. Include what applies: question or trade-off; what you tried and actual vs expected results; permitted evidence pointers; counterevidence or a blind spot. Ask the user directly about unclear intent.',
       'Call it as its own step, never in the same batch as file writes or other mutations.',

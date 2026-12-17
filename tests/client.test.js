@@ -1172,8 +1172,10 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   await flush()
   tree = harness.rerender()
 
-  // 挂载时不自动发 GET 请求
-  assert.equal(statsCalls.length, 0)
+  // 挂载时自动读取一次近 20 回合提醒计数（触发可见性），不轮询
+  assert.equal(statsCalls.length, 1)
+  assert.ok(statsCalls[0].url.endsWith('/plugins/consult-advisor/stats'))
+  assert.ok(findNodes(tree, n => n.props?.['data-stats-status'] === 'empty')[0])
 
   // 点击「查看统计」→ 返回 0 次调用展示空态
   const loadBtn = findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'refresh-stats')[0]
@@ -1181,8 +1183,8 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   loadBtn.props.onClick()
   await flush()
   tree = harness.rerender()
-  assert.equal(statsCalls.length, 1)
-  assert.ok(statsCalls[0].url.endsWith('/plugins/consult-advisor/stats'))
+  assert.equal(statsCalls.length, 2)
+  assert.ok(statsCalls[1].url.endsWith('/plugins/consult-advisor/stats'))
   assert.ok(findNodes(tree, n => n.props?.['data-stats-status'] === 'empty')[0])
 
   // 有数据时点击刷新 → 展示 4 格统计卡
@@ -1208,6 +1210,7 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
         lastVerdict: 'issues_found',
         lastDurationMs: 14200,
         sessionCount: 2,
+        recentTurns: { windowSize: 20, turns: 20, nudgeInjected: 7, nudgeFollowed: 2, nudgeSucceeded: 1, calls: 3 },
       },
     },
   }
@@ -1223,6 +1226,10 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   assert.ok(gridText.includes('custom-gpt/gpt-6.2-sol'))
   assert.ok(gridText.includes('收尾复核'))
   assert.ok(gridText.includes('1 有建议'))
+  const triggerNode = findNodes(tree, n => n.props?.['data-section'] === 'triggers')[0]
+  assert.ok(triggerNode)
+  const triggerText = collectText(triggerNode).join(' ')
+  assert.match(triggerText, /注入 7 次 · 跟随 2 次 · 成功 1 次 · 咨询调用 3 次/)
 
   // 端点 404 时温和降级
   nextStats = { status: 404, body: {} }
