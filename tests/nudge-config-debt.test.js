@@ -8,6 +8,7 @@ import { createInsights } from '../src/insights.js'
 import { renderAdvisorStatus } from '../src/advisor-command.js'
 import { mainModelSection, stuckNudge } from '../src/policy.js'
 import { prepareAdvisorOutbound } from '../src/outbound.js'
+import { pluginVersion } from '../src/plugin-version.js'
 import { collectText, createCordisLikeCtx, createReactHarness, findNodes, flush, loadClientModule } from './client-harness.mjs'
 import {
   SYNTHETIC_API_KEY_LABEL_SAMPLE,
@@ -227,7 +228,7 @@ test('日志字段：失败终态 coverage null+原因、截断明细、pluginVe
     })
     const records = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     assert.equal(records.length, 3)
-    for (const rec of records) assert.equal(rec.pluginVersion, '0.12.0', '所有终态都必须写 pluginVersion')
+    for (const rec of records) assert.equal(rec.pluginVersion, pluginVersion(), '所有终态都必须写 pluginVersion')
     assert.equal(records[0].coverage, null)
     assert.equal(records[0].coverageMissingReason, 'not_captured')
     assert.equal(records[0].inputTruncation, null)
