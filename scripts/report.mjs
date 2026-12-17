@@ -38,7 +38,7 @@ import { fileURLToPath } from 'node:url'
 import { createDecisionLog, decisionsPath } from '../src/decision-log.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } from '../src/advisor-protocol.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from '../src/evidence-inventory.js'
-import { HOST_VISIBILITY } from '../src/output-integrity.js'
+import { hasSubstantiveDelivery, HOST_VISIBILITY } from '../src/output-integrity.js'
 import { UNKNOWN_PLUGIN_VERSION } from '../src/plugin-version.js'
 
 /** 报告固定列出的四个通道（空通道也要出行，显示零样本而不是零故障率）。 */
@@ -82,20 +82,6 @@ function quantile(values, q) {
   const upper = Math.ceil(position)
   if (lower === upper) return values[lower]
   return values[lower] + (values[upper] - values[lower]) * (position - lower)
-}
-
-/**
- * 判断一条 decision 是否**真的**把建议交回了主模型。
- *
- * 收尾审阅通道经过严重度门限：`outcome === 'gated'` 表示顾问给了 findings
- * 但全被门限丢弃（没有打扰主模型）。其余通道没有门限，`advice` 就是交付。
- * @param {object} decision decision 记录。
- * @returns {boolean} 是否已交付。
- */
-function isDelivered(decision) {
-  if (decision?.outcome === 'advice' || decision?.outcome === 'partial' || decision?.outcome === 'audit') return true
-  if (decision?.outcome === 'gated' || decision?.outcome === 'audit_incomplete' || decision?.outcome === 'no_concerns') return false
-  return false
 }
 
 /**
@@ -319,31 +305,19 @@ export function summarize(rawRecords, options = {}) {
             deliveredKnownTokens += decision.tokens
           }
         }
-      } else if (outcome === 'partial') {
-        bucket.partial += 1
-        bucket.advice += 1
-        if (stratBucket) {
-          stratBucket.partial += 1
-          stratBucket.advice += 1
-        }
-        if (protoBucket) {
-          protoBucket.partial += 1
-          protoBucket.advice += 1
-        }
-        if (deliveryFailed) {
-          deliveryFailedDeducted += 1
-        } else {
-          delivered += 1
-          if (knownTokens) {
-            deliveredWithKnownUsage += 1
-            deliveredKnownTokens += decision.tokens
-          }
-        }
       } else if (outcome !== 'physical_attempt') {
-        bucket.advice += 1
-        if (stratBucket) stratBucket.advice += 1
-        if (protoBucket) protoBucket.advice += 1
-        if (isDelivered(decision)) {
+        const deliveredBody = hasSubstantiveDelivery(outcome, decision)
+        if (outcome === 'partial') {
+          bucket.partial += 1
+          if (stratBucket) stratBucket.partial += 1
+          if (protoBucket) protoBucket.partial += 1
+        }
+        if (outcome !== 'partial' || deliveredBody) {
+          bucket.advice += 1
+          if (stratBucket) stratBucket.advice += 1
+          if (protoBucket) protoBucket.advice += 1
+        }
+        if (deliveredBody) {
           if (deliveryFailed) {
             deliveryFailedDeducted += 1
           } else {
@@ -356,7 +330,8 @@ export function summarize(rawRecords, options = {}) {
         }
       }
       // 「原始 advice 率」按顾问自己的 verdict 算：门限不会把这份数字美化。
-      if (outcome !== 'physical_attempt' && (outcome === 'advice' || outcome === 'partial' || decision.verdict === 'advice')) rawAdvice += 1
+      const partialFinding = outcome === 'partial' && (hasSubstantiveDelivery(outcome, decision) || decision.severity?.dropped > 0)
+      if (outcome !== 'physical_attempt' && (outcome === 'advice' || partialFinding || decision.verdict === 'advice')) rawAdvice += 1
       if (decision.usageUnknown !== true && Number.isFinite(decision.tokens)) {
         totalTokens += decision.tokens
         bucket.tokens += decision.tokens
@@ -611,8 +586,7 @@ export function summarize(rawRecords, options = {}) {
       }
       continue
     }
-    if (decision.outcome !== 'advice' && decision.outcome !== 'partial') continue
-    if (deliveryFailed) continue
+    if (deliveryFailed || !hasSubstantiveDelivery(decision.outcome, decision)) continue
     adviceTotal += 1
     const { response, disposition } = responseById.get(decision.id) ?? {}
     const accepted = response === 'explicit_disposition' && (disposition === 'accept' || disposition === 'partial')

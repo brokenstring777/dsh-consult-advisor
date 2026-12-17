@@ -11,6 +11,8 @@ import {
   describeFailure,
   failureCode,
   failureText,
+  httpStatusOf,
+  isClientErrorFailure,
   isFallbackEligible,
   normalizeFallbackRoute,
 } from '../src/failure.js'
@@ -671,4 +673,48 @@ test('复核回归 #1：prepareCall / prepared.stream / stream 迭代三条抛�
   const okRes = await requestAdvisor(retryCtx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
   assert.equal(okRes.status, 'ok')
   assert.equal(calls, 2)
+})
+
+test('P0-07 实测回归：仅在 message 开头携带 HTTP 状态码的 SDK 错误能准确提取 httpStatus 且正确分流换路', async () => {
+  // 1) "401 token is required"（实测 MiniMax 网关错误形状）：提取 401，判客户端错误，绝不换路重发。
+  assert.equal(httpStatusOf({ message: '401 token is required' }), 401)
+  assert.equal(isClientErrorFailure({ failure: { message: '401 token is required' } }), true)
+  assert.equal(classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: '401 token is required' } }), FAILURE_KIND.UNKNOWN)
+
+  // 2) "429 ..." / "503 ..."（无数字 status 字段但有协议前缀）：提取状态码并归类为可换路。
+  assert.equal(httpStatusOf({ message: '429 Too Many Requests' }), 429)
+  assert.equal(httpStatusOf({ message: 'HTTP/1.1 503 Service Unavailable' }), 503)
+  assert.equal(httpStatusOf({ error: { status: 502 } }), 502)
+  assert.equal(classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: '429 Too Many Requests' } }), FAILURE_KIND.RATE_LIMITED)
+  assert.equal(classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: '503 Service Unavailable' } }), FAILURE_KIND.SERVER_ERROR)
+
+  // 3) 防误报：正文中间的数字绝不误提取为 HTTP 状态码。
+  assert.equal(httpStatusOf({ message: 'failed near line 500 while parsing' }), undefined)
+  assert.equal(httpStatusOf({ message: 'ticket 429 was not found' }), undefined)
+
+  // 4) 端到端验证：无 .status 的 "503 Service Unavailable" 允许触发一次备用路由。
+  let seen = 0
+  const ctx = {
+    get: () => undefined,
+    llm: {
+      async prepareCall(config) {
+        seen += 1
+        return {
+          config: { ...config },
+          async *stream() {
+            if (seen === 1) {
+              yield { type: 'finish', reason: { kind: 'error', failure: { message: '503 Service Unavailable' } } }
+              return
+            }
+            yield { type: 'text-delta', index: 0, text: 'fallback-ok' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  }
+  const rescued = await requestAdvisor(ctx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
+  assert.equal(rescued.status, 'ok')
+  assert.equal(rescued.text, 'fallback-ok')
+  assert.equal(seen, 2)
 })

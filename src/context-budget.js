@@ -127,6 +127,10 @@ export function extractReasoningMetadata(source) {
     || defaultEffort === 'off'
     || defaultEffort === 'none'
   const supportsReasoning = source.supportsThinking === true
+    || source.reasoning === true
+    || source.thinking === true
+    || source.capabilities?.reasoning === true
+    || source.capabilities?.thinking === true
     || hasActiveEffort
     || (defaultEffort !== '' && defaultEffort !== 'off' && defaultEffort !== 'none')
   return {
@@ -293,6 +297,7 @@ export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
       reasoningActive,
       dynamicCandidate: dynamicTarget,
       clampedBy,
+      explicitBelowDynamic: reasoningActive && maxTokens < dynamicTarget,
       legacyMigrationHint: isLegacy2048 && (reasoningActive || dynamicTarget > maxTokens),
     })
   }
@@ -303,6 +308,7 @@ export function resolveEffectiveMaxOutputTokensWithMeta(options = {}) {
     reasoningActive,
     dynamicCandidate: dynamicTarget,
     clampedBy: dynamicClampedBy,
+    explicitBelowDynamic: false,
     legacyMigrationHint: false,
   })
 }

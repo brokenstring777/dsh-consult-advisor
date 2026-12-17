@@ -7,7 +7,7 @@
 import { MainUsageFolder } from './main-usage.js'
 import { unwrapToolCall } from './conversation.js'
 import { createSessionStuckTracker } from './stuck-detector.js'
-import { classifyToolCall, classifyTurnDelivery, isExplicitArtifactMutation } from './delivery.js'
+import { classifyToolCall, classifyTurnDelivery, hasArtifactClaim, isExplicitArtifactMutation } from './delivery.js'
 import { CHANNEL, RESPONSE, createAdoptionTracker } from './adoption.js'
 import { createDecisionLog, dayKey, hashAdvice } from './decision-log.js'
 import { writeDiag } from './diag.js'
@@ -17,6 +17,7 @@ import {
   extractShadowedRange,
   extractToolResultText,
   isHostPrunedToolResultEvent,
+  hasSubstantiveDelivery,
   isSeqInRanges,
 } from './output-integrity.js'
 import { normalizeUsage } from './usage.js'
@@ -131,6 +132,7 @@ function newSessionState(now) {
     stuck: createSessionStuckTracker({ now }),
     // 交付前审阅用的工作计数（见 reviewWorkState）。
     workTotal: 0,
+    lastSubstantiveWork: 0,
     lastUserWork: 0,
     // 仅在顾问真正成功返回并解析后推进；失败/拒绝/超限绝不推进。
     lastConsultWork: 0,
@@ -180,9 +182,8 @@ function taskKeyOf(current) {
  * 判定一次顾问调用的「结局」口径。
  *
  * 三条通道的结局含义不同，不能一律按 status 推：
- * - 工具通道：成功即意味着「给了建议」（主模型拿到的是一段文字）；
- * - 定时巡检与收尾审阅：成功也可能是「静默」（顾问说 NO_CONCERNS），
- *   这种情况由 `finalOutcome` / `proactive` 分支给出的 `outcome` 字段区分。
+ * - 显式终审和自动审阅都可通过 finalOutcome 标记静默，不能把成功派发当成建议；
+ * - 工具通道的 on_track 也可能带实质意见，不能只凭 verdict 判静默。
  *
  * @param {object} entry 调用摘要。
  * @returns {string} 结局口径（'advice' / 'no_concerns' / 'failed' 等）。
@@ -198,9 +199,9 @@ function outcomeOfEntry(entry) {
       : 'audit'
   }
   if (entry.partialReasons?.length) return 'partial'
-  // 审阅与巡检通道的 verdict 本身就是 outcome（advice / no_concerns）。
+  if (typeof entry.finalOutcome === 'string' && entry.finalOutcome !== '') return entry.finalOutcome
+  // 只有审阅与巡检通道的 verdict 本身才是 outcome（advice / no_concerns）。
   if (entry.finalReview === true || entry.proactive === true) {
-    if (typeof entry.finalOutcome === 'string' && entry.finalOutcome !== '') return entry.finalOutcome
     if (typeof entry.verdict === 'string' && entry.verdict !== '') return entry.verdict
   }
   return 'advice'
@@ -357,7 +358,7 @@ export function createRuntime(options = {}) {
     if (entry.proactive === true) stat.proactiveCalls += 1
     if (entry.finalReview === true) {
       stat.finalReviewCalls += 1
-      if (entry.finalOutcome === 'advice') stat.finalReviewAdvices += 1
+      if (hasSubstantiveDelivery(entry.finalOutcome, entry)) stat.finalReviewAdvices += 1
       else if (entry.finalOutcome === 'no_concerns') stat.finalReviewNoConcerns += 1
     }
     if (typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs >= 0) {
@@ -477,8 +478,9 @@ export function createRuntime(options = {}) {
           // 咨询工具本身不计为主模型工作量；成功覆盖水位与巡检步数只在顾问真正成功返回后由 noteConsultCovered 推进，
           // 避免超时、路由不可用、拒绝确认或 focus 超限时把未看成的工作误判为「顾问已看过」。
         } else {
-          // 其它工具调用 = 主模型真的干了活（读文件、跑命令、写产物）。
+          // 待办也保留在历史和工具统计里，但只更新进度不改变终审材料版本。
           current.workTotal += 1
+          if (effective.name !== 'todo_write') current.lastSubstantiveWork = current.workTotal
           if (isExplicitArtifactMutation(effective.name, effective.args)) {
             current.artifactMutationTotal += 1
           }
@@ -902,11 +904,11 @@ export function createRuntime(options = {}) {
     },
 
     /**
-     * 记一次工具通道咨询成功覆盖：推进成功覆盖水位、清巡检步数、重置卡住检测窗口。
+     * 记一次工具通道咨询成功覆盖：推进覆盖水位、清巡检步数；纯状态通知不重置卡住窗口。
      * 仅在顾问真正返回并解析成功后调用；失败/拒绝/超限不调用；
      * 若 `meta.limited === true`（残缺/用户删减改稿），只记有限覆盖，不抑制后续完整终审。
      * @param {object} session 会话对象。
-     * @param {{coverage?: object, phase?: string, protocol?: string, scope?: string, limited?: boolean}} [meta] 发包快照覆盖元数据。
+     * @param {{coverage?: object, phase?: string, protocol?: string, scope?: string, limited?: boolean, noticeOnly?: boolean}} [meta] 发包快照覆盖元数据。
      */
     noteConsultCovered(session, meta = {}) {
       if (session === null || session === undefined || typeof session !== 'object') return
@@ -933,8 +935,10 @@ export function createRuntime(options = {}) {
       }
       current.stepsSinceProactive = 0
       current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
-      current.stuck.reset()
-      current.nudgeState = { active: false }
+      if (!meta?.noticeOnly) {
+        current.stuck.reset()
+        current.nudgeState = { active: false }
+      }
       // 恢复后清冷却：顾问真的答上来了，之前的失败提示不再压着同一原因的后续失败。
       current.failureNotice = { task: '', kind: '', count: 0 }
     },
@@ -1157,14 +1161,17 @@ export function createRuntime(options = {}) {
         }
       }
       const work = current.workTotal ?? 0
+      const lastUserWork = current.lastUserWork ?? 0
+      const substantive = current.lastSubstantiveWork
+      const hasWork = work > lastUserWork && (substantive > lastUserWork || hasArtifactClaim(current.turnReply))
       const consult = current.lastConsultWork ?? 0
       const mutations = current.artifactMutationTotal ?? 0
       const cov = current.consultCoverage
       let advisorSawAllWork = false
       if (cov !== null && cov !== undefined) {
         const sameTask = cov.humanGeneration === (current.humanGeneration ?? 0)
-        const workCovered = cov.workTotal > (current.lastUserWork ?? 0)
-          && cov.workTotal >= work
+        const workCovered = cov.workTotal > lastUserWork
+          && cov.workTotal >= substantive
           && cov.artifactMutationTotal >= mutations
         // 候选答版本匹配：若「先问后答」（顾问看过之后主模型写出或修改了候选结论），
         // 顾问从未见过最新答复，不得跳过普通终审。
@@ -1177,7 +1184,7 @@ export function createRuntime(options = {}) {
         advisorSawAllWork = consult > (current.lastUserWork ?? 0) && consult >= work
       }
       return {
-        hasWork: work - (current.lastUserWork ?? 0) > 0,
+        hasWork,
         sinceReview: work - (current.lastReviewWork ?? 0),
         // 自上次审阅以来是否有显式产物变更（二审重武装闸门）。
         mutationsSinceReview: mutations - (current.lastReviewMutationTotal ?? 0),
@@ -1244,7 +1251,7 @@ export function createRuntime(options = {}) {
           if (!state.turnCounters) state.turnCounters = newTurnCounters()
           if (!physicalOnly) state.turnCounters.calls += 1
           if (dispatched) state.turnCounters.dispatched += 1
-          if (outcome === 'advice' || outcome === 'partial' || outcome === 'audit') state.turnCounters.delivered += 1
+          if (hasSubstantiveDelivery(outcome, entry)) state.turnCounters.delivered += 1
           const effectiveChannel = entry.channel
             ?? (entry.finalReview === true ? 'finalReview' : entry.proactive === true ? 'proactive' : 'tool')
           // 多批各块只计费用，时机与提醒跟进按逻辑会诊计一次。跨轮迟到的结果不认领本轮提醒。

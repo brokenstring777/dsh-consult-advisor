@@ -676,7 +676,22 @@ test('minimax 模式下 plan/stuck/pivot 在 user 尾部追加阶段口径，且
   assert.ok(seen[0].text.includes('[Phase focus (plan):'))
   assert.ok(seen[1].text.includes('[Phase focus (stuck):'))
   assert.ok(seen[2].text.includes('[Phase focus (pivot):'))
-  assert.ok(!seen[3].text.includes('[Phase focus ('))
+  assert.match(seen[3].text, /\[Phase focus \(final\):/)
+  const focus = 'Check the draft, not the earlier plan.'
+  const bt = createTool(ctx, { ...CONFIG, strategy: 'breakthrough', confirmBeforeSend: false }, createRuntime())
+  assert.equal((await bt.execute({ phase: 'final', focus }, exec())).status, 'ok')
+  assert.ok(seen[4].text.includes(focus))
+  for (const { text } of seen.slice(3)) {
+    assert.match(text, /independently/i)
+    assert.match(text, /counterexample/i)
+    assert.match(text, /decisive evidence/i)
+    assert.match(text, /requested deliverable/i)
+    assert.match(text, /requested deliverable.*request reported in the material/i)
+    assert.match(text, /wrong task.*before.*details/i)
+    assert.match(text, /missing information/i)
+    assert.match(text, /visible source/i)
+  }
+  for (const { text } of seen.slice(0, 3)) assert.doesNotMatch(text, /\[Phase focus \(final\):/)
 })
 
 test('输入契约路线一：focus_too_long 回报精确码点数/超出量/引导文案并支持 maxFocusCodePoints 配置化', async () => {
@@ -816,4 +831,22 @@ test('输入契约路线一：动态预算下装得下不误截，超动态软�
   const renderedBudget = toolBudget.output.render({}, resBudget)[0].text
   assert.doesNotMatch(renderedBudget, /earlier message\(s\) omitted/)
   assert.match(renderedBudget, /trimmed to fit budget 1200B|clipped to fit dynamic budget/)
+})
+
+test('P0-07 实测回归：思考模型消耗 outputTokens 但未返回可见正文时，invalid_output 给出可执行排查提示', async () => {
+  const ctx = makeCtx()
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      yield { type: 'usage', usage: { inputTokens: 1415, outputTokens: 561, totalTokens: 1976 } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  })
+  const tool = createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+  const res = await tool.execute({ phase: 'final' }, exec())
+  assert.equal(res.status, 'invalid_output')
+  assert.equal(res.reason, 'empty_output')
+  assert.equal(res.failureKind, 'unparsable_output')
+  assert.equal(res.usage?.outputTokens, 561)
+  assert.match(res.failureText, /561.*思考链|reasoningEffort/)
 })

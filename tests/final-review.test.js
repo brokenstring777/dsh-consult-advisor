@@ -124,9 +124,12 @@ test('审阅提示词族：与工具模式分开，静默优先 + 禁自指 + �
   assert.ok(/answer-only turn/i.test(REVIEW_NOTE_ANSWER), '回答口径标明纯只读查询')
   assert.ok(/latest human message for this turn/i.test(REVIEW_NOTE_ANSWER), '回答口径同样锚定本轮最新人工消息')
   assert.ok(/Follow-up review constraint/i.test(REVIEW_NOTE_FOLLOWUP), '二审口径只审新增产物改动与未闭环硬伤')
-  // 首轮起禁全文重写、禁答辩体、只面向用户发简短增量更正。
+  // 改稿范围收敛为单一条件原则：独立/结构化成品或错题完整重交；匹配的对话回复局部纠错不重写全文；反驳全部意见则保留原稿。
   const injected = buildReviewAdviceText({ advice: 'Check X', final: true })
-  assert.ok(/do NOT rewrite your entire answer/i.test(injected))
+  assert.match(injected, /standalone\/structured deliverable[\s\S]*wrong task[\s\S]*return it complete/i)
+  assert.match(injected, /local fix in a matching conversational reply[^.]*do NOT rewrite your entire answer/i)
+  assert.match(injected, /all findings are refuted[^.]*keep the original/i)
+  assert.doesNotMatch(injected, /Post only a brief incremental correction/i)
   assert.ok(/do NOT address the advisor/i.test(injected))
   assert.ok(/incremental correction or supplement/i.test(injected))
   assert.ok(/quarter of the message/i.test(injected))
@@ -169,11 +172,20 @@ test('交付前审阅：模型干了活（写产物）且顾问有新发现时�
   assert.equal(ctx.calls.length, 2, '应发起一次顾问请求')
   assert.equal(ctx.calls[1].request.system, buildAdvisorPolicy('general', 'silent-review'))
   assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FINAL))
+  assert.equal(ctx.calls[1].request.messages[0].content[0].text.match(/decisive evidence/gi)?.length, 1)
   assert.ok(!ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FOLLOWUP), '首审不应附带二审边界说明')
   assert.equal(agent.injected.length, 1, '建议应作为一条 next-step 消息交回主模型')
   assert.equal(agent.injected[0].role, 'user')
   assert.ok(agent.injected[0].content[0].text.startsWith(ADVISOR_REVIEW_OPENING_TAG))
   assert.ok(agent.injected[0].content[0].text.includes('Check the sign handling'))
+  const preamble = agent.injected[0].content[0].text.split('<advice>')[0]
+  assert.doesNotMatch(preamble, /stronger reviewer/i)
+  assert.match(preamble, /firsthand evidence or a minimal deciding check/i)
+  assert.match(preamble, /keep a supported conclusion/i)
+  assert.match(preamble, /verify or qualify/i)
+  const interim = buildReviewAdviceText({ advice: 'Check X', final: false })
+  assert.doesNotMatch(interim, /stronger reviewer/i)
+  assert.doesNotMatch(interim, /incremental correction/i)
 
   const stats = runtime.statsOf('s-final')
   assert.equal(stats.finalReviewCalls, 1)
@@ -237,6 +249,34 @@ test('交付前审阅：顾问说 NO_CONCERNS 时不打扰主模型（静默结�
   assert.equal(stats.finalReviewCalls, 1)
   assert.equal(stats.finalReviewNoConcerns, 1)
 })
+
+for (const [label, work, reply, expected] of [
+  ['只更新待办', '', '下一步核对字段。', 0],
+  ['只更新待办却声称已写入', '', '已修改文件。', 1],
+  ['完整终审后只勾选待办', 'todo_write', '已修改文件。', 0],
+  ['完整终审后勾选待办再改答复', 'todo_write', '已修改文件并通过全部测试。', 1],
+  ['完整终审后新增查证', 'read', '已修改文件。', 1],
+  ['完整终审后新增写入', 'edit', '已修改文件。', 1],
+]) {
+  test(`待办与终审：${label}`, async () => {
+    const ctx = makeCtx('NO_CONCERNS')
+    const runtime = createRuntime()
+    const session = { id: 's-todo', header: { delegationDepth: 0, isSeeded: false } }
+    const record = event => runtime.recordSessionEvent(session, event, 100)
+    record(userMessage('核对字段'))
+    if (work) {
+      record(toolCall('write'))
+      record(assistantMessage('已修改文件。'))
+      runtime.noteConsultCovered(session, { phase: 'final', scope: 'full' })
+      record(toolCall(work))
+    }
+    record(toolCallWith('agy_tool', '{"tool":"todo_write","input":{"todos":[]}}'))
+    record(assistantMessage(reply))
+    const hook = createFinalReviewHook({ ctx, runtime, readConfig: () => CONFIG, routeOf: () => CONFIG })
+    await hook({ agent: makeAgent(session), turn: 1, signal: new AbortController().signal })
+    assert.equal(ctx.calls.filter(call => call.request).length, expected)
+  })
+}
 
 test('交付前审阅：模型没干活 / 顾问已看过 / 开关关闭时都不发起请求', async () => {
   // 1) 模型只答了一句话，没有工具调用 → 没有可审的工作。
@@ -312,6 +352,7 @@ test('交付前审阅：防环——改写回复后同一轮不再审，且每�
   await hook({ agent, turn: 1, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 4, '有显式产物改动时应再审一次')
   assert.ok(ctx.calls[3].request.messages[0].content[0].text.includes(REVIEW_NOTE_FOLLOWUP), '二审应附带新增改动聚焦边界')
+  assert.doesNotMatch(ctx.calls[3].request.messages[0].content[0].text, /decisive evidence|### Compare claims/i)
 
   runtime.recordSessionEvent(session, toolCall('write'), 100)
   await hook({ agent, turn: 1, signal: new AbortController().signal })
@@ -338,6 +379,7 @@ test('交付前审阅：一审后若仅做只读查证（含无写标记的 pwsh
   await hook({ agent, turn: 4, signal: new AbortController().signal })
   assert.equal(ctx.calls.length, 2, '首审正常触发')
   assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_ANSWER), '纯只读问答首审走回答口径')
+  assert.match(ctx.calls[1].request.messages[0].content[0].text, /decisive evidence/i)
 
   // 复现真实会话 Turn 4：主模型回应一审时只做了 grep 与无写标记的 pwsh / py -c / node -e 查证。
   runtime.recordSessionEvent(session, toolCallWith('grep', '{"pattern":"writeDiag"}'), 100)
@@ -519,8 +561,9 @@ test('同样的工具但回复是完成确认 → 视为交付，照常审', asy
   assert.ok(ctx.calls[1].request.messages[0].content[0].text.includes(REVIEW_NOTE_FINAL))
 })
 
-test('interim 模式设为 review 时照审，但改用阶段巡检口径', async () => {
-  const ctx = makeCtx('NO_CONCERNS')
+test('interim 模式设为 review 时，顾问请求和回传建议都用阶段巡检口径', async () => {
+  const reply = '[concern] Check the pending job before reporting success.'
+  const ctx = makeCtx(reply)
   const runtime = createRuntime()
   const session = { id: 's-interim-review', header: { delegationDepth: 0, isSeeded: false } }
   const agent = makeAgent(session)
@@ -538,7 +581,14 @@ test('interim 模式设为 review 时照审，但改用阶段巡检口径', asyn
   assert.equal(ctx.calls.length, 2, 'review 模式应照审')
   const text = ctx.calls[1].request.messages[0].content[0].text
   assert.ok(text.includes(REVIEW_NOTE_PROACTIVE), '中途回合用阶段巡检口径')
+  assert.doesNotMatch(text, /decisive evidence|### Compare claims/i)
   assert.ok(!text.includes(REVIEW_NOTE_FINAL), '不得拿「此刻没有东西留到以后」去审中途回合')
+  assert.equal(agent.injected.length, 1)
+  const message = agent.injected[0]
+  assert.equal(message.source.channel, 'finalReview')
+  assert.ok(message.content[0].text.includes(reply))
+  assert.doesNotMatch(message.content[0].text, /user has seen|incremental correction|complete requested deliverable/i)
+  assert.equal(message.content[0].text, buildReviewAdviceText({ advice: reply, final: false }))
 })
 
 test('回归（P1-2）：MCP 工具后的中途汇报走回答口径，不再被当成交付打回', async () => {
@@ -703,8 +753,12 @@ test('回归（P0-1）：未成功完成的 consult_advisor 调用不得误判�
   assert.equal(ctx.calls.length, 2, '顾问已成功看过最新工作时终审应跳过')
 })
 
-test('回归（P0-2 方案 A）：partial + NO_CONCERNS（零实质建议）不唤醒主模型，改走用户可见 notice 且不推进覆盖', async () => {
-  const ctx = makeCtx('NO_CONCERNS')
+for (const reply of ['NO_CONCERNS', '[nit] Change the heading.']) {
+  test(`采纳：partial + ${reply} 只留用户可见 notice，不唤醒主模型或推进覆盖`, () => checkPartialNotice(reply))
+}
+
+async function checkPartialNotice(reply) {
+  const ctx = makeCtx(reply)
   const runtime = createRuntime()
   const appended = []
   const session = {
@@ -756,4 +810,5 @@ test('回归（P0-2 方案 A）：partial + NO_CONCERNS（零实质建议）不�
   ])
   assert.equal(conv.userMessages.length, 1, 'notice 不得被误判为人工消息')
   assert.equal(conv.messages.length, 1, '零建议的本地 partial notice 不得在后续轮次重复外发')
-})
+  assert.ok(!noticeText.includes(reply), '通知只保留残缺原因，不回传被过滤正文')
+}

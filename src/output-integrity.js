@@ -38,6 +38,14 @@ export const HOST_VISIBILITY = Object.freeze([
   'full', 'compacted', 'not_delivered', 'unknown',
 ])
 
+/** 仅排除有明确未投递标记的 partial；缺少标记的历史记录沿用原口径。 */
+export function hasSubstantiveDelivery(outcome, entry) {
+  if (outcome === 'partial') {
+    return entry?.severity?.injected !== false && entry?.outputDiagnostics?.hostVisibility !== 'not_delivered'
+  }
+  return outcome === 'advice' || outcome === 'audit'
+}
+
 /** 外部桥接输入可见性枚举（排除项说明：Agylink 桥接输入预算/省略不在插件内追踪，显式记为未观测）。 */
 export const BRIDGE_INPUT_VISIBILITY = Object.freeze([
   'unobserved', 'not_applicable', 'unknown',

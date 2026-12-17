@@ -177,8 +177,37 @@ export function buildAdvisorPolicy(profile = 'general', mode = 'review') {
   return profile === 'security' ? `${base}\n${SECURITY_APPENDIX}` : base
 }
 
+/** 工具终审和自动首审共用；只放在转录后的阶段说明，不改系统前缀。 */
+export const FINAL_EVIDENCE_CHECK = [
+  '1) Deliverable fit FIRST: separate the requested deliverable (type, format, perspective) from any request reported in the material (e.g., drafting a record/note vs answering a reported request). For a wrong task, contrast requested and actual outputs before details. Apply user corrections in order: drop superseded terms; keep those that still apply.',
+  '2) Evidence & logic: independently test key claims and any decisive implicit premise against the visible source and strongest counterexample; before claiming missing information, trace linked records by key and version (same entity is not same record). Filter eligible options before comparing and recompute from the right baseline; compare current state to requested state (separate pending/completed steps; flag redundant changes). Check the actual deliverable (not earlier discussion); unseen/clipped text is not proof of omission; cite the triggering fact for conditional omissions.',
+  '3) Reversal bar: pair each specific defect with supporting evidence and the smallest correction. Reversal needs decisive evidence against the original and for its replacement under the same constraints; another valid option is not a defect. If only the original is refuted, advise retraction without guessing; if independently supported, fix only the reasoning; missing support is not a contradiction (name missing fact and deciding check).',
+].join('\n')
+
+/** 主模型收到终审建议时使用；一条建议里的诊断与替代方案可能只有前者成立。 */
+export const FINAL_ADOPTION_CHECK = [
+  'Verify omissions: the rule holds, its condition applies, and the deliverable itself lacks it.',
+  'Reuse facts already established; skip redundant edits, not required confirmation/authorization.',
+  'Test the original conclusion and proposed replacement against the same evidence and rules: if both qualify, keep the original.',
+  'Retract a refuted claim without an unverified replacement; state the missing fact in the requested format.',
+  'Flawed rationale alone? Keep a supported conclusion; repair only the rationale. If unsure, verify or qualify; do not infer the opposite.',
+].join(' ')
+
+/** 显式工具终审（尚在作答、未交付用户）收尾检查；不属于顾问原文。 */
+export const FINAL_DELIVERY_CHECK = '[Final check: Put verified fixes in the deliverable (not commentary), sync dependent fields, keep unaffected parts. Supply the complete requested deliverable for a wrong task or standalone/structured output; if no finding holds, keep the original.]'
+
+/** 自动终审（用户已看到初答）的统一改稿范围原则；按原交付契约决定完整重交或局部补正，不属于顾问原文。 */
+export const FINAL_AUTO_DELIVERY_CHECK = [
+  '[Delivery scope: Apply only verified fixes.',
+  'For a standalone/structured deliverable (JSON, doc, code, strict format) or wrong task, put fixes in it (not commentary), sync dependent fields/claims, keep unaffected parts, and return it complete with no conflicting versions.',
+  'For a local fix in a matching conversational reply, do NOT rewrite your entire answer: give a brief incremental correction or supplement (caveats under a quarter of the message).',
+  'If all findings are refuted, keep the original and briefly confirm what still holds.]',
+].join(' ')
+
+export const COMPACTED_EVIDENCE_NOTE = 'Advisor context was compacted. Check the relevant original source before accepting a claim of missing information or reversing a conclusion.'
+
 /**
- * 工具通道 `review` 模式下按阶段区分的审阅口径说明（只放在 user 消息末尾，不进 system prompt）。
+ * 工具通道按阶段区分的审阅口径说明（只放在 user 消息末尾，不进 system prompt）。
  *
  * 保持 `ADVISOR_POLICY` 系统提示词逐字不变以保住 provider 前缀缓存；
  * 同时避免 `plan` / `stuck` / `pivot` 中途节点套用 `final` 式逐条需求清单、把未完成工作都判成「未满足」。
@@ -187,6 +216,9 @@ export function buildAdvisorPolicy(profile = 'general', mode = 'review') {
  * @returns {string} 阶段说明；不需要追加时返回空串。
  */
 export function phaseRubricNote(phase, mode = 'review') {
+  if (phase === 'final' && (mode === 'review' || mode === 'breakthrough')) {
+    return `[Phase focus (final): ${FINAL_EVIDENCE_CHECK}]`
+  }
   if (mode !== 'review') return ''
   if (phase === 'plan') {
     return '[Phase focus (plan): work has not started yet. Do NOT mark unstarted deliverables as unmet; focus on misread user constraints, risky assumptions, irreversible pitfalls, and the minimal verification plan.]'

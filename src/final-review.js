@@ -44,7 +44,7 @@ import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { classifyTurnDelivery } from './delivery.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
-import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
+import { FINAL_EVIDENCE_CHECK, REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import { writeDiag } from './diag.js'
 import {
   buildReviewAdviceText,
@@ -57,7 +57,7 @@ import {
   REVIEW_NOTE_FOLLOWUP,
   REVIEW_NOTE_PROACTIVE,
 } from './review.js'
-import { failureText } from './failure.js'
+import { failureText, httpStatusOf } from './failure.js'
 import { beginTurnGuard } from './turn-guard.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
@@ -107,13 +107,14 @@ function readMainModel(agent) {
  * 令牌里只有 id，**没有建议正文**：正文一个字节都不进这条消息的信封，
  * 也绝不进决策日志（见 `src/decision-log.js`）。
  *
- * @param {{advice: string, route: string, decisionId?: string, outcome?: string}} input 建议、路由与决策 id。
+ * @param {{advice: string, route: string, decisionId?: string, outcome?: string, coverageStatus?: string, partialSilent?: boolean, delivery?: 'answer'|'final'|'interim'}} input 建议、路由、交付阶段、覆盖范围与决策 id。
  * @returns {object} 一条 user 角色消息。
  */
 export function buildFinalReviewMessage(input) {
   const text = buildReviewAdviceText({
     advice: input.advice,
-    final: true,
+    coverageStatus: input.coverageStatus,
+    final: input.delivery !== 'interim',
     partialSilent: input?.partialSilent === true,
   })
   const decisionId = typeof input?.decisionId === 'string' ? input.decisionId : ''
@@ -375,9 +376,10 @@ export function createFinalReviewHook(deps) {
       }
       // 照审，但换阶段口径：不拿「此刻没有东西留到以后」去审一个本来就留了东西的回合。
       note = REVIEW_NOTE_PROACTIVE
-    }
-    if (done > 0 && delivery !== 'interim') {
+    } else if (done > 0) {
       note = `${note}\n\n${REVIEW_NOTE_FOLLOWUP}`
+    } else {
+      note = `${note}\n\n${FINAL_EVIDENCE_CHECK}`
     }
 
     const route = `${routeInfo.provider}/${routeInfo.model}`
@@ -474,6 +476,7 @@ export function createFinalReviewHook(deps) {
       // 四段阶段说明都逐字不变（provider 的前缀缓存断点不受影响）。
       const prepareOutbound = (messages, snap = snapshot, routeCapacity = primaryCapacity) => prepareAdvisorOutbound(messages, {
         channel: 'finalReview',
+        firstFinalReview: delivery !== 'interim' && done === 0,
         contextMode,
         contextStrategy: config.contextStrategy,
         contextStrategyExplicit: config.contextStrategyExplicit,
@@ -733,6 +736,7 @@ export function createFinalReviewHook(deps) {
             status: response.status,
             reason: response.reason,
             failureKind: response.failureKind,
+            httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             outputDiagnostics: failedDiagnostics,
             durationMs,
@@ -746,7 +750,10 @@ export function createFinalReviewHook(deps) {
           })
           return
         }
-        const parsed = parseReviewFindings(response.text, { maxBodyBytes: config.maxResponseBytes })
+        const parsed = parseReviewFindings(response.text, {
+          maxBodyBytes: config.maxResponseBytes,
+          finalResponse: delivery !== 'interim' && done === 0 ? response : undefined,
+        })
         const effectiveReq = response.effectiveRequest
           ? { ...prepared.request, ...response.effectiveRequest }
           : prepared.request
@@ -778,10 +785,16 @@ export function createFinalReviewHook(deps) {
             edited: prepared.request.edited === true,
           })
           void writeDiag('final-review:invalid', { sessionId, turn, durationMs, outputDiagnostics: invalidDiagnostics })
+          const emptyOutTokens = parsed.reason === 'empty_output' && Number.isInteger(recordUsage?.outputTokens) && recordUsage.outputTokens > 0
+            ? recordUsage.outputTokens
+            : 0
+          const invalidNoticeText = emptyOutTokens > 0
+            ? `${failureText('unparsable_output')}（上游消耗了 ${emptyOutTokens} 个输出 token 但未返回可见正文，可能全耗在思考链中；可重试或适当降低 reasoningEffort）`
+            : failureText('unparsable_output')
           noticeReviewFailure(runtime, agent, {
             route: effectiveRoute,
             kind: 'unparsable_output',
-            text: failureText('unparsable_output'),
+            text: invalidNoticeText,
           })
           return
         }
@@ -793,7 +806,7 @@ export function createFinalReviewHook(deps) {
           maxResponseBytes: config.maxResponseBytes,
         })
         const { gate, verdict, outcome, partialReasons } = assessReview(effectiveReq, response, parsed)
-        const partialSilentNotice = outcome === 'partial' && parsed.silent === true
+        const partialSilentNotice = gate.noticeOnly === true
         const outputDiagnostics = buildOutputDiagnostics({
           provider: effectiveProvider,
           response,
@@ -876,6 +889,8 @@ export function createFinalReviewHook(deps) {
         const decisionId = runtime.reserveDecisionId?.() ?? ''
         const message = buildFinalReviewMessage({
           advice: gate.advice,
+          delivery,
+          coverageStatus: finalCoverage?.status,
           route: effectiveRoute,
           decisionId,
           outcome,

@@ -169,8 +169,12 @@ export function parseHttpStatus(value) {
   return undefined
 }
 
+/** 仅从错误消息行首或显式 HTTP/status 协议前缀提取 4xx/5xx 状态码（绝不匹配正文任意数字）。 */
+const LEADING_HTTP_STATUS_RE = /^\s*(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?\s*[:=]\s*|error\s+)?([45]\d{2})(?=[\s:,\-]|$)/i
+
 /**
- * 读一个错误的 HTTP 状态码（支持 `status` / `statusCode` / `response.status` 整数与数字字符串）。
+ * 读一个错误的 HTTP 状态码（支持 `status` / `statusCode` / `response.status` / `error.status` / `cause.status`，
+ * 以及形如 `"401 token is required"` / `"HTTP 429 ..."` 的协议前缀消息）。
  * @param {unknown} failure 失败对象。
  * @returns {number|undefined} HTTP 状态码。
  */
@@ -181,10 +185,22 @@ export function httpStatusOf(failure) {
       failure.statusCode,
       failure.response?.status,
       failure.response?.statusCode,
+      failure.error?.status,
+      failure.error?.statusCode,
+      failure.cause?.status,
+      failure.cause?.statusCode,
     ]
     for (const candidate of candidates) {
       const parsed = parseHttpStatus(candidate)
       if (parsed !== undefined) return parsed
+    }
+    for (const msg of [failure.message, failure.error?.message, failure.cause?.message]) {
+      if (typeof msg !== 'string' || msg === '') continue
+      const match = LEADING_HTTP_STATUS_RE.exec(msg)
+      if (match) {
+        const parsed = parseHttpStatus(match[1])
+        if (parsed !== undefined) return parsed
+      }
     }
   }
   return undefined

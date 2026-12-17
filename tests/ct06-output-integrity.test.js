@@ -998,6 +998,21 @@ test('CT-06 审查 P1-4: 仅认尾锚点防伪造劫持、无关工具不污染�
   }
 })
 
+test('终审采纳：不挤掉临界稿或超长建议的末条纠错和恢复标识', () => {
+  const render = advice => renderResult({ phase: 'final' }, buildResult('ok', { advice, verdict: 'issues_found' }))[0].text
+  // 原终审无路由/覆盖等附加信息时可容纳 7149 码点正文。
+  const near = render('🔍'.repeat(7149))
+  assert.ok(Array.from(near).length <= 8192)
+  const end = 'Update both the decision and the message. ' + '📎'.repeat(740)
+  const long = renderResult({ phase: 'final' }, buildResult('ok', {
+    advice: 'x'.repeat(8500) + end, verdict: 'issues_found', decisionId: 'd-last',
+  }))[0].text
+  const visible = simulateHostPrune(long)
+  assert.ok(visible.includes(end), '原尾部能保留的完整纠错不得被本地提示挤掉')
+  assert.equal(extractAdvisorMetaDecisionId(visible), 'd-last')
+  assert.match(visible, /verified fixes.*deliverable.*dependent/i)
+})
+
 test('CT-06 审查 P1-5: 未超 8192 码点不追加尾锚点以免被推过阈值；超阈且上游残缺时尾锚点诚实标 partial', () => {
   // 构造 baseText 约 7900 码点（位于旧 7680 与 8192 之间）
   const nearThresholdAdvice = 'a'.repeat(7600)

@@ -25,7 +25,7 @@ import {
 } from './conversation.js'
 import { SOFT_MESSAGE_BYTES, SOFT_TOOL_ARGS_BYTES } from './context-budget.js'
 import { READONLY_TOOLS } from './delivery.js'
-import { cutToBytes } from './redaction.js'
+import { cutToBytes, cutToBytesKeepingEnds } from './redaction.js'
 
 /** 覆盖状态固定枚举。 */
 export const COVERAGE_STATUSES = Object.freeze([
@@ -112,7 +112,7 @@ function isKeepTool(message) {
   return COMPACT_TOOL_KEEP.has(toolName)
 }
 
-function isPriorAdviceTool(message) {
+export function isPriorAdviceTool(message) {
   if (message?.role !== 'tool') return false
   return PRIOR_ADVICE_TOOL_NAMES.has(String(message.name ?? '').toLowerCase())
 }
@@ -377,13 +377,147 @@ export function buildEvidenceInventory(sanitizedMessages, options = {}) {
   })
 }
 
+// 按完整标识匹配，不把 Q17、Q170、Q17-v1 当成同一条记录；E 编号留给证据清单。
+const RECORD_KEY = /(?<![\w#./-])(?:#[A-Za-z]{0,8}|[A-Z]{1,8})[-_]?\d{2,16}(?:[-_][A-Za-z0-9]{1,12})?(?![\w#/-]|\.\w)/g
+
+const MAX_LINKED_KEYS = 64
+const MAX_LINKED_LINE_BYTES = 256
+const MIN_LINKED_PREVIEW_BYTES = 512
+
+function compactReadSuffix(message) {
+  return `\n[earlier ${message.name ?? 'tool'} output compacted]`
+}
+
+const RECORD_ID_FIELD = /^(?:id|Id|ID|[A-Za-z]\w*(?:_id|Id|ID))$/
+
+// 同号多行只接受一种可核实的结构：索引可以重复引用，唯一对象键必须与首个 ID 字段相同。
+// 先验证整个 JSON，再用结构标记定位原文。不能重序列化（可能改变字段顺序、数字精度或吞掉重名键）。
+function linkedObjectExcerpt(raw, keys, budget, key) {
+  if (!/^\s*[\[{]/.test(raw)) return ''
+  try { JSON.parse(raw) } catch { return '' }
+  const stack = []
+  let record, start, end
+  let seenKey = false
+  for (const match of raw.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?|[{}\[\]]/g)) {
+    const [token, quoted, colon] = match
+    const parent = stack.at(-1)
+    if (quoted) {
+      const value = quoted.includes('\\') ? JSON.parse(quoted) : quoted.slice(1, -1)
+      const linked = value === key
+      if (!linked) {
+        // 同号的自由文本可能是更正；其他被独立引用的编号也不能忽略。
+        for (const [ref] of value.matchAll(RECORD_KEY)) {
+          if (keys.has(ref) || (!colon && parent === record && RECORD_ID_FIELD.test(parent.field))) return ''
+        }
+      }
+      if (colon) {
+        if (parent.names.has(value) || (linked && seenKey)) return ''
+        if (linked) seenKey = true
+        if (start !== undefined && end === undefined && parent !== record && RECORD_ID_FIELD.test(value)) return ''
+        parent.names.add(value)
+        parent.field = value
+        parent.offset = match.index
+      } else if (linked && parent.names) {
+        if (parent !== record || parent.names.size !== 1 || !RECORD_ID_FIELD.test(parent.field)) return ''
+        start = parent.offset
+      }
+    } else if (token === '{' || token === '[') {
+      if (stack.length >= 64) return ''
+      const frame = token === '{' ? { names: new Set() } : {}
+      if (parent?.field === key) {
+        if (record || !frame.names) return ''
+        record = frame
+      }
+      stack.push(frame)
+    } else {
+      const closed = stack.pop()
+      // 只取 ID 到首个闭合子对象，遇到列表不跨过去找其他记录。
+      if (record && stack.at(-1) === record && end === undefined) {
+        if (start === undefined || !closed.names?.size) return ''
+        end = match.index + 1
+      }
+    }
+  }
+  if (end === undefined || utf8Bytes(raw.slice(0, start)) < budget / 2 || utf8Bytes(raw.slice(end)) < budget / 2) return ''
+  const excerpt = raw.slice(start, end)
+  return utf8Bytes(excerpt) <= Math.min(MAX_LINKED_LINE_BYTES, budget / 5) ? excerpt : ''
+}
+
+function uniqueLinkedLine(raw, keys, budget) {
+  let start = -1
+  let end = -1
+  for (const match of raw.matchAll(RECORD_KEY)) {
+    if (!keys.has(match[0])) continue
+    // 仅结构明确的同号对象允许跨行；普通多行或多个版本仍不选。
+    if (start !== -1) {
+      if (match.index >= end) return linkedObjectExcerpt(raw, keys, budget, match[0])
+      continue
+    }
+    start = raw.lastIndexOf('\n', match.index) + 1
+    end = raw.indexOf('\n', match.index)
+    if (start === 0 || end === -1 || end - start > MAX_LINKED_LINE_BYTES + 1) return ''
+  }
+  if (start === -1) return ''
+  const line = raw.slice(start, end).replace(/\r$/, '')
+  // 中段最多占原预算的五分之一，且须完全落在原首尾预览之间。
+  if (utf8Bytes(line) > Math.min(MAX_LINKED_LINE_BYTES, budget / 5)) return ''
+  if (utf8Bytes(raw.slice(0, start)) < budget / 2 || utf8Bytes(raw.slice(end)) < budget / 2) return ''
+  return line
+}
+
+// 先冻结入选项和裁剪状态，再定位中段。节选不参与下一条定位，避免自证或传递扩散。
+function retainLinkedLines(list, inventory, allocation) {
+  const keys = new Set()
+  const shownBodies = new Set()
+  const targets = []
+  const messages = allocation.trim.messages
+  const lastHuman = list.findLastIndex(isHumanMessage)
+  for (const item of inventory.items) {
+    const delivery = allocation.itemDelivery.get(item.index)
+    if (!delivery?.kept || item.availability !== 'complete' || item.duplicateOf) continue
+    const msg = messages[delivery.messageIndex ?? item.index]
+    const read = isKnownReadOnlyTool(msg) && !isPriorAdviceTool(msg) && !msg.isError
+    const shortened = msg.compacted ? item.contentBytes > COMPACT_READ_PREVIEW_BYTES
+      : msg.clipped && item.contentBytes > delivery.contentSentBytes
+    if (read && shortened) {
+      targets.push({ item, delivery, msg })
+    } else if (delivery.complete && item.required && item.index >= lastHuman
+      && (read || (item.index === lastHuman && msg.human === true))) {
+      const body = String(msg.content ?? '')
+      if (shownBodies.has(body)) continue
+      shownBodies.add(body)
+      for (const [key] of body.matchAll(RECORD_KEY)) {
+        if (!/^E\d+$/.test(key)) keys.add(key)
+        if (keys.size > MAX_LINKED_KEYS) return
+      }
+    }
+  }
+  if (!keys.size) return
+  for (const { item, delivery, msg } of targets) {
+    const raw = String(list[item.index].content)
+    // 清单按工具名、参数和正文去重；这里还要排除不同参数返回的同一份正文。
+    if (shownBodies.has(raw)) continue
+    const suffix = msg.compacted ? compactReadSuffix(msg) : ''
+    const budget = delivery.contentSentBytes - utf8Bytes(suffix)
+    if (budget < MIN_LINKED_PREVIEW_BYTES || !msg.content.endsWith(suffix)) continue
+    const line = uniqueLinkedLine(raw, keys, budget)
+    if (!line) continue
+    const cut = cutToBytesKeepingEnds(raw, budget, line)
+    const updated = { ...msg, content: cut.text + suffix }
+    messages[delivery.messageIndex ?? item.index] = updated
+    if (msg.compacted) allocation.workingMessages[item.index] = updated
+    delivery.contentSentBytes = cut.bytes + utf8Bytes(suffix)
+  }
+}
+
 /**
  * 折叠单条早期只读工具输出（与 `compactConversation` 同口径，但可按需精准触发）。
  * @param {object} message 消息。
  * @param {object} [item] 对应清单条目。
+ * @param {boolean} [keepReadEnds] 终审同时保留记录开头的身份和末尾的关联或状态。
  * @returns {object} 处理后的消息。
  */
-function compactOptionalMessage(message, item) {
+function compactOptionalMessage(message, item, keepReadEnds = false) {
   if (message?.role !== 'tool') return message
   if (item?.duplicateOf) {
     const refText = `[duplicate of ${item.duplicateOf} (${message.name ?? 'tool'}); identical output shown later]`
@@ -409,12 +543,14 @@ function compactOptionalMessage(message, item) {
   if (utf8Bytes(raw) <= COMPACT_READ_PREVIEW_BYTES) {
     return needsCompactArgs ? { ...message, args: compactArgs, compacted: true } : message
   }
-  const preview = clip(raw, COMPACT_READ_PREVIEW_BYTES).text
+  const preview = keepReadEnds
+    ? cutToBytesKeepingEnds(raw, COMPACT_READ_PREVIEW_BYTES).text
+    : clip(raw, COMPACT_READ_PREVIEW_BYTES).text
   return {
     ...message,
     compacted: true,
     ...(compactArgs.length > 0 ? { args: compactArgs } : {}),
-    content: `${preview}\n[earlier ${message.name ?? 'tool'} output compacted]`,
+    content: preview + compactReadSuffix(message),
   }
 }
 
@@ -422,7 +558,7 @@ function compactOptionalMessage(message, item) {
  * 按给定字节上限裁剪单条消息的正文与工具参数（保留各自应得份额）。
  * @param {object} message 完整脱敏消息。
  * @param {number} maxTotalCost 允许的 `messageSerializedCost` 上限。
- * @param {{softArgsBytes?: number, softBodyBytes?: number}} [limits] 软参考上限。
+ * @param {{softArgsBytes?: number, softBodyBytes?: number, keepEnds?: boolean}} [limits] 软参考上限与终审首尾保留开关。
  * @returns {{message: object, contentClipped: boolean, argsClipped: boolean, contentSentBytes: number, argsSentBytes: number}}
  */
 function fitMessageToBudget(message, maxTotalCost, limits = {}) {
@@ -494,13 +630,16 @@ function fitMessageToBudget(message, maxTotalCost, limits = {}) {
   if (origContentBytes > contentBudget) {
     // 预留 `\n[…truncated…]` 后缀约 20 字节。
     const targetContent = Math.max(0, contentBudget - 20)
-    const cut = clip(rawContent, targetContent)
+    // 终审的约束、更正、状态或定稿可能在末尾。中段标记计入原额度；极小切片不再二分。
+    const cut = limits.keepEnds && targetContent >= MIN_REQUIRED_BODY_BYTES
+      ? cutToBytesKeepingEnds(rawContent, targetContent)
+      : clip(rawContent, targetContent)
     nextContent = cut.text
     if (cut.truncated) {
       if (origContentBytes > softBody) contentClipped = true
       else contentBudgetClipped = true
     }
-    contentSentBytes = targetContent
+    contentSentBytes = cut.bytes ?? targetContent
   }
 
   const budgetClipped = argsBudgetClipped || contentBudgetClipped
@@ -569,12 +708,22 @@ function waterFillAllocations(entries, totalBudget) {
  *   contextMode?: 'full'|'compact',
  *   strategy?: 'economy'|'smart'|'complete',
  *   advisorMode?: string,
+ *   keepReadEnds?: boolean,
  *   softMessageBytes?: number,
  *   softToolArgsBytes?: number,
  * }} [options] 分配选项。
  * @returns {object} 裁剪与覆盖分配结果。
  */
 export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, options = {}) {
+  const allocation = allocateMessages(sanitizedMessages, inventory, maxBytes, options)
+  if (options?.keepReadEnds === true && options.advisorMode !== 'audit' && allocation.trim.messages.length
+    && (allocation.compactedOptionalCount || allocation.needsChunking || allocation.trim.truncated)) {
+    retainLinkedLines(sanitizedMessages, inventory, allocation)
+  }
+  return allocation
+}
+
+function allocateMessages(sanitizedMessages, inventory, maxBytes, options) {
   const list = Array.isArray(sanitizedMessages) ? sanitizedMessages : []
   if (list.length === 0) {
     return {
@@ -625,14 +774,15 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     }
   }
 
-  const applyOptionalCompaction = () => {
+  const applyOptionalCompaction = (includeBackgroundReads = false) => {
     if (isAudit) return
     for (let i = 0; i < working.length; i += 1) {
       if (working[i]?.compacted === true) continue
       const item = itemByIndex.get(i)
       if (item?.required === true) continue
+      if (!includeBackgroundReads && item?.level !== 'optional_history') continue
       if (!isReadOnlyOptionalCandidate(working[i], i, recentToolIndices)) continue
-      const next = compactOptionalMessage(working[i], item)
+      const next = compactOptionalMessage(working[i], item, options.keepReadEnds)
       if (next !== working[i]) {
         working[i] = next
         compactedOptionalCount += 1
@@ -643,7 +793,7 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
   // `compact` 模式或 `economy` 策略先做可选历史去重与压缩（与旧 compact 行为保持一致）。
   if (!isAudit && (contextMode === 'compact' || strategy === 'economy')) {
     applyDuplicateCollapse()
-    applyOptionalCompaction()
+    applyOptionalCompaction(strategy === 'economy')
   }
 
   const totalCostOf = indices => indices.reduce((sum, idx) => sum + messageSerializedCost(working[idx]), 0)
@@ -799,8 +949,60 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
     remainingBudget = Math.max(0, remainingBudget)
   }
 
-  // 从新到旧填充相关背景项（跳过放不下的大项，允许更早的小背景项进入，避免被大项一刀切；同样受 512 KiB 单项硬天花板约束）。
-  const backgroundNewestFirst = [...backgroundItems].sort((a, b) => b.index - a.index)
+  // 从新到旧填充相关背景项：本轮只读工具证据优先按余量注水保留首尾，避免超窗时直接压成 1.2KB 或整条丢弃；
+  // 其余背景项沿用从新到旧整条装入，均受 512 KiB 单项硬天花板约束。
+  const bgReadItems = []
+  const bgOtherItems = []
+  for (const item of backgroundItems) {
+    if (!isAudit && working[item.index]?.compacted !== true
+      && isReadOnlyOptionalCandidate(working[item.index], item.index, recentToolIndices)) {
+      bgReadItems.push(item)
+    } else {
+      bgOtherItems.push(item)
+    }
+  }
+  if (bgReadItems.length > 0 && remainingBudget > 0) {
+    // 若已有超出软上限的必要项待回补，先为必要项留足差额，绝不因保留本轮背景只读把必要证据降级为 partial。
+    const totalRequiredDeficit = selectedRequired.reduce((sum, item) => {
+      const fullCost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
+      const currentAlloc = allocatedByIndex.get(item.index) ?? 0
+      return sum + Math.max(0, fullCost - currentAlloc)
+    }, 0)
+    const bgReadBudget = Math.max(0, remainingBudget - totalRequiredDeficit)
+    const bgReadsNewestFirst = [...bgReadItems].sort((a, b) => b.index - a.index)
+    const minBgReadCost = MESSAGE_FRAMING_BYTES + COMPACT_READ_PREVIEW_BYTES
+    const selectedBgReads = []
+    let minSum = 0
+    for (const item of bgReadsNewestFirst) {
+      const fullCost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
+      const minCost = Math.min(fullCost, minBgReadCost)
+      if (minSum + minCost > bgReadBudget) continue
+      selectedBgReads.push({ item, cost: fullCost })
+      minSum += minCost
+    }
+    if (selectedBgReads.length > 0) {
+      const totalBgReadCost = selectedBgReads.reduce((sum, entry) => sum + entry.cost, 0)
+      if (totalBgReadCost <= bgReadBudget) {
+        for (const { item, cost } of selectedBgReads) {
+          keptIndices.add(item.index)
+          allocatedByIndex.set(item.index, cost)
+          remainingBudget -= cost
+        }
+      } else {
+        const filled = waterFillAllocations(
+          selectedBgReads.map(({ item, cost }) => ({ index: item.index, cost })),
+          bgReadBudget,
+        )
+        for (const [idx, bytes] of filled.entries()) {
+          keptIndices.add(idx)
+          allocatedByIndex.set(idx, bytes)
+          remainingBudget -= bytes
+        }
+        remainingBudget = Math.max(0, remainingBudget)
+      }
+    }
+  }
+  const backgroundNewestFirst = [...bgOtherItems].sort((a, b) => b.index - a.index)
   for (const item of backgroundNewestFirst) {
     const cost = Math.min(messageSerializedCost(working[item.index]), HARD_MAX_SINGLE_ITEM_BYTES)
     if (cost <= remainingBudget) {
@@ -878,11 +1080,15 @@ export function allocateDynamicBudget(sanitizedMessages, inventory, maxBytes, op
       gap = 0
     }
     const alloc = allocatedByIndex.get(i) ?? messageSerializedCost(working[i])
-    const fitted = fitMessageToBudget(working[i], alloc, { softArgsBytes, softBodyBytes })
+    const fitted = fitMessageToBudget(working[i], alloc, {
+      softArgsBytes, softBodyBytes,
+      keepEnds: !isAudit && options.keepReadEnds === true && (item?.required === true || isKnownReadOnlyTool(working[i])),
+    })
     if (fitted.contentClipped || fitted.argsClipped || fitted.budgetClipped) anyClipped = true
     finalMessages.push(fitted.message)
     if (item) {
-      const intact = item.availability === 'complete' && !fitted.contentClipped && !fitted.argsClipped && !fitted.budgetClipped
+      const intact = item.availability === 'complete' && !fitted.message.clipped
+        && !fitted.message.compacted && !fitted.message.deduplicated
       itemDelivery.set(i, {
         id: item.id,
         kept: true,
@@ -1076,6 +1282,7 @@ export function buildCoverageSummary(input) {
     batchesPlanned,
     batchesCompleted,
     synthesized,
+    ...(input.batchSummary?.synthesisSawDraft === true ? { synthesisSawDraft: true } : {}),
     gaps: Object.freeze([...gaps]),
     ...(missingRefs.length > 0 ? { missingRefs: Object.freeze(missingRefs.slice(0, 8)) } : {}),
     ...(totalDispatches !== undefined ? { totalDispatches } : {}),

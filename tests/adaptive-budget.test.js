@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { normalizeConfig } from '../src/config.js'
-import { computeEvidenceBudget, resolveRouteCapacity } from '../src/context-budget.js'
+import { computeEvidenceBudget, resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from '../src/context-budget.js'
 import { COMPACT_TOOL_KEEP } from '../src/conversation.js'
 import { allocateDynamicBudget, buildEvidenceInventory, KNOWN_READONLY_TOOLS } from '../src/evidence-inventory.js'
 
@@ -119,4 +119,27 @@ test('P0-1 回归：COMPACT_TOOL_KEEP 优先于 KNOWN_READONLY_TOOLS，compact +
   const compactedRead = allocation.trim.messages.find(msg => msg.name === 'read' && msg.args === '{"path":"a.log"}')
   assert.equal(compactedRead?.compacted, true, '普通超长只读工具应被压缩为 1200B 预览')
   assert.ok(!compactedRead.content.includes('_plain_read_END'), '普通只读工具预览不应保留尾部')
+})
+
+test('P0-07 实测回归：布尔 reasoning:true 识别为思考模型获 16384 动态上限；显式 8192 低于动态目标时标明 explicitBelowDynamic', () => {
+  const boolCap = resolveRouteCapacity({ modelInfo: { contextWindow: 400_000, reasoning: true } })
+  assert.equal(boolCap.supportsReasoning, true)
+  const dynamicMeta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({}),
+    routeCapacity: boolCap,
+    channel: 'tool',
+  })
+  assert.equal(dynamicMeta.reasoningActive, true)
+  assert.equal(dynamicMeta.source, 'dynamic_reasoning')
+  assert.equal(dynamicMeta.maxTokens, 16384)
+  assert.equal(dynamicMeta.explicitBelowDynamic, false)
+
+  const cappedMeta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({ maxOutputTokens: 8192, reasoningEffort: 'high' }),
+    routeCapacity: boolCap,
+    channel: 'tool',
+  })
+  assert.equal(cappedMeta.maxTokens, 8192)
+  assert.equal(cappedMeta.dynamicCandidate, 16384)
+  assert.equal(cappedMeta.explicitBelowDynamic, true)
 })

@@ -718,6 +718,27 @@ test('决策日志：白名单记录 strategy/phase/trigger/contextMode/payloadB
   }
 })
 
+test('采纳：报告将纯状态与实质 partial 分开，成本照计，旧记录兼容', () => {
+  const base = { kind: 'decision', status: 'ok', outcome: 'partial', dispatched: true, strategy: 'minimax', protocol: 'checkpoint' }
+  const data = summarize([
+    { ...base, id: 'd-1', channel: 'tool', tokens: 800, outputDiagnostics: { hostVisibility: 'not_delivered' } },
+    { ...base, id: 'd-2', channel: 'finalReview', tokens: 400, severity: { injected: false, nit: 1, dropped: 1 } },
+    { ...base, id: 'd-3', channel: 'proactive', tokens: 200, severity: { injected: true } },
+    { ...base, id: 'd-4', channel: 'tool', tokens: 100 },
+  ])
+  assert.equal(data.succeeded, 4)
+  assert.equal(data.delivered, 2)
+  assert.equal(data.deliveryRate, 0.5)
+  assert.equal(data.adoption.total, 2)
+  assert.equal(data.tokensPerAdvice, 150)
+  assert.equal(data.channels.tool.tokens, 900)
+  assert.equal(data.channels.tool.partial, 2)
+  assert.equal(data.channels.tool.advice, 1)
+  assert.equal(data.strategies.minimax.advice, 2)
+  assert.equal(data.protocols.checkpoint.advice, 2)
+  assert.equal(data.rawAdvice, 3, '顾问给出的 nit 计入原始建议，纯状态不算')
+})
+
 test('效果报告：正确区分 audit / audit_incomplete / partial、gate=partial、usageUnknown 与回执/送达记录', () => {
   const records = [
     { kind: 'decision', id: 'd-1', channel: 'tool', status: 'ok', outcome: 'advice', tokens: 1000, durationMs: 200 },

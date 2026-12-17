@@ -45,8 +45,8 @@ export const PARTIAL_REASONS = Object.freeze([
 export function buildOutputTruncation(response, parsed, options = {}) {
   const causes = []
   if (response?.truncated === true || response?.status === 'truncated') {
-    const isCollection = response.truncationReason === 'collection_limit' || response.reason === 'response_too_large'
-    causes.push(isCollection ? 'collection_limit' : 'max_tokens')
+    const reason = response.reason === 'response_too_large' ? 'collection_limit' : response.truncationReason
+    causes.push(OUTPUT_TRUNCATION_CAUSES.includes(reason) ? reason : 'max_tokens')
   }
   if (parsed?.truncated === true || parsed?.clipped === true) {
     if (!causes.includes('local_clip')) causes.push('local_clip')
@@ -101,7 +101,9 @@ export function partialReasonsOf(request, response, parsed) {
   if (request?.coverage?.gaps?.includes('privacy_summary')) add('privacy_summary')
   if (request?.coverage?.emptyInventory === true) add('empty_inventory')
   if (request?.imagesMissing || response?.imagesOmitted) add('images_missing')
-  if (hasInsufficientEvidenceSignal(parsed?.text, parsed)) {
+  // 阻断项前置后，原来在裁剪线内的缺口声明仍有效；新露出的声明也不能漏掉。
+  if (hasInsufficientEvidenceSignal(parsed?.text, parsed)
+    || (parsed?.truncated && hasInsufficientEvidenceSignal(parsed.assessmentText, parsed))) {
     add('insufficient_evidence')
   }
   return reasons
@@ -121,19 +123,25 @@ const ON_TRACK_PATTERNS = [
 /** 判定正文中带有明确风险或反驳信号（避免“前半句正常、后半句提风险”误判为 on_track）。 */
 const ISSUE_OVERRIDE_PATTERNS = [
   /(?:^|\n)\s*2\.\s*(?:Risks?|风险)/i,
+  /(?:^|\n)[ \t]*(?:[-*•·+][ \t]+)?(?:\d+[.)][ \t]+)?(?:\*\*|__)?[ \t]*\[(?:blocker|blockers|critical|fatal|severe|concern|concerns|major|important|high)\]/i,
+  /\b(?:not\s+on\s+track|(?:requirements?|constraints?)\s+(?:are|is)\s+not\s+met|however|except(?:\s+that|\s+for)?|but\s+(?:the|it|there|you|this|order|reply|draft|still|missing|wrong|incorrect|should|must|needs?))\b/i,
   /(?:但是|不过|存在(?:以下|如下)?(?:风险|问题)|需要(?:修复|修正|修改|排查))/,
 ]
 
 const EN_INSUFFICIENT_ANCHOR = '(?:transcript|conversation|context|tool\\s*(?:results?|outputs?)|test\\s*outputs?|logs?|code|materials?|provided|visible|available)'
 const ZH_INSUFFICIENT_ANCHOR = '(?:转录|对话|上下文|工具结果|工具输出|测试输出|日志|代码|材料|信息不足|证据不足|上下文不足)'
 
-/** 明确声明因评审转录/工具输出不可见而无法审阅（即使同时附带“请先运行测试”也应判 insufficient_evidence）。 */
-const EXPLICIT_TRANSCRIPT_MISSING_PATTERNS = [
+/** 明确指向审阅上下文的缺口；严重度描述风险，不代表审阅材料齐全。 */
+const REVIEW_CONTEXT_GAP_PATTERNS = [
   /\b(?:not enough|insufficient) (?:information|evidence|context) in (?:the )?(?:conversation|transcript|context)\b/i,
-  /\bno (?:tool (?:results?|outputs?)|evidence|test output|logs?) (?:is |are )?(?:visible|available|provided)\b/i,
   /\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\b[^.\n]{0,80}\b(?:(?:in|from) (?:the |this )?(?:provided )?(?:transcript|conversation)|without (?:seeing |any )?(?:the )?(?:transcript|conversation|tool\s*(?:results?|outputs?)|test\s*outputs?))\b|\b(?:from|in) (?:the |this )?(?:provided )?(?:transcript|conversation)\b[^.\n]{0,80}\b(?:cannot|can't|unable to) (?:judge|assess|tell|verify)\b/i,
-  /(?:看不到|缺少|缺乏)(?:任何)?(?:工具结果|工具输出|测试输出|日志|文件内容|对话上下文)/,
   /(?:对话|转录|上下文)(?:里|中)?(?:看不到|缺少|缺乏|没有)(?:任何)?(?:工具|测试|日志|文件|代码|信息|输出)/,
+]
+
+/** 仅用于散文：单独的“缺少日志”等也可能在说交付物本身，不覆盖结构化发现。 */
+const EXPLICIT_TRANSCRIPT_MISSING_PATTERNS = [
+  /\bno (?:tool (?:results?|outputs?)|evidence|test output|logs?) (?:is |are )?(?:visible|available|provided)\b/i,
+  /(?:看不到|缺少|缺乏)(?:任何)?(?:工具结果|工具输出|测试输出|日志|文件内容|对话上下文)/,
   /(?:信息不足|证据不足|上下文不足)[^。\n]{0,12}(?:缺少|缺乏|看不到)(?:工具|测试|日志|文件|对话|上下文)/,
 ]
 
@@ -168,12 +176,13 @@ function hasConcreteProseFindings(text) {
 
 /**
  * 统一判定 `classify()` 与 `partialReasonsOf()` 的「评审材料不足」口径：
- * - 结构化审阅含有效 findings 时不判定为不足；
- * - 明确声明转录/工具输出不可见时判定为不足；
+ * - 明确指向审阅上下文的缺口优先于严重度标签；
+ * - 其余结构化发现不凭业务缺项推断审阅残缺；
  * - 散文包含明确风险分析或检查建议时，豁免普通业务缺口措辞。
  */
 function hasInsufficientEvidenceSignal(sampleText, parsed, fullText = sampleText) {
   if (typeof sampleText !== 'string' || sampleText.trim() === '') return false
+  if (REVIEW_CONTEXT_GAP_PATTERNS.some(pattern => pattern.test(sampleText))) return true
   if (parsed?.structured === true && parsed?.silent !== true && Array.isArray(parsed?.findings) && parsed.findings.length > 0) {
     return false
   }
@@ -222,6 +231,23 @@ const MD_REF_IMAGE_RE = new RegExp(`!\\[(${MD_IMAGE_ALT_ATOM})\\]\\[[^\\]\\r\\n]
 // 标题续行（可选）：紧跟在引用式定义 URL 下一行的独立 `"title"` / `'title'` / `(title)`。
 const MD_REF_TITLE_LINE_RE = /^[ \t]*(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\))[ \t]*$/
 
+// 同行多词正文排除尖括号目标、协议、相对/绝对路径，以及 CommonMark 单行 `dest + title`（标题直达行尾）。
+const MD_SINGLE_LINE_REF_TITLE_RE = /^[ \t]*[^< \t][^ \t]*[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\))[ \t]*$/
+const FINDING_PROSE_RE = /^[ \t]*(?![a-z][a-z0-9+.-]*:\S)(?!\.{0,2}\/)[^< \t][^ \t]*[ \t]+\S/i
+
+function isFindingProse(afterColon) {
+  return FINDING_PROSE_RE.test(afterColon) && !MD_SINGLE_LINE_REF_TITLE_RE.test(afterColon)
+}
+
+// 无空格的短句也可能是相对目标。要求有汉字和句读，排除协议、路径、扩展名与裸锚点；命中后会去掉冒号以免留存引用定义。
+function isCompactHanFinding(body) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(body)) return false
+  if (!/\p{Script=Han}{2}/u.test(body) || !/[。！？]|[，；：,]./u.test(body)) return false
+  // 仅在判别时放过数字间的小数点、汉字后带数字的编号前缀；不放过扩展名和行首锚点。
+  const prose = body.replace(/(?<=\d)\.(?=\d)|(?<=\p{Script=Han})#(?=[A-Za-z]*\d)/gu, '')
+  return /^[\p{Script=Han}A-Za-z0-9，。！？；：、“”‘’（）《》…—$¥￥+−=,\-`()'"%~·_±×≥≤]+$/u.test(prose)
+}
+
 function normalizeRefLabel(raw) {
   return String(raw ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
 }
@@ -230,9 +256,10 @@ function normalizeRefLabel(raw) {
  * 线性删除所有 CommonMark 引用式链接/图片定义（不限标签长度、支持跨行标签与跨行 URL/标题），
  * 并返回被删标签集合，供后续把 `![r]` 快捷引用式图片同步替换为占位文本。
  * @param {string} text 规范化换行的文本。
+ * @param {(label: string) => boolean} [isFindingLabel] 仅终审传入的严重度识别器。
  * @returns {{text: string, labels: Set<string>}} 删除定义后的文本与标签集合。
  */
-function stripMarkdownRefDefinitions(text) {
+function stripMarkdownRefDefinitions(text, isFindingLabel) {
   const lines = text.split('\n')
   const kept = []
   const labels = new Set()
@@ -284,13 +311,28 @@ function stripMarkdownRefDefinitions(text) {
       kept.push(line)
       continue
     }
+    if (defEndLine === i && isFindingLabel?.(rawLabel)) {
+      if (isFindingProse(afterColon)) {
+        kept.push(line)
+        continue
+      }
+      if (isCompactHanFinding(afterColon.trim()) && !MD_REF_TITLE_LINE_RE.test(lines[i + 1] ?? '')) {
+        // 单个词元原样保留仍是有效的引用定义。改用既有的 `[级别] 正文`，不改句子。
+        kept.push(line.replace(/\]:[ \t]*/, '] '))
+        labels.add(normalizeRefLabel(rawLabel))
+        continue
+      }
+    }
 
     // 判定目标 URL 是否在同一行或下一行（允许最多一行换行后跟非空目标）。
     let consumeUntil = -1
     if (/\S/.test(afterColon)) {
       consumeUntil = defEndLine
     } else if (defEndLine + 1 < lines.length && /^[ \t]*\S/.test(lines[defEndLine + 1])) {
-      consumeUntil = defEndLine + 1
+      // 空定义之后可能另起一条终审意见。只丢弃空头，下一行仍走完整净化；
+      // `[label] "标题"` 等合法的目标加标题则仍由本行消耗。
+      const next = isFindingLabel && /^[ \t]{0,3}\[([A-Za-z]+)\](?=[:：]|[ \t]+[^ \t"'(])/.exec(lines[defEndLine + 1])
+      consumeUntil = next && isFindingLabel(next[1]) ? defEndLine : defEndLine + 1
     }
 
     if (consumeUntil === -1) {
@@ -466,14 +508,15 @@ function escapeRawHtmlAndFramingTags(text) {
  * - 移除主动 HTML 块并以白名单方式转义所有剩余原始 HTML 标签及 `<advisor-review>`/`<advice>`/`<failure>` 边界标签（含换行、制表与属性引号内 `>` 变体）；
  * - 保留正常 `https://` Markdown 链接（残留点击风险在 SECURITY 文档中明示）。
  * @param {string} text 顾问原始正文。
+ * @param {(label: string) => boolean} [isFindingLabel] 仅终审启用。
  * @returns {string} 净化后的正文。
  */
-export function sanitizeAdvisorResponse(text) {
+export function sanitizeAdvisorResponse(text, isFindingLabel) {
   if (typeof text !== 'string' || text.length === 0) return ''
   let out = text.replace(/\r\n/g, '\n').replace(/\r/g, '').replace(CONTROL_AND_BIDI_RE, '')
   out = out.replace(MD_INLINE_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
   out = out.replace(MD_REF_IMAGE_RE, (_full, alt) => formatRemovedImage(alt))
-  const refStripped = stripMarkdownRefDefinitions(out)
+  const refStripped = stripMarkdownRefDefinitions(out, isFindingLabel)
   out = replaceShortcutRefImages(refStripped.text, refStripped.labels)
   if (HTML_ACTIVE_CLOSE_RE.test(out)) {
     out = out.replace(HTML_ACTIVE_BLOCK_RE, '[外部主动内容已移除]')
@@ -491,24 +534,30 @@ export function sanitizeAdvisorResponse(text) {
  * 与 v2 的严格 JSON 校验不同：MiniMax 的顾问回散文，任何"看起来合理的一段建议"
  * 都应当被采用。这里只拒绝空输出。
  * @param {string} text 顾问正文。
+ * @param {object} [options] 正文上限与终审选项。
+ * @param {number} [options.maxBodyBytes] 净化后正文的字节上限。
+ * @param {(label: string) => boolean} [options.isFindingLabel] 仅终审识别严重度标记。
+ * @param {(body: string, original: ReturnType<typeof clipAdvisorOutput>) => ReturnType<typeof clipAdvisorOutput>} [options.clipForDelivery] 仅终审对交付副本排序和摘录，分块不传。
  * @returns {{ok: boolean, reason?: string, text?: string, verdict?: string, truncated?: boolean}} 解析结果。
  */
 export function parseAdvisorOutput(text, options = {}) {
   if (typeof text !== 'string' || text.trim().length === 0) {
     return { ok: false, reason: 'empty_output' }
   }
-  const body = sanitizeAdvisorResponse(stripFence(text)).trim()
+  const body = sanitizeAdvisorResponse(stripFence(text), options?.isFindingLabel).trim()
   if (body.length === 0) return { ok: false, reason: 'empty_output' }
 
   const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
     ? options.maxBodyBytes
     : MAX_BODY_BYTES
-  const clipped = clipToBytes(body, maxBodyBytes)
-  const verdict = classify(clipped.text)
+  // 排序只改变交付，不改变基于原文顺序的裁决、证据缺口或完成度判断。
+  const original = clipToBytes(body, maxBodyBytes)
+  const clipped = options?.clipForDelivery?.(body, original) ?? original
   return {
     ok: true,
     text: clipped.text,
-    verdict,
+    ...(clipped === original ? {} : { assessmentText: original.text }),
+    verdict: classify(original.text),
     truncated: clipped.truncated,
     outputBytesBefore: clipped.outputBytesBefore,
     bodyBytesAfterClip: clipped.bodyBytesAfterClip,

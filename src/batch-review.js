@@ -14,11 +14,11 @@
 import { createHash } from 'node:crypto'
 
 import { normalizeUsage } from './usage.js'
-import { renderConversation } from './outbound.js'
+import { escapeTranscriptBody, renderConversation } from './outbound.js'
 import { utf8Bytes } from './evidence-inventory.js'
 import { verifyBatchCoverage } from './chunk-planner.js'
 import { classifyFailure, isClientErrorFailure, isFallbackEligible } from './failure.js'
-import { cutToBytes, sanitizeText, scanHighConfidenceSecrets } from './redaction.js'
+import { cutToBytesKeepingEnds, sanitizeText, scanHighConfidenceSecrets } from './redaction.js'
 
 function sha256Hex(text) {
   return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex')
@@ -80,6 +80,18 @@ function verifyBatchChunksLocally(batch, sanitizedMessages, inventory) {
   return { ok: true }
 }
 
+// 只计算转义开销，仍由 renderConversation 统一转义。每次从脱敏原文重裁，避免嵌套省略标记。
+function fitBatchFinding(body, cap) {
+  let budget = cap
+  let cut
+  do {
+    cut = cutToBytesKeepingEnds(body, budget, '', '\n[…batch finding condensed for synthesis…]\n')
+    const escapeBytes = utf8Bytes(escapeTranscriptBody(cut.text)) - cut.bytes
+    budget = cap - escapeBytes
+  } while (cut.bytes > budget)
+  return cut
+}
+
 /**
  * 构造综合调用的请求正文与安全检查结果：包含不可信标注、任务约束、全部已完成批次发现与缺块声明。
  */
@@ -103,14 +115,14 @@ export function buildSynthesisPackage({
   if (missingRefs.length > 0) {
     summaryLines.push(`[Missing / uncovered evidence chunks: ${missingRefs.join(', ')}. Do NOT claim full coverage.]`)
   }
-  summaryLines.push('Synthesize the per-batch findings below into one unified review. Resolve or explicitly call out conflicting findings, cross-chunk dependencies, and any unresolved questions. If a judgment requires inspecting multiple full excerpts together that were split across batches, state that limitation explicitly.')
-
-  // 按预算控制每批摘要篇幅，确保综合调用本身不超窗；发生浓缩时如实标记，不得静默报完整。
+  // 沿用原分配额度；浓缩时保留同批初判与末尾可能出现的撤回，不能静默报完整。
   const taskBytes = (plan.taskMessages ?? []).reduce((s, m) => s + utf8Bytes(String(m?.content ?? '')) + 80, 0)
   const roomForFindings = Math.max(2048, (effectiveConversationBytes ?? 120_000) - taskBytes - 2048)
   const perBatchCap = Math.max(512, Math.floor(roomForFindings / Math.max(1, batchOutputs.length)))
 
   let synthesisInputCondensed = false
+  // 先按原额度保留各批发现（含撤回和例外），只用剩余空间附上原稿。
+  let spareBytes = (effectiveConversationBytes ?? 120_000) - taskBytes - 2048
   const synthMessages = [...(plan.taskMessages ?? [])]
   for (const out of batchOutputs) {
     const label = out.chunks.map(c => `${c.itemId}${c.field === 'args' ? '(args)' : ''}#${c.chunkIndex + 1}/${c.chunkCount}`).join(', ')
@@ -118,23 +130,26 @@ export function buildSynthesisPackage({
     if (out.truncated) statusFlags.push('[batch output truncated]')
     if (out.incompleteOutput) statusFlags.push(`[batch output incomplete: ${out.outputIncompleteReason ?? 'unknown'}]`)
     const flagSuffix = statusFlags.length > 0 ? ` ${statusFlags.join(' ')}` : ''
-    let body = String(out.text ?? '').trim()
+    const body = String(out.text ?? '').trim()
     if (secretPolicy === 'block' && scanHighConfidenceSecrets(body).length > 0) {
       return { blocked: true, payloadText: '', synthesisInputCondensed: false }
     }
-    body = sanitizeText(body, { mask: true, scrub: redactBeforeSend !== false })
-    if (utf8Bytes(body) > perBatchCap) {
-      synthesisInputCondensed = true
-      body = `${cutToBytes(body, perBatchCap).text}\n[…batch finding condensed for synthesis…]`
-    }
+    const finding = fitBatchFinding(sanitizeText(body, { mask: true, scrub: redactBeforeSend !== false }), perBatchCap)
+    if (finding.truncated) synthesisInputCondensed = true
+    if (plan.sharedDraft) spareBytes -= utf8Bytes(escapeTranscriptBody(finding.text))
     synthMessages.push({
       role: 'batch_finding',
       evidenceId: `B${out.batchIndex + 1}`,
       evidenceKind: `untrusted batch finding (${label})${flagSuffix}`,
-      content: body,
+      content: finding.text,
     })
   }
 
+  const synthesisSawDraft = !!plan.sharedDraft && plan.sharedDraft.cost <= spareBytes
+  if (synthesisSawDraft) synthMessages.splice(plan.taskMessages.length, 0, plan.sharedDraft)
+  summaryLines.push(synthesisInputCondensed
+    ? 'Synthesize one review. Preserve withdrawals, exceptions and open questions. Do not infer across omitted text. Leave conflicts unresolved unless visible evidence settles them. Flag cross-chunk dependencies and judgments requiring full excerpts together.'
+    : 'Synthesize the per-batch findings below into one unified review. Resolve or explicitly call out conflicting findings, cross-chunk dependencies, and any unresolved questions. If a judgment requires inspecting multiple full excerpts together that were split across batches, state that limitation explicitly.')
   const effectiveSlots = [
     { name: 'synthesis-header', text: summaryLines.join('\n') },
     ...(Array.isArray(slots) ? slots : []),
@@ -154,7 +169,7 @@ export function buildSynthesisPackage({
   if (secretPolicy === 'block' && scanHighConfidenceSecrets(payloadText).length > 0) {
     return { blocked: true, payloadText: '', synthesisInputCondensed }
   }
-  return { blocked: false, payloadText, synthesisInputCondensed }
+  return { blocked: false, payloadText, synthesisInputCondensed, synthesisSawDraft }
 }
 
 /**
@@ -182,7 +197,7 @@ export function buildSynthesisPayload(input) {
  *   guardCheck?: () => {status: string, reason?: string}|undefined,
  *   dispatchBatch: (payloadText: string, meta: {kind: 'chunk'|'synthesis', batchIndex: number, batchCount: number, attempt: number}) => Promise<object>,
  *   parseBatchOutput: (text: string) => {ok: boolean, text?: string, truncated?: boolean, reason?: string},
- *   parseSynthesisOutput: (text: string) => {ok: boolean, text?: string, truncated?: boolean, verdict?: string, reason?: string},
+ *   parseSynthesisOutput: (text: string, upstream: object) => {ok: boolean, text?: string, truncated?: boolean, verdict?: string, reason?: string},
  * }} options 执行选项。
  * @returns {Promise<object>} 多批执行与综合结果。
  */
@@ -211,6 +226,7 @@ export async function executeMultiBatchReview(options) {
   const dispatches = []
   const deliveries = []
   const batchOutputs = []
+  let lastBatchFailure
 
   const checkAbortOrStale = () => {
     if (signal?.aborted) return { status: 'cancelled', reason: 'aborted_during_batch_review' }
@@ -357,6 +373,10 @@ export async function executeMultiBatchReview(options) {
           })
           break
         }
+        // 传输成功不代表净化后有可用正文；不改写物理派发记录。
+        lastBatchFailure = { status: 'invalid_output', reason: parsed?.reason ?? 'batch_invalid_output' }
+      } else {
+        lastBatchFailure = { status: response?.status, reason: response?.reason }
       }
     }
 
@@ -375,10 +395,9 @@ export async function executeMultiBatchReview(options) {
 
   // 若全部批次均失败，不发起无意义的综合调用。
   if (batchOutputs.length === 0) {
-    const lastFailure = dispatches.at(-1)
     return {
-      status: lastFailure?.status ?? 'unavailable',
-      reason: lastFailure?.reason ?? 'all_batches_failed',
+      status: lastBatchFailure?.status ?? 'unavailable',
+      reason: lastBatchFailure?.reason ?? 'all_batches_failed',
       dispatches,
       totalDispatches: dispatches.length,
       totalPayloadBytes: totalPayloadSoFar(),
@@ -493,7 +512,14 @@ export async function executeMultiBatchReview(options) {
     }
   }
 
-  const synthesisParsed = parseSynthesisOutput(synthesisResponse.text)
+  // 在本地裁剪前判断上游是否写完；任一分块中断时也不重排综合意见。
+  const anyBatchTruncated = batchOutputs.some(b => b.truncated === true)
+  const incompleteOutput = synthesisResponse.incompleteOutput === true || batchOutputs.some(b => b.incompleteOutput === true)
+  const synthesisParsed = parseSynthesisOutput(synthesisResponse.text, {
+    ...synthesisResponse,
+    truncated: synthesisResponse.truncated === true || anyBatchTruncated,
+    incompleteOutput,
+  })
   if (!synthesisParsed?.ok) {
     return {
       status: 'invalid_output',
@@ -508,7 +534,6 @@ export async function executeMultiBatchReview(options) {
   }
 
   const synthesisOutputTruncated = synthesisResponse.truncated === true || synthesisParsed.truncated === true
-  const anyBatchTruncated = batchOutputs.some(b => b.truncated === true)
   const outputTruncated = synthesisOutputTruncated || anyBatchTruncated
   const batchIncompleteReasons = [...new Set([
     ...(synthesisResponse.incompleteOutput === true && typeof synthesisResponse.outputIncompleteReason === 'string'
@@ -518,7 +543,6 @@ export async function executeMultiBatchReview(options) {
       .filter(b => b.incompleteOutput === true && typeof b.outputIncompleteReason === 'string')
       .map(b => b.outputIncompleteReason),
   ])]
-  const incompleteOutput = synthesisResponse.incompleteOutput === true || batchOutputs.some(b => b.incompleteOutput === true)
   const outputIncompleteReason = batchIncompleteReasons[0]
   // 聚合响应的完整性分类必须与分块异常一致：分块出错/残缺时，综合即使正常 stop 也绝不报 complete/complete 自相矛盾。
   let generationIntegrity = synthesisResponse.generationIntegrity
@@ -564,8 +588,10 @@ export async function executeMultiBatchReview(options) {
       } : {}),
       ...(outputTruncated
         ? {
+          // 综合本地裁剪还会从 parsed 单独计入，不能用它覆盖分块的上游截断。
           truncationReason: synthesisResponse.truncationReason
-            ?? (synthesisParsed.truncated ? 'local_clip' : batchOutputs.find(b => b.truncated)?.truncationReason),
+            ?? batchOutputs.find(b => b.truncated)?.truncationReason
+            ?? (synthesisParsed.truncated ? 'local_clip' : undefined),
         }
         : { truncationReason: undefined }),
       ...(synthesisInputCondensed ? { synthesisInputCondensed: true } : {}),
@@ -584,6 +610,7 @@ export async function executeMultiBatchReview(options) {
       batchesPlanned: plan.plannedCalls,
       batchesCompleted: batchOutputs.length + 1,
       synthesized: synthesizedCleanly,
+      synthesisSawDraft: synthesisPkg.synthesisSawDraft,
       requiredCovered: coverageCheck.requiredCovered,
       missingRefs: coverageCheck.missingRefs,
       synthesisInputCondensed,

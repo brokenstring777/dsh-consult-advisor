@@ -21,6 +21,7 @@ import { createFinalReviewHook } from '../src/final-review.js'
 import { createInsights } from '../src/insights.js'
 import { buildAdvisorPolicy, REVIEW_SEVERITY_INSTRUCTION } from '../src/policy.js'
 import {
+  assessReview,
   gateReviewFindings,
   parseReviewFindings,
   parseReviewOutcome,
@@ -206,6 +207,52 @@ test('门限：nit-only 的 findings 完全不打扰主模型（连「已省略 
   assert.equal(gate.advice, '')
   assert.equal(gate.dropped, 1)
   assert.ok(!gate.advice.includes('nit'), '不得把低严重度内容附在注入文本里')
+})
+
+test('采纳：阻断项优先，同级原序，完全重复的行只交付一次；输出中断保留原文', () => {
+  const a = '[concern] Check whether approval is required.'
+  const b = '[critical] The log says pending, not completed. Correct the status.'
+  const c = '[blocker] The requested record is missing. Supply it.'
+  const d = '[major] Check whether approval is recorded.'
+  const parsed = parseReviewFindings([a, b, d, b, c, '[nit] Shorten title.'].join('\n'))
+  const { gate } = assessReview({}, {}, parsed)
+  assert.deepEqual(gate.advice.split('\n'), [b, c, a, d])
+  assert.deepEqual(gate.counts, { blocker: 3, concern: 2, nit: 1, unknown: 0 })
+  assert.equal(gate.dropped, 1, '严重度过滤计数不含合并的重复行')
+  const partial = assessReview({}, { incompleteOutput: true, outputIncompleteReason: 'no_terminal_state' }, parsed)
+  assert.ok(partial.gate.advice.endsWith(parsed.text))
+})
+
+test('采纳：输入残缺仍过滤轻微建议，保留可核实的交付和事实纠错', () => {
+  const format = '[blocker] The requested case-manager progress note is missing; the draft only gives a vaccination table.'
+  const source = '[concern] Check the tablet order #W1603792 (760 Elm Avenue) before asking for an address.'
+  const nit = '[minor] Rename the heading.'
+  const parsed = parseReviewFindings([format, nit, source].join('\n'))
+  const { gate, outcome, verdict } = assessReview({ payloadTruncated: true }, {}, parsed)
+  assert.equal(outcome, 'partial')
+  assert.equal(verdict, 'partial')
+  assert.equal(gate.gate, 'partial')
+  assert.equal(gate.inject, true)
+  assert.match(gate.advice, /^\[Partial review: input_truncated\. No clearance/)
+  assert.deepEqual(gate.advice.split('\n').slice(1), [format, source])
+  assert.equal(gate.counts.nit, 1)
+  assert.equal(gate.dropped, 1)
+})
+
+test('采纳：只有确认输出中断才保留可能未写完的轻微建议', () => {
+  const parsed = parseReviewFindings('[nit] Rename the heading.')
+  for (const [response, interrupted] of [
+    [{ synthesisInputCondensed: true }, false],
+    [{ batchIncompleteReasons: ['input_truncated'] }, false],
+    [{ batchIncompleteReasons: ['stream_failed'] }, true],
+    [{ incompleteOutput: true, outputIncompleteReason: 'no_terminal_state' }, true],
+    [{ truncated: true, truncationReason: 'collection_limit' }, true],
+  ]) {
+    const { gate } = assessReview({ payloadTruncated: true }, response, parsed)
+    assert.equal(gate.noticeOnly, !interrupted, JSON.stringify(response))
+    assert.equal(gate.advice.includes(parsed.text), interrupted)
+    assert.equal(gate.dropped, interrupted ? 0 : 1)
+  }
 })
 
 test('降级：没按格式输出 → 整段按今天的口径打回（不静默）', () => {

@@ -2699,20 +2699,19 @@ export function cutToBytes(text, maxBytes) {
 }
 
 /**
- * 按 UTF-8 字节裁剪文本，保留头尾、丢弃中段。
- *
- * 只留头部会丢掉收尾的论证与结论——审阅对象恰恰在那里。
- * 中段用省略标记占位，让读的人知道这里被裁过。
+ * 按 UTF-8 字节裁剪文本，保留头尾，可在两个缺口之间保留一段原文。
  * @param {string} text 原始文本。
  * @param {number} maxBytes 字节上限。
+ * @param {string} [middleLine] 已核对位置和大小的脱敏原文片段。
+ * @param {string} [gap] 计入字节上限的省略标记。
  * @returns {{text: string, bytes: number, truncated: boolean}} 裁剪结果。
  */
-export function cutToBytesKeepingEnds(text, maxBytes) {
+export function cutToBytesKeepingEnds(text, maxBytes, middleLine = '', gap = '……（中段按长度上限省略）……') {
   if (typeof text !== 'string' || text.length === 0) return { text: '', bytes: 0, truncated: false }
   const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : 0
   const buf = Buffer.from(text, 'utf8')
   if (buf.length <= limit) return { text, bytes: buf.length, truncated: false }
-  const marker = '……（中段按长度上限省略）……'
+  const marker = middleLine ? `${gap}\n${middleLine}\n${gap}` : gap
   const markerBytes = Buffer.byteLength(marker, 'utf8')
   // 至少给头尾各留一半预算，否则截出来的片段没有意义。
   const budget = Math.max(limit - markerBytes, 0)

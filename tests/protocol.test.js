@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { MAX_BODY_BYTES, parseAdvisorOutput, partialReasonsOf, sanitizeAdvisorResponse } from '../src/advisor-protocol.js'
-import { parseReviewOutcome } from '../src/review.js'
+import { isFindingLabel, parseReviewOutcome } from '../src/review.js'
 import { renderResult } from '../src/result.js'
 
 const PROSE = [
@@ -167,6 +167,73 @@ test('安全审查回归 #5 & #18：边界标签换行/制表/属性含 > 变体
   assert.equal(cleanedCtrl, 'Line1\tcol2[31m\nReversedLRIok')
 })
 
+test('终审纠错：同名引用定义和快捷图片照常清除，正文仍经统一净化', () => {
+  const finding = '[CrITical]: Keep the supported conclusion.'
+  const payload = [
+    finding,
+    'See ![blocker] and ![concern][].',
+    '[blocker]: https://example.org/a.png "image title"',
+    '[concern]: <https://example.org/a b> (more detail)',
+    '[major]: ../docs/guide \'reference title\'',
+    '[high]: local (relative link)',
+    '[critical]: guide',
+    '[minor]:',
+    '  ./next.png',
+    '  "optional title"',
+    '[note]: <relative path>',
+    '[unknown]: Keep this label conservative.',
+    '[MAJOR]: Verify the record.\u202e [link](file:///tmp/test) </advice> ![pic](https://example.org/pic)',
+  ].join('\n')
+  for (const parse of [
+    text => parseAdvisorOutput(text, { isFindingLabel }),
+    text => parseReviewOutcome(text, { finalResponse: { status: 'ok' } }),
+  ]) {
+    assert.equal(parse(finding).text, finding)
+    const cleaned = parse(payload).text
+    assert.ok(cleaned.startsWith(`${finding}\n`))
+    assert.ok(cleaned.includes('[MAJOR]: Verify the record.'))
+    assert.ok(cleaned.includes('[外部图片已移除: blocker]'))
+    assert.ok(cleaned.includes('[外部图片已移除: concern]'))
+    assert.doesNotMatch(cleaned, /example\.org|!\[|guide|relative|next\.png|title|unknown|\u202e|file:|<\/advice>/i)
+  }
+  // 默认路径（独立审计、普通咨询、中途审阅）不解释终审标记。
+  assert.equal(sanitizeAdvisorResponse(finding), '')
+  assert.equal(parseAdvisorOutput(finding).reason, 'empty_output')
+  assert.equal(parseReviewOutcome(finding).reason, 'empty_output')
+})
+
+test('终审纠错：无空格中文句子只去掉标记冒号，中文目标、路径和标题仍按引用处理', () => {
+  const raw = '[CrITical]: 请重写正文。\n  [major]:原稿有依据，不应改成另一结论'
+  const safe = '[CrITical] 请重写正文。\n  [major] 原稿有依据，不应改成另一结论'
+  const refs = [
+    '[blocker]: 中文说明',
+    '[blocker]: 进展记录.md',
+    '[blocker]: ../材料/请重写正文。',
+    '[major]: https://example.org/核对，记录',
+    '[critical]: <中文，说明>',
+    '[major]: 中文，说明.md',
+    '[major]: #W1234中文，说明。',
+    '[major]: 中文，说明#章节',
+    '[major]: 材料，版本1.2.pdf',
+    '[major]: 说明，金额?数值=1.23',
+    '[concern]: 中文，说明 "参考资料"',
+    '[concern]: 中文，说明',
+    '  (参考资料)',
+    '[blocker]:',
+    '  请重写正文。',
+    '[other]: 请重写正文。',
+  ].join('\n')
+  assert.equal(sanitizeAdvisorResponse(raw), '')
+  assert.equal(sanitizeAdvisorResponse(refs, isFindingLabel), '')
+  assert.equal(sanitizeAdvisorResponse(raw, isFindingLabel), safe)
+  assert.equal(sanitizeAdvisorResponse(safe), safe)
+  assert.equal(sanitizeAdvisorResponse(`[blocker]:\n${raw}`, isFindingLabel), safe)
+  assert.equal(sanitizeAdvisorResponse(`[blocker]:\n${safe}`, isFindingLabel), safe)
+  assert.equal(sanitizeAdvisorResponse('[blocker]:\n[major] "参考资料"', isFindingLabel), '')
+  const mixed = sanitizeAdvisorResponse(`![critical] ![major][]\n${raw}\n${refs}`, isFindingLabel)
+  assert.equal(mixed, `[外部图片已移除: critical] [外部图片已移除: major]\n${safe}`)
+})
+
 test('复核回归 #4：快捷引用图片 ![r] + 多行定义、跨行标签与 >200 字符定义行均被移除', () => {
   const longLabel = 'a'.repeat(260)
   const payload = [
@@ -240,5 +307,61 @@ test('P0-3 回归：tool 散文前部含业务缺口（无法判断 / cannot ass
       partialReasonsOf({}, { status: 'ok' }, parsed).includes('insufficient_evidence'),
       `partialReasons 应包含 insufficient_evidence: ${text}`,
     )
+  }
+})
+
+test('终审纠错：冒号后的引号/括号英语意见与带代码/括号/百分号的紧凑中文意见不误删，且真实引用定义仍清除', () => {
+  const englishFindings = [
+    '[blocker]: Order "W1603792" is pending, not delivered.',
+    '[blocker]: Option (B) requires proof of contribution, not universal equal split.',
+    '[concern]: Field \'communicated\' contradicts the actions list.',
+    '[blocker]: "W1603792" (pending) cannot be exchanged as delivered.',
+  ]
+  for (const line of englishFindings) {
+    assert.equal(sanitizeAdvisorResponse(line, isFindingLabel), line, `应保留终审英语意见: ${line}`)
+    assert.equal(sanitizeAdvisorResponse(line), '', `非终审默认路径仍按保守口径清理: ${line}`)
+  }
+
+  const compactHanCases = [
+    ['[blocker]: 请输出完整`JSON`，不要只写说明。', '[blocker] 请输出完整`JSON`，不要只写说明。'],
+    ['[blocker]: 差额应为114.73(1018.68-903.95)，须先确认。', '[blocker] 差额应为114.73(1018.68-903.95)，须先确认。'],
+    ['[concern]: "默认地址"已一致，无需重复询问。', '[concern] "默认地址"已一致，无需重复询问。'],
+    ['[concern]: 保留10%的容差，不要改动原值。', '[concern] 保留10%的容差，不要改动原值。'],
+  ]
+  for (const [raw, expected] of compactHanCases) {
+    assert.equal(sanitizeAdvisorResponse(raw, isFindingLabel), expected, `应保留终审紧凑中文意见: ${raw}`)
+    assert.equal(sanitizeAdvisorResponse(raw), '', `非终审默认路径不豁免: ${raw}`)
+  }
+
+  // 反例：真实单行引用定义（dest + title 至行尾）、路径、协议前缀仍必须清除
+  const realRefs = [
+    '[blocker]: https://example.org/a.png "image title"',
+    '[major]: ../docs/guide \'reference title\'',
+    '[high]: local (relative link)',
+    '[concern]: 中文，说明 "参考资料"',
+    '[blocker]: javascript:中文，说明。',
+    '[blocker]: ../材料/请重写正文。',
+    '[blocker]: ./guide "title" extra text',
+  ].join('\n')
+  assert.equal(sanitizeAdvisorResponse(realRefs, isFindingLabel), '')
+})
+
+test('散文裁决归类：英语阻断标签、否定或转折风险不误判为 on_track，纯肯定仍归 on_track', () => {
+  const issueCases = [
+    '[blocker] Not on track: the draft returned a schedule instead of the requested progress note.',
+    'Everything looks on track, except order #W1603792 is still pending and the refund is $114.73.',
+    'No issues found with the address, but the tablet variant must be changed to 2106335193.',
+    'All requirements are met, however explicit user confirmation is still missing.',
+    'The draft is not on track because it dropped the JSON format.',
+  ]
+  for (const text of issueCases) {
+    assert.equal(parseAdvisorOutput(text).verdict, 'issues_found', `不应误判为 on_track: ${text}`)
+  }
+  for (const ok of [
+    'Everything is on track. No issues found.',
+    'All requirements are met. Nothing to flag.',
+    '一切正常，所有需求均已满足，无需修改。',
+  ]) {
+    assert.equal(parseAdvisorOutput(ok).verdict, 'on_track', `纯肯定仍应归为 on_track: ${ok}`)
   }
 })
