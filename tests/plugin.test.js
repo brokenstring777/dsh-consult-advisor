@@ -16,7 +16,17 @@ import { advisorBrevityHint, buildAdvisorPolicy } from '../src/policy.js'
  * @returns {object} 假上下文。
  */
 function fakeCtx(options = {}) {
-  const registered = { tools: [], sections: [], contexts: [], listeners: [], commands: [], effects: [] }
+  const registered = {
+    globalRegisterCalls: 0,
+    included: [],
+    includeDisposed: 0,
+    sections: [],
+    contexts: [],
+    listeners: [],
+    commands: [],
+    effects: [],
+  }
+  const agentsMap = new Map()
   const services = {}
   if (options.commands !== false) {
     services.commands = {
@@ -27,15 +37,55 @@ function fakeCtx(options = {}) {
     }
   }
   if (options.settings !== undefined) services.settings = options.settings
+  const emit = async (event, ...args) => {
+    for (const item of [...registered.listeners]) {
+      if (item.event === event) await item.listener(...args)
+    }
+  }
+  const tools = {
+    register() {
+      registered.globalRegisterCalls += 1
+      throw new Error('DSH 0.3 禁止向全局 ctx.tools.register 注册 consult_advisor')
+    },
+    include(registry) {
+      registered.included.push(registry)
+      let active = true
+      return () => {
+        if (!active) return
+        active = false
+        registered.includeDisposed += 1
+        const idx = registered.included.indexOf(registry)
+        if (idx >= 0) registered.included.splice(idx, 1)
+      }
+    },
+    get(toolName, agent) {
+      for (const reg of registered.included) {
+        const hit = reg.get(toolName, agent)
+        if (hit !== undefined) return hit
+      }
+      return undefined
+    },
+    getAll(agent) {
+      return registered.included.flatMap(reg => [...reg.getAll(agent)])
+    },
+  }
+  const agents = {
+    list: () => [...agentsMap.values()],
+    get: sessionId => agentsMap.get(sessionId),
+    async add(agent) {
+      const id = agent?.session?.id
+      if (typeof id === 'string' && id !== '') agentsMap.set(id, agent)
+      await emit('agent/created', { agent })
+      return agent
+    },
+  }
+  services.agents = agents
   return {
     registered,
+    emit,
+    agents,
     get: serviceName => services[serviceName],
-    tools: {
-      register(definition, opts) {
-        registered.tools.push({ definition, options: opts })
-        return () => {}
-      },
-    },
+    tools,
     commands: services.commands,
     systemPrompt: {
       section(section) {
@@ -48,10 +98,38 @@ function fakeCtx(options = {}) {
       },
     },
     on(event, listener) {
-      registered.listeners.push({ event, listener })
-      return () => {}
+      const entry = { event, listener }
+      registered.listeners.push(entry)
+      return () => {
+        const idx = registered.listeners.indexOf(entry)
+        if (idx >= 0) registered.listeners.splice(idx, 1)
+      }
     },
     logger: { info() {}, warn() {}, error() {} },
+  }
+}
+
+function makeAgent({
+  sessionId = 's1',
+  agentPreset = 'pilot',
+  origin,
+  delegationDepth = 0,
+  isSeeded = false,
+  modelSelection,
+} = {}) {
+  let currentModel = modelSelection
+  const header = { delegationDepth, isSeeded }
+  if (agentPreset !== undefined) header.agentPreset = agentPreset
+  if (origin !== undefined) header.origin = origin
+  return {
+    id: sessionId,
+    session: { id: sessionId, header },
+    model: {
+      current: () => currentModel,
+      set(next) {
+        currentModel = next
+      },
+    },
   }
 }
 
@@ -69,7 +147,7 @@ const ENABLED = {
 
 test('插件导出名字与依赖', () => {
   assert.equal(name, 'consult-advisor')
-  assert.deepEqual([...inject], ['tools', 'llm', 'userQuestions', 'systemPrompt', 'commands'])
+  assert.deepEqual([...inject], ['tools', 'llm', 'userQuestions', 'systemPrompt', 'commands', 'agents'])
 })
 
 test('设置表单暴露活配置字段且不含运行限额', () => {
@@ -81,37 +159,38 @@ test('设置表单暴露活配置字段且不含运行限额', () => {
   assert.ok(!json.includes('maxEvents'))
 })
 
-test('关闭时不注册提示词，工具仍注册但 when 拒绝', () => {
+test('关闭时不注册提示词，局部 AgentToolRegistry 已 include 但对 agent 零暴露', async () => {
   const ctx = fakeCtx()
   apply(ctx, { enabled: false, provider: 'p', model: 'm' })
   assert.equal(ctx.registered.sections.length, 0, '关掉后提示词整段消失')
-  assert.equal(ctx.registered.tools.length, 1, '工具要注册，开关一开立刻可用')
-  const { options } = ctx.registered.tools[0]
-  const agent = { session: { header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } } }
-  assert.equal(options.when({ agent }), false, '关闭时不可见')
+  assert.equal(ctx.registered.globalRegisterCalls, 0, '禁止向全局 ctx.tools.register 重复注册')
+  assert.equal(ctx.registered.included.length, 1, '局部 registry 应通过 ctx.tools.include 挂载')
+  const agent = await ctx.agents.add(makeAgent({ sessionId: 's-off', agentPreset: 'pilot' }))
+  assert.deepEqual(ctx.tools.getAll(agent), [], '关闭时对 agent 不可见')
 })
 
-test('启用后注册工具、提示词与 /advisor 命令', () => {
+test('启用后通过 include 挂载局部工具注册表、提示词与 /advisor 命令', () => {
   const ctx = fakeCtx()
   apply(ctx, ENABLED)
-  assert.equal(ctx.registered.tools.length, 1)
+  assert.equal(ctx.registered.globalRegisterCalls, 0)
+  assert.equal(ctx.registered.included.length, 1)
+  assert.equal(ctx.tools.getAll().length, 1)
+  assert.equal(ctx.tools.getAll()[0].name, 'consult_advisor')
   assert.equal(ctx.registered.sections.length, 1)
   assert.equal(ctx.registered.sections[0].name, 'consult-advisor')
   assert.equal(ctx.registered.commands.length, 1)
   assert.equal(ctx.registered.commands[0].name, 'advisor')
 })
 
-test('工具可见性：preset、原生顶层、开关三者都要满足', () => {
+test('工具可见性：preset、原生顶层、开关三者都要满足', async () => {
   const ctx = fakeCtx()
   apply(ctx, ENABLED)
-  const { definition, options } = ctx.registered.tools[0]
-  assert.equal(definition.name, 'consult_advisor')
-  const pilot = { session: { header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } } }
-  const other = { session: { header: { agentPreset: 'other' } } }
-  const sub = { session: { header: { agentPreset: 'pilot', origin: 'subagent' } } }
-  assert.equal(options.when({ agent: pilot }), true)
-  assert.equal(options.when({ agent: other }), false)
-  assert.equal(options.when({ agent: sub }), false)
+  const pilot = await ctx.agents.add(makeAgent({ sessionId: 's-pilot', agentPreset: 'pilot' }))
+  const other = await ctx.agents.add(makeAgent({ sessionId: 's-other', agentPreset: 'other' }))
+  const sub = await ctx.agents.add(makeAgent({ sessionId: 's-sub', agentPreset: 'pilot', origin: 'subagent' }))
+  assert.deepEqual(ctx.tools.getAll(pilot).map(t => t.name), ['consult_advisor'])
+  assert.deepEqual(ctx.tools.getAll(other), [])
+  assert.deepEqual(ctx.tools.getAll(sub), [])
 })
 
 test('pilotPreset 为空串表示不按 preset 筛选', () => {
@@ -143,7 +222,7 @@ test('提示词说明何时咨询，且没有触发词', () => {
 test('工具参数 schema 是可直接投影的 JSON Schema', () => {
   const ctx = fakeCtx()
   apply(ctx, ENABLED)
-  const { definition } = ctx.registered.tools[0]
+  const definition = ctx.tools.getAll()[0]
   assert.equal(definition.parameters.type, 'object')
   assert.deepEqual(definition.parameters.properties.phase.enum, ['plan', 'stuck', 'pivot', 'final', 'solve', 'decide'])
   assert.equal(definition.parameters.required, undefined)
@@ -172,11 +251,10 @@ test('volatile 引用配置也能读（设置页写进来的形态）', () => {
   assert.deepEqual(config.mainModels, ['deepseek/deepseek-flash'])
 })
 
-test('设置页关掉开关后，下一步就不可见（不必重载插件）', () => {
+test('设置页关掉开关后，loader/volatile-update 立即刷新工具不可见（不必重载插件）', async () => {
   const enabled = { value: true }
-  const agent = { session: { id: 's1', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } } }
   const ctx = fakeCtx()
-  // volatile 引用的真实形态：宿主把新值写进引用，插件读的时候才取。
+  // volatile 引用的真实形态：宿主把新值写进引用并触发 loader/volatile-update。
   apply(ctx, {
     enabled: { get: () => enabled.value },
     pilotPreset: 'pilot',
@@ -184,11 +262,12 @@ test('设置页关掉开关后，下一步就不可见（不必重载插件）',
     model: 'gemini-4-hydrogen-medium',
     routeTransport: 'cli',
   })
-  const when = ctx.registered.tools[0].options.when
-  assert.equal(when({ agent }), true)
+  const agent = await ctx.agents.add(makeAgent({ sessionId: 's1', agentPreset: 'pilot' }))
+  assert.deepEqual(ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
   assert.equal(ctx.registered.sections.length, 1, '开启时提示词在')
   enabled.value = false
-  assert.equal(when({ agent }), false, '关掉后立刻拒绝')
+  await ctx.emit('loader/volatile-update', [['enabled']])
+  assert.deepEqual(ctx.tools.getAll(agent), [], '关掉后立刻隐藏')
 })
 
 test('commands 是硬依赖：声明在 inject 里，不再靠探测', () => {
@@ -232,33 +311,44 @@ test('提示词排在系统尾部以保护前缀缓存，并包含三项行为�
   assert.ok(advisorBrevityHint(768).includes('under 246 words'))
 })
 
-test('按主模型生效（scope=selected）与防自问自答（主模型=顾问模型）动态生效', () => {
+test('按主模型生效（scope=selected）与防自问自答（主模型=顾问模型）动态生效', async () => {
   const ctx = fakeCtx()
   apply(ctx, {
     ...ENABLED,
     scope: 'selected',
     mainModels: ['deepseek/deepseek-flash', 'antigravity/gemini-4-neon'],
   })
-  const when = ctx.registered.tools[0].options.when
   const section = ctx.registered.sections[0]
-  const agent = { session: { id: 's1', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } } }
+  const agent = await ctx.agents.add(makeAgent({
+    sessionId: 's1',
+    agentPreset: 'pilot',
+    modelSelection: { provider: 'deepseek', model: 'deepseek-flash' },
+  }))
 
   // 命中主模型列表 → 可见且注入提示词
-  assert.equal(when({ agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }), true)
+  assert.deepEqual(ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
   assert.ok(renderSectionText(section, { agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } }).includes('consult_advisor'))
 
-  // 未命中主模型列表 → 隐藏工具且提示词为空
-  assert.equal(when({ agent, modelSelection: { provider: 'openai', model: 'gpt-5' } }), false)
+  // 未命中主模型列表 → 换模事件后隐藏工具且提示词为空
+  agent.model.set({ provider: 'openai', model: 'gpt-5' })
+  await ctx.emit('session/event', agent.session, { type: 'model/selection' })
+  assert.deepEqual(ctx.tools.getAll(agent), [])
   assert.equal(renderSectionText(section, { agent, modelSelection: { provider: 'openai', model: 'gpt-5' } }), '')
 
-  // 主模型 == 顾问模型 → 防自问跳过
+  // 主模型 == 顾问模型 → 防自问跳过；换到同供应商其他模型后恢复可见
   const ctxAll = fakeCtx()
   apply(ctxAll, { ...ENABLED, scope: 'all' })
-  const whenAll = ctxAll.registered.tools[0].options.when
   const sectionAll = ctxAll.registered.sections[0]
-  assert.equal(whenAll({ agent, modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' } }), false)
-  assert.equal(renderSectionText(sectionAll, { agent, modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' } }), '')
-  assert.equal(whenAll({ agent, modelSelection: { provider: 'antigravity', model: 'gemini-4-neon' } }), true)
+  const agentAll = await ctxAll.agents.add(makeAgent({
+    sessionId: 's2',
+    agentPreset: 'pilot',
+    modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' },
+  }))
+  assert.deepEqual(ctxAll.tools.getAll(agentAll), [])
+  assert.equal(renderSectionText(sectionAll, { agent: agentAll, modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' } }), '')
+  agentAll.model.set({ provider: 'antigravity', model: 'gemini-4-neon' })
+  await ctxAll.emit('session/event', agentAll.session, { type: 'model/selection' })
+  assert.deepEqual(ctxAll.tools.getAll(agentAll).map(t => t.name), ['consult_advisor'])
 })
 
 test('难题突破模式：提示词切到全场景文案，且连续工具失败 2 次后通过 PromptContext 动态提醒', () => {

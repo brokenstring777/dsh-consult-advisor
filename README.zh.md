@@ -4,7 +4,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0--0-blue)](package.json)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0--0-blue)](package.json)
 
 > **给你的主模型配一位只读、零权限、关键时刻才开口的独立顾问。**
 > 主模型干活时，第二模型会在卡壳节点与回合收尾复核对话上下文与工具参数（受字节预算裁剪，`compact` 模式下压缩早期只读输出）；真有硬伤才打回补充或改写，判断无必改硬伤（`NO_CONCERNS`）时默认静默。对齐 [MiniMax Code 顾问模式](https://code.minimax.cn/docs/code/agents/advisor)，并扩展至多场景疑难会诊与主动巡检。
@@ -39,6 +39,8 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **要一次针对下一轮的显式独立复核** | `/advisor audit`（登记 / 撤销 / 查看） | [显式独立复核](#显式独立复核advisor-audit) |
 | **DSH 桌面端与手机端共用** | 桌面胶囊/设置页 + DSH Go 原生卡片与选模面板 | [DSH Go 手机端](#dsh-go-手机端) |
 | **外发脱敏、凭据拦截与预览确认** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [数据与隐私](#数据与隐私) |
+
+> **与 DSH 0.3 内置能力的定位边界**：本插件专注**独立第二模型书面核对**（只读上下文、零工具、不审批或拦截工具动作），与宿主侧的动作审批实验插件（如 `dsh-experimental-auto-review`）和全局执行时间线（`dsh-timeline`）职责正交、互不替代。
 
 ## 安装
 
@@ -78,6 +80,13 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 [DSH Marketplace](https://dshmarketplace.dev/zh/)（按 `dsh-plugin` topic 自动收录，npm 包发布后出现在列表里）、
 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)（收录 PR 已提交）。
 
+### 宿主兼容性与验证范围
+
+- 要求 **DSH `>=0.3.0-rc.1 <0.4.0-0`**；已在隔离环境对 **DSH 0.3.0-rc.3** 实测（安装/加载、确认卡拒绝与超时零派发、minimax/breakthrough/proactive 三档策略、显式 audit 确认、卸载无残留）。
+- **DSH 0.2.x 用户请留在 0.11.x 线**（最后一个兼容 0.2.x 的版本为 `0.11.4`）；`0.12.0` 是 DSH 0.3.x 线的首个正式版。
+- `finalReview` 转录字节扩至 **320,000 字节仅在**模型窗口已核实且未显式设置 `maxConversationBytes` 上限时生效；显式上限（含 `120000`）始终为硬顶，`proactive` 或未知窗口仍为 `120,000` 字节。
+- 验证范围：已在已见开发题与隔离 0.3.0-rc.3 宿主上验证；未见题未测试，不宣称正式净收益；不宣称省 token/省钱、绝对安全或保证不截断。
+
 ## 三条入口，同一份活配置
 
 设置页、输入框模型菜单、`/advisor` 写的是同一份配置，永远同步，改完立即生效，无需重启宿主。
@@ -101,7 +110,7 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 - **配置**（**尚未暴露到设置页**，只能靠默认值与 profile patch 生效）：`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。
 - **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
-状态：0.11.4 已就绪（0.11.0 新增动态上下文预算、证据覆盖、受控多批审阅与输出截断治理；0.11.1 补齐长会话自适应覆盖、S 影子评分、细化行为证据采纳、反过纠策略与五臂评测底座；0.11.2 根治思考模型输出截断与硬编码预算钳制，补齐短追问有界历史必要集保护、流式超限主动中止、预发发布隔离守卫与能力 B 盲审离线评测脚手架；0.11.3 完成插件/宿主输出完整性收口：补齐 7 类输出终态分类与有正文失败保留、本地响应逐字节核算、持久化 maxOutputTokens 预算来源与只读迁移提示、DSH 宿主修剪可见性与恢复锚点及最小白名单诊断字段；0.11.4 清零 CT-06 独立审查全部 7 项 P1 与高价值 P2 缺陷：补齐残缺盲审零风险显式告警、结构化盲审字节裁剪记账、宿主修剪替换去重与尾锚点防伪造、antigravity 零观测丢弃守卫及输入预算硬顶钳制）。
+状态：0.12.0（支持 DSH 0.3.0-rc.3；DSH 0.2.x 用户请留在 0.11.4；包含 0.11.4 全量 CT-06 输出完整性修复与 0.3 适配改动）。
 
 ## 三档协作模式
 

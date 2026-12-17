@@ -26,6 +26,12 @@ The direction of this plugin: **give any model combination an independent adviso
 - **Dynamic context budget, evidence coverage & output truncation handling** (0.11.0): replaces fixed per-message clipping with request-scoped capacity budgeting, frozen evidence inventory & water-filling allocation, controlled opt-in multi-batch chunking, and configurable output truncation visibility.
 - Zero-dependency modular frontend and a full offline unit-test suite.
 
+## Host support policy (DSH 0.3.x / 0.2.x)
+
+- **`0.12.x` (`main` branch, npm `latest`)**: targets DeepSeek Harness `0.3.x` (`>=0.3.0-rc.1 <0.4.0-0`, verified on `0.3.0-rc.3`), adapting to local `AgentToolRegistry`, `remote.models.catalog()`, Cordis `AggregateError` event semantics, and `sessionProjections.getProjections()`. `0.12.0` is the first stable release on this line.
+- **`0.11.x` (maintenance line for DSH `0.2.x`)**: continues serving DeepSeek Harness `0.2.x` (`>=0.2.2-rc.1 <0.3.0-0`) users with essential stability, security, and observability fixes; `0.11.4` is the last 0.2.x-compatible release. `0.12.x` does not support DSH 0.2.x.
+- **Legacy maintenance review**: re-evaluate the `0.11.x` maintenance window 30 days after the stable DSH `0.3.0` release.
+
 ## Explicitly deferred (not in 0.11.0)
 
 - Independent audit A2 two-stage comparison, domain templates, risk-based auto-triggering and formal R/S scoring, strict cross-lineage verification, multi-process atomic shared ledgers, and changing the default strategy to `breakthrough` (separate product decision).

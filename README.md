@@ -4,7 +4,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0--0-blue)](package.json)
+[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0--0-blue)](package.json)
 
 > **Give your main model an independent, read-only second opinion — with zero execution rights and silence by default.**
 > While your main model works, a second model reviews conversation context and tool arguments at key checkpoints and at turn end (subject to byte-budget trimming and `compact` compression of early read-only output). It only interrupts to trigger a follow-up or rewrite when something actually needs fixing (`NO_CONCERNS` stays silent by default). Aligned with [MiniMax Code advisor mode](https://code.minimax.cn/docs/code/agents/advisor) and extended to multi-domain hard-case consultation and proactive patrol.
@@ -39,6 +39,8 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **Ask for one explicit independent review of your next turn** | `/advisor audit` (register / cancel / status) | [Explicit independent audit](#explicit-independent-audit-advisor-audit) |
 | **Use across Desktop & mobile** | Composer capsule / Settings + DSH Go cards & pickers | [DSH Go (phone)](#dsh-go-phone) |
 | **Outbound redaction, secret blocking & preview** | `redactBeforeSend` / `secretPolicy` / `confirmBeforeSend` | [Data and privacy](#data-and-privacy) |
+
+> **Boundary with DSH 0.3 built-ins**: this plugin focuses on **independent second-model written review** (read-only context, zero tools, no tool-action approval or blocking). It is orthogonal to host action-approval experiments (e.g. `dsh-experimental-auto-review`) and global execution timelines (`dsh-timeline`), and does not replace them.
 
 ## Install
 
@@ -76,6 +78,13 @@ In DSH: **Plugins → Experimental plugins → Custom plugin market**, turn the 
 
 Community indexes are also being updated: [Open Plugin Market](https://dshopen.org/en/), [DSH Marketplace](https://dshmarketplace.dev/) (auto-listed via the `dsh-plugin` topic), and [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin).
 
+### Host compatibility and validation scope
+
+- Requires **DSH `>=0.3.0-rc.1 <0.4.0-0`**; verified on **DSH 0.3.0-rc.3** in an isolated environment (install/load, confirmation-card decline and timeout with zero dispatch, minimax/breakthrough/proactive strategies, explicit audit confirmation, and uninstall with no residue).
+- **DSH 0.2.x users should stay on the 0.11.x line** (the last 0.2.x-compatible release is `0.11.4`). `0.12.0` is the first stable release on the DSH 0.3.x line.
+- `finalReview` transcript bytes expand to **320,000 bytes only when** the model window is verified and no explicit `maxConversationBytes` cap is set; explicit caps (including `120000`) remain hard limits, and `proactive` or unknown windows stay at `120,000` bytes.
+- Validation scope: checks were run on seen development tasks and in the isolated 0.3.0-rc.3 host; unseen tasks were not tested, and no formal net-gain claim is made. The plugin does not claim token/money savings, absolute security, or guaranteed non-truncation.
+
 ## Three entry points, one live config
 
 The settings page, the composer model menu, and `/advisor` all write the same configuration. They stay in sync and take effect immediately, without restarting the host.
@@ -99,7 +108,7 @@ The settings page, the composer model menu, and `/advisor` all write the same co
 - **Config** (not exposed in the settings page yet — the defaults and a profile patch are the only ways to change it): `auditPolicy` (`off`|`explicit`, default `explicit`), `auditDepth` (fixed `blind` in the first version), `auditTemplate` (fixed `general` in the first version), `auditFamilyPolicy` (`require_verified_different`|`prefer_different`, default `prefer_different`; `require_verified_different` does not send when the lineage cannot be verified locally and closes as `family_unverified`), `auditTimeoutMs` (default `100000`) and `auditMarkTtlMs` (default `1800000`).
 - **Not in the first version**: the A2 verification request, cross-lineage constraints, domain templates and automatic queueing by risk.
 
-Status: 0.11.4 ready (0.11.0 adds dynamic context budget, evidence coverage, controlled multi-batch review and output truncation handling; 0.11.1 adds unified long-session adaptive coverage, shadow S scoring, refined behavioral adoption evidence, anti-overcorrection guidance and 5-arm evaluation metrics; 0.11.2 resolves thinking-model output starvation, removes hardcoded budget clamps, adds bounded recent-history evidence protection, stream abort on collection limit, prerelease isolation guards and Capability B blind-audit pilot evaluation; 0.11.3 hardens output integrity classification across terminal states, exact local UTF-8 byte accounting, persisted maxOutputTokens budget source diagnostics, DSH host-prune visibility/recovery and allowlisted minimal output diagnostics; 0.11.4 closes all 7 P1 and high-value P2 output-integrity review findings including partial-audit clearance warnings, structured audit byte clipping, host-prune deduplication and anchor hardening, antigravity zero-observation route guard and input floor clamping).
+Status: 0.12.0 (DSH 0.3.0-rc.3 support; DSH 0.2.x users should stay on 0.11.4; includes all 0.11.4 CT-06 output-integrity fixes and the 0.3 adapter work).
 
 ## Three collaboration strategies
 

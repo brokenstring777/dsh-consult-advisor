@@ -478,7 +478,7 @@ export function createAuditPreStep(deps) {
  * @returns {(payload: object) => Promise<void>} 监听器。
  */
 export function createAuditHook(deps) {
-  const { ctx, readConfig, routeOf, runtime, auditState, advisorState } = deps
+  const { ctx, readConfig, routeOf, runtime, auditState, advisorState, onClaimUncertain } = deps
   const inFlight = new Set()
 
   return async function onTurnStopping(payload) {
@@ -489,13 +489,20 @@ export function createAuditHook(deps) {
     const sessionId = agent.session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
     // 接管必须是**同步**的：普通终审靠它让位，中间不能有 await。
-    const record = auditState.claim(sessionId, turn)
+    let record
+    try {
+      record = auditState.claim(sessionId, turn, payload)
+    } catch (error) {
+      // 认领结果未知：按安全优先锁死本轮与本次 payload，避免 Cordis 0.3 继续调度普通终审造成双重终态。
+      try { auditState.blockTurn?.(sessionId, turn, payload) } catch {}
+      try { onClaimUncertain?.(sessionId, turn, payload) } catch {}
+      ctx.logger?.warn?.('consult-advisor: 独立复核认领异常（结果未知，已屏蔽本轮普通终审）：%s', String(error))
+      return
+    }
     if (record === undefined) return
+    // 同步补标本次 payload，兼容未接收三参的外部 mock auditState。
+    try { auditState.blockTurn?.(sessionId, turn, payload) } catch {}
 
-    const config = readConfig()
-    const routeInfo = routeOf(sessionId)
-    const route = `${routeInfo.provider}/${routeInfo.model}`
-    void writeDiag('audit:start', { sessionId, turn, route })
     /** 本次 audit 的元数据（只含枚举、计数与短哈希，绝不含正文）。 */
     const meta = {
       protocol: 'audit',
@@ -514,13 +521,15 @@ export function createAuditHook(deps) {
 
     // 是否已经进入物理 LLM 派发：前置闸门拦截不计入 LLM 调用统计，也不标 usageUnknown。
     let dispatched = false
+    let finished = false
+    let route = ''
     let inputTruncation
     let outputTruncation
     let outputDiagnostics
     let coverage
 
     /**
-     * 结案：写终态、挂可见行、记决策日志。
+     * 结案：写终态、挂可见行、记决策日志（单回合严格至多执行一次，杜绝双重终态）。
      * @param {string} terminal 终态原因码。
      * @param {string} reason 用户可见说明。
      * @param {{status?: string, failureKind?: string, durationMs?: number, payloadBytes?: number,
@@ -528,6 +537,8 @@ export function createAuditHook(deps) {
      *   notice?: object, id?: string, dispatched?: boolean}} [extra] 记账要素。
      */
     const finish = (terminal, reason, extra = {}) => {
+      if (finished) return
+      finished = true
       // 用户改题造成的 superseded 已由观察器挂过可见行：迟到的通道结案不重复挂行，日志终态也保持 superseded。
       const alreadySuperseded = auditState.statusOf?.(sessionId)?.terminal === 'superseded'
       const effectiveTerminal = alreadySuperseded ? 'superseded' : terminal
@@ -561,50 +572,57 @@ export function createAuditHook(deps) {
       void writeDiag('audit:finished', { sessionId, turn, terminal: effectiveTerminal, reason })
     }
 
-    // ---- 闸门（顺序即优先级）：任何一道不过都结成终态，并让用户看见 ----
-    if (inFlight.has(sessionId)) {
-      return finish('busy', 'another audit for this session is already in flight.')
-    }
-    if (signal?.aborted) return finish('cancelled', 'the turn was already cancelled.')
-    if (config.auditPolicy === 'off') {
-      return finish('policy_off', 'the audit channel is turned off (auditPolicy: off).')
-    }
-    if (config.enabled !== true) return finish('advisor_disabled', 'the advisor switch is off.')
-    if (!isNativeTopLevel(agent)) return finish('out_of_scope', 'this session is not a native top-level session.')
-    if (!isPilotPreset(resolvePresetId(ctx, agent), config)) return finish('out_of_scope', 'this agent preset is out of scope.')
-    if (!routeInfo.enabled || routeInfo.provider === '' || routeInfo.model === '') {
-      return finish('route_missing', 'no advisor route is configured.')
-    }
-    const mainModel = readMainModel(agent)
-    if (mainModel !== undefined && isSameModel(mainModel, routeInfo)) {
-      return finish('not_applicable', 'the advisor model is the main model; an audit would be self-review.')
-    }
-    if (!matchesMainModel(mainModel, config, advisorState?.get?.(sessionId))) {
-      return finish('out_of_scope', 'the main model is out of the advisor scope.')
-    }
-    const blockReason = advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)
-    if (blockReason) {
-      return finish('route_blocked', `the advisor route is blocked by the route contract (${blockReason}).`)
-    }
-    if (config.auditFamilyPolicy === 'require_verified_different') {
-      // 本机拿不到谱系证明：不能假装完成了跨谱系复核，也不能悄悄降级成同谱系。
-      return finish(
-        'family_unverified',
-        'this configuration requires a verified different model family, and the host cannot verify lineage. Pick another advisor route or set auditFamilyPolicy to prefer_different.',
-      )
-    }
-    if (runtime.inFlight >= config.maxConcurrentPerProfile) {
-      return finish('busy', 'another advisor call is already in flight.')
-    }
-    const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
-    if (budget.allowed !== true) {
-      return finish('budget_exhausted', `the advisor budget is exhausted (${budget.reason ?? 'unknown'}).`)
-    }
-
-    inFlight.add(sessionId)
+    let inFlightAcquired = false
     let guard
     let reservations = []
     try {
+      const config = readConfig()
+      const routeInfo = routeOf(sessionId)
+      route = `${routeInfo.provider}/${routeInfo.model}`
+      void writeDiag('audit:start', { sessionId, turn, route })
+
+      // ---- 闸门（顺序即优先级）：任何一道不过都结成终态，并让用户看见 ----
+      if (inFlight.has(sessionId)) {
+        return finish('busy', 'another audit for this session is already in flight.')
+      }
+      if (signal?.aborted) return finish('cancelled', 'the turn was already cancelled.')
+      if (config.auditPolicy === 'off') {
+        return finish('policy_off', 'the audit channel is turned off (auditPolicy: off).')
+      }
+      if (config.enabled !== true) return finish('advisor_disabled', 'the advisor switch is off.')
+      if (!isNativeTopLevel(agent)) return finish('out_of_scope', 'this session is not a native top-level session.')
+      if (!isPilotPreset(resolvePresetId(ctx, agent), config)) return finish('out_of_scope', 'this agent preset is out of scope.')
+      if (!routeInfo.enabled || routeInfo.provider === '' || routeInfo.model === '') {
+        return finish('route_missing', 'no advisor route is configured.')
+      }
+      const mainModel = readMainModel(agent)
+      if (mainModel !== undefined && isSameModel(mainModel, routeInfo)) {
+        return finish('not_applicable', 'the advisor model is the main model; an audit would be self-review.')
+      }
+      if (!matchesMainModel(mainModel, config, advisorState?.get?.(sessionId))) {
+        return finish('out_of_scope', 'the main model is out of the advisor scope.')
+      }
+      const blockReason = advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)
+      if (blockReason) {
+        return finish('route_blocked', `the advisor route is blocked by the route contract (${blockReason}).`)
+      }
+      if (config.auditFamilyPolicy === 'require_verified_different') {
+        // 本机拿不到谱系证明：不能假装完成了跨谱系复核，也不能悄悄降级成同谱系。
+        return finish(
+          'family_unverified',
+          'this configuration requires a verified different model family, and the host cannot verify lineage. Pick another advisor route or set auditFamilyPolicy to prefer_different.',
+        )
+      }
+      if (runtime.inFlight >= config.maxConcurrentPerProfile) {
+        return finish('busy', 'another advisor call is already in flight.')
+      }
+      const budget = runtime.budgetCheck?.(sessionId) ?? { allowed: true }
+      if (budget.allowed !== true) {
+        return finish('budget_exhausted', `the advisor budget is exhausted (${budget.reason ?? 'unknown'}).`)
+      }
+
+      inFlight.add(sessionId)
+      inFlightAcquired = true
       // 确认阶段不计入 auditTimeoutMs 请求总预算（只受确认窗口与用户取消/改题约束）；
       // 请求阶段在确认通过后用独立 makePhaseSignal 启动完整 auditTimeoutMs 预算。
       guard = beginTurnGuard({
@@ -1158,7 +1176,7 @@ export function createAuditHook(deps) {
     } finally {
       runtime.settleDispatches?.(reservations)
       guard?.dispose()
-      inFlight.delete(sessionId)
+      if (inFlightAcquired) inFlight.delete(sessionId)
     }
   }
 }

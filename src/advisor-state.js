@@ -85,6 +85,8 @@ export function createAuditState(options = {}) {
   const records = new Map()
   /** @type {Map<string, string>} 会话 id → 被 audit 接管的轮次。 */
   const ownedTurns = new Map()
+  /** @type {WeakSet<object>} 同一次 agent/turn-stopping 分发中被 audit 认领或认领结果未知的 payload。 */
+  let claimedPayloads = new WeakSet()
   let sequence = 0
 
   const keyOf = sessionId => (typeof sessionId === 'string' && sessionId !== '' ? sessionId : '')
@@ -270,9 +272,10 @@ export function createAuditState(options = {}) {
      * 收尾钩子接管：只有 `armed` 的记录会被接管，接管后本轮归 audit。
      * @param {string} sessionId 会话 id。
      * @param {unknown} turn 轮次。
+     * @param {object} [payload] 当前 `agent/turn-stopping` 事件载荷（用于同次分发内无 turn 编号时精确互斥）。
      * @returns {object|undefined} 记录（未登记时返回 undefined）。
      */
-    claim(sessionId, turn) {
+    claim(sessionId, turn, payload) {
       const key = keyOf(sessionId)
       const current = records.get(key)
       if (current === undefined || current.state !== 'armed') return undefined
@@ -280,16 +283,34 @@ export function createAuditState(options = {}) {
       current.turn = turn
       const turnKey = turnKeyOf(turn)
       if (turnKey !== '') ownedTurns.set(key, turnKey)
+      if (payload !== null && typeof payload === 'object') claimedPayloads.add(payload)
       return current
+    },
+
+    /**
+     * 显式将本轮与本次分发载荷标记为由 audit 占用（用于认领异常/结果未知时的 fail-closed 互斥）。
+     * @param {string} sessionId 会话 id。
+     * @param {unknown} turn 轮次。
+     * @param {object} [payload] 当前 `agent/turn-stopping` 事件载荷。
+     */
+    blockTurn(sessionId, turn, payload) {
+      const key = keyOf(sessionId)
+      const turnKey = turnKeyOf(turn)
+      if (key !== '' && turnKey !== '') ownedTurns.set(key, turnKey)
+      if (payload !== null && typeof payload === 'object') claimedPayloads.add(payload)
     },
 
     /**
      * 本轮是否已由 audit 接管（普通终审据此让位）。
      * @param {string} sessionId 会话 id。
      * @param {unknown} turn 轮次。
+     * @param {object} [payload] 当前 `agent/turn-stopping` 事件载荷。
      * @returns {boolean} 是否让位。
      */
-    blocksOrdinaryReview(sessionId, turn) {
+    blocksOrdinaryReview(sessionId, turn, payload) {
+      if (payload !== null && typeof payload === 'object' && claimedPayloads.has(payload)) {
+        return true
+      }
       const key = keyOf(sessionId)
       const current = records.get(key)
       if (current !== undefined
@@ -432,6 +453,7 @@ export function createAuditState(options = {}) {
     dispose() {
       records.clear()
       ownedTurns.clear()
+      claimedPayloads = new WeakSet()
     },
   }
 }

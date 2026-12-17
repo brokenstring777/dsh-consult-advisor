@@ -174,7 +174,32 @@ test('normalizeMainUsage returns undefined when every bucket is zero', () => {
   assert.equal(normalizeMainUsage({ uncachedInputTokens: 0, outputTokens: 0 }), undefined)
 })
 
-test('readMainUsage reads the host tokenUsage projection', () => {
+test('readMainUsage prefers getProjections (DSH 0.3) over deprecated snapshot', () => {
+  const calls = []
+  const projections = {
+    getProjections(session, keys) {
+      calls.push({ method: 'getProjections', self: this, session, keys })
+      return { values: { tokenUsage: { uncachedInputTokens: 5, outputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 0 } } }
+    },
+    snapshot() {
+      calls.push({ method: 'snapshot' })
+      throw new Error('deprecated snapshot should not be called when getProjections exists')
+    },
+  }
+  const ctx = { get: (key) => (key === 'sessionProjections' ? projections : undefined) }
+  const session = { id: 's1' }
+  const u = readMainUsage(ctx, session)
+  assert.equal(u.uncachedInputTokens, 5)
+  assert.equal(u.outputTokens, 2)
+  assert.equal(u.cacheReadTokens, 1)
+  assert.equal(u.totalTokens, 8)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].method, 'getProjections')
+  assert.equal(calls[0].self, projections)
+  assert.deepEqual(calls[0].keys, ['tokenUsage'])
+})
+
+test('readMainUsage falls back to snapshot on older hosts without getProjections', () => {
   const ctx = {
     get: (key) => (key === 'sessionProjections'
       ? { snapshot: () => ({ values: { tokenUsage: { uncachedInputTokens: 5, outputTokens: 2, cacheReadTokens: 1, cacheWriteTokens: 0 } } }) }
@@ -195,8 +220,10 @@ test('readMainUsage yields undefined when the host has no projection', () => {
 })
 
 test('readMainUsage survives a throwing projection', () => {
-  const ctx = { get: () => ({ snapshot: () => { throw new Error('boom') } }) }
-  assert.equal(readMainUsage(ctx, { id: 's1' }), undefined)
+  const ctx1 = { get: () => ({ getProjections: () => { throw new Error('boom') } }) }
+  assert.equal(readMainUsage(ctx1, { id: 's1' }), undefined)
+  const ctx2 = { get: () => ({ snapshot: () => { throw new Error('boom') } }) }
+  assert.equal(readMainUsage(ctx2, { id: 's1' }), undefined)
 })
 
 test('estimateCredits multiplies billed input and output by the multiplier', () => {
