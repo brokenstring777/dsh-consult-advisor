@@ -121,6 +121,8 @@ test('所有加载插件入口的测试文件都先导入临时 HOME 助手', ()
 test('合成脚本显式隔离 decisionLogPath 且断言不是全局日志', () => {
   const here = fileURLToPath(new URL('.', import.meta.url))
   const dir = resolve(here, '../../audit/synthetic-2026-12-18')
+  // The audit directory is a local research workspace, not part of the npm package or CI checkout.
+  if (!existsSync(dir)) return
   const globalLog = resolve(homedir(), '.dsh', 'consult-advisor', 'decisions.jsonl').toLowerCase()
   for (const overlay of ['overlay-synth-mock.yml', 'overlay-synth-real.yml', 'overlay-gpt.yml', 'overlay-sdk-gpt.yml']) {
     const text = readFileSync(join(dir, overlay), 'utf8')
