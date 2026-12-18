@@ -102,7 +102,16 @@ test('P0-1 回归：COMPACT_TOOL_KEEP 优先于 KNOWN_READONLY_TOOLS，compact +
   ]
   const opts = { contextMode: 'compact', strategy: 'smart' }
   const inventory = buildEvidenceInventory(messages, opts)
-  const allocation = allocateDynamicBudget(messages, inventory, 320_000, opts)
+
+  // O2 预算优先保真（P0-05A.1）：320 KB 预算完全装得下时，连普通只读工具也不抢跑压缩
+  const underBudget = allocateDynamicBudget(messages, inventory, 320_000, opts)
+  const plainUnder = underBudget.trim.messages.find(msg => msg.name === 'read' && msg.args === '{"path":"a.log"}')
+  assert.notEqual(plainUnder?.compacted, true, '预算充足时不得抢跑压缩普通只读工具')
+  assert.equal(plainUnder?.content, largePayload('plain_read'), '预算充足时应完整保留普通只读工具全文')
+
+  // 超预算时触发 compact：COMPACT_TOOL_KEEP 仍受保护，普通超长只读工具压缩为 1200B 预览
+  const rawTotal = inventory.items.reduce((sum, entry) => sum + entry.totalBytes, 0)
+  const allocation = allocateDynamicBudget(messages, inventory, rawTotal, opts)
 
   for (const name of keepTools) {
     const item = inventory.items.find(entry => entry.name === name)
@@ -117,7 +126,7 @@ test('P0-1 回归：COMPACT_TOOL_KEEP 优先于 KNOWN_READONLY_TOOLS，compact +
   const plainReadItem = inventory.items.find(entry => entry.name === 'read' && entry.totalBytes > 2000)
   assert.equal(plainReadItem?.level, 'optional_history', '普通超长只读工具在 compact + smart 下应归入 optional_history')
   const compactedRead = allocation.trim.messages.find(msg => msg.name === 'read' && msg.args === '{"path":"a.log"}')
-  assert.equal(compactedRead?.compacted, true, '普通超长只读工具应被压缩为 1200B 预览')
+  assert.equal(compactedRead?.compacted, true, '超预算时普通超长只读工具应被压缩为 1200B 预览')
   assert.ok(!compactedRead.content.includes('_plain_read_END'), '普通只读工具预览不应保留尾部')
 })
 
@@ -142,4 +151,37 @@ test('P0-07 实测回归：布尔 reasoning:true 识别为思考模型获 16384 
   assert.equal(cappedMeta.maxTokens, 8192)
   assert.equal(cappedMeta.dynamicCandidate, 16384)
   assert.equal(cappedMeta.explicitBelowDynamic, true)
+})
+
+test('O2 守卫（P0-05A.1 预算优先保真）：预算充足时 compact 与 economy 不抢跑压缩，超预算才压缩且可见', () => {
+  const middleMarker = 'MID_CRITICAL_EVIDENCE_O2'
+  const tailMarker = 'TAIL_CRITICAL_EVIDENCE_O2'
+  const earlyRead = `HEAD_START\n${'a'.repeat(3500)}\n${middleMarker}\n${'b'.repeat(3500)}\n${tailMarker}`
+  const messages = [
+    { role: 'user', human: true, content: '请检查早期日志中的关键结论。' },
+    { role: 'tool', name: 'read', args: '{"path":"early.log"}', content: earlyRead, isError: false },
+    { role: 'tool', name: 'read', args: '{"path":"r1.log"}', content: 'recent-1', isError: false },
+    { role: 'tool', name: 'read', args: '{"path":"r2.log"}', content: 'recent-2', isError: false },
+    { role: 'assistant', content: '初步判断没有问题。' },
+  ]
+  for (const opts of [
+    { contextMode: 'compact', strategy: 'smart' },
+    { contextMode: 'full', strategy: 'economy' },
+    { contextMode: 'compact', strategy: 'economy' },
+  ]) {
+    const inv = buildEvidenceInventory(messages, opts)
+    const ok = allocateDynamicBudget(messages, inv, 120_000, opts)
+    assert.equal(ok.compactedOptionalCount, 0, `预算充足下不应提前压缩 (${JSON.stringify(opts)})`)
+    assert.equal(ok.trim.truncated, false)
+    const delivered = ok.trim.messages[1]
+    assert.notEqual(delivered.compacted, true)
+    assert.ok(delivered.content.includes(middleMarker), '预算充足时应完整保留中段证据')
+    assert.ok(delivered.content.includes(tailMarker), '预算充足时应完整保留尾段证据')
+
+    // 紧预算（3000B < ~7.5KB）下应触发压缩并显式计数
+    const tight = allocateDynamicBudget(messages, inv, 3_000, opts)
+    assert.equal(tight.compactedOptionalCount, 1, `超预算下应触发可选历史压缩 (${JSON.stringify(opts)})`)
+    assert.equal(tight.trim.messages[1].compacted, true)
+    assert.ok(!tight.trim.messages[1].content.includes(tailMarker))
+  }
 })

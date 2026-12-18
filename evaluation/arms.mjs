@@ -29,6 +29,9 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { advisorOutcome, classifyTurnEnd, priceCostWithCacheWrite, summarize } from './arms-metrics.mjs'
+import { createIsolatedDecisionOverlay } from './isolated-decision-log.mjs'
+
+const ISOLATED_DECISION = createIsolatedDecisionOverlay('arms')
 import { unwrapToolCall } from '../src/conversation.js'
 
 const args = process.argv.slice(2)
@@ -261,7 +264,7 @@ function bandOf(epochMs) {
  * @returns {Promise<{rpc: Function, child: object, notifications: object[]}>} 客户端。
  */
 async function startHost(arm, workspace, diagFile) {
-  const child = spawn(exe, ['--expose-internals', entry, '--profile', PROFILE, '--patch', arm.patch], {
+  const child = spawn(exe, ['--expose-internals', entry, '--profile', PROFILE, '--patch', arm.patch, '--patch', ISOLATED_DECISION.patch], {
     cwd: PROFILE_DIR,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: {

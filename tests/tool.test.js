@@ -536,7 +536,7 @@ test('profile=security 与 context=compact 会按预期切换系统策略并压�
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   })
-  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false }, createRuntime())
+  const result = await createTool(ctx, { ...CONFIG, confirmBeforeSend: false, maxConversationBytes: 3000 }, createRuntime())
     .execute({ phase: 'final', profile: 'security', context: 'compact' }, exec())
   assert.equal(result.status, 'ok')
   assert.ok(sentSystem.includes('Security review focus'))

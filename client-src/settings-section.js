@@ -166,7 +166,6 @@ function createAdvisorSection(deps) {
     var maxOutboundImageBytes = normalizeImageBytes(value.maxOutboundImageBytes)
     // 摘要档根本不外发图片（图片挂在用户/助手消息上），所以这里的三个控件无效。
     var imagesMoot = privacyTier === 'summary'
-
     var catalogState = useState({ status: 'loading', groups: [], error: undefined })
     var catalog = catalogState[0]
     var setCatalog = catalogState[1]
@@ -208,6 +207,51 @@ function createAdvisorSection(deps) {
     var statsStateHook = useState({ status: 'idle', data: null })
     var statsState = statsStateHook[0]
     var setStatsState = statsStateHook[1]
+
+    // 显式独立复核（audit）只读可见性：只读表单/统计快照，不登记、不改变登记逻辑。
+    var auditPolicy = value.auditPolicy === 'off' ? 'off' : 'explicit'
+    var auditFamilyPolicy = value.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
+    var auditRouteValue = (provider !== '' && model !== '') ? (provider + '/' + model) : t.auditEntryReasonNoRoute
+    var auditEntryState = t.auditEntryAvailable
+    var auditEntryReason = ''
+    if (!enabled) {
+      auditEntryState = t.auditEntryUnavailable
+      auditEntryReason = t.auditEntryReasonAdvisorOff
+    } else if (auditPolicy === 'off') {
+      auditEntryState = t.auditEntryUnavailable
+      auditEntryReason = t.auditEntryReasonPolicyOff
+    } else if (provider === '' || model === '') {
+      auditEntryState = t.auditEntryUnavailable
+      auditEntryReason = t.auditEntryReasonNoRoute
+    } else if (auditFamilyPolicy === 'require_verified_different') {
+      auditEntryState = t.auditEntryBlocked
+    }
+    var auditEntryRegistration = t.auditEntryRegLoading
+    if (statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object') {
+      var auditReg = statsState.data.auditRegistration
+      if (auditReg && typeof auditReg === 'object' && typeof auditReg.active === 'number') {
+        auditEntryRegistration = auditReg.active > 0
+          ? t.auditEntryRegActive
+            .replace('{active}', String(auditReg.active || 0))
+            .replace('{pending}', String(auditReg.pending || 0))
+            .replace('{armed}', String(auditReg.armed || 0))
+            .replace('{inFlight}', String(auditReg.inFlight || 0))
+            .replace('{delivered}', String(auditReg.delivered || 0))
+          : t.auditEntryRegNone
+      } else {
+        auditEntryRegistration = t.auditEntryRegUnavailable
+      }
+    } else if (statsState.status === 'unavailable') {
+      auditEntryRegistration = t.auditEntryRegUnavailable
+    }
+    var auditEntryLine = t.auditEntryLine
+      .replace('{state}', auditEntryState)
+      .replace('{reason}', auditEntryReason !== '' ? '（' + auditEntryReason + '）' : '')
+      .replace('{policy}', auditPolicy)
+      .replace('{route}', auditRouteValue)
+      .replace('{lineage}', auditFamilyPolicy)
+      .replace('{usage}', t.auditEntryUsage)
+      .replace('{registration}', auditEntryRegistration)
 
     useEffect(function () {
       if (!remoteReady || statsState.status !== 'ready' || !statsState.data || !Array.isArray(statsState.data.activeRequests) || statsState.data.activeRequests.length === 0) return
@@ -538,6 +582,7 @@ function createAdvisorSection(deps) {
         ? h('div', { className: 'ca-error', 'data-route-conflict': 'true' },
           t.routeConflictWarn.replace('{route}', rawRouteField).replace('{effective}', provider + '/' + model))
         : (hasModel ? h('div', { className: 'ca-hint', 'data-effective-route': 'true' }, t.effectiveRouteLabel.replace('{route}', provider + '/' + model)) : null),
+      h('div', { className: 'ca-hint', 'data-audit-entry': 'true', 'data-audit-available': auditEntryState === t.auditEntryAvailable ? 'true' : 'false' }, auditEntryLine),
       h('div', { className: 'ca-hint', 'data-recent-turns': 'true' }, (function () {
         if (statsState.status === 'loading' || statsState.status === 'idle') return t.recentTurnsLoading
         var recent = statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object' ? statsState.data.recentTurns : null

@@ -294,7 +294,12 @@ test('截断计数覆盖 compact 正文与仅参数缩短，单列压缩子集�
     { ...tool, content: '文'.repeat(500) }, tool, tool,
   ]
   const options = { phase: 'plan', contextMode: 'compact', maxConversationBytes: 120000 }
-  const out = prepareAdvisorOutbound(messages, options)
+  // O2 预算优先保真：29KB 全量装得进 120KB 预算时，compact 模式不抢跑压缩
+  const underBudget = prepareAdvisorOutbound(messages, options)
+  assert.equal(underBudget.clippedMessages, 0)
+  assert.equal(underBudget.compactedMessages, 0)
+  // 超预算时（15KB < 29KB）触发 compact，截断计数覆盖正文与仅参数缩短
+  const out = prepareAdvisorOutbound(messages, { ...options, maxConversationBytes: 15000 })
   assert.equal(out.clippedMessages, 3)
   assert.equal(out.compactedMessages, 3)
   assert.match(out.payloadText, /\[3 message\(s\).*were cut off/)
