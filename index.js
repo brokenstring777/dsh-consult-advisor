@@ -486,6 +486,12 @@ export function apply(ctx, rawConfig) {
         return next
       },
       readCatalog,
+      readModelInfo: (provider, model) => {
+        if (!Array.isArray(catalogGroups) || !provider || !model) return undefined
+        const group = catalogGroups.find(item => item?.id === provider)
+        if (!group || !Array.isArray(group.models)) return undefined
+        return group.models.find(item => item?.id === model || item?.model === model)
+      },
       probeRoute: params => {
         const config = current().config
         return probeAdvisorRoute(ctx, {
@@ -513,7 +519,9 @@ export function apply(ctx, rawConfig) {
   const disposeProbeRoute = registerProbeRoute(ctx, () => current().config, {
     budgetCheck: () => runtime.budgetCheck?.(''),
   })
-  const disposeStatsRoute = registerStatsRoute(ctx, runtime)
+  const disposeStatsRoute = registerStatsRoute(ctx, runtime, {
+    auditSummary: () => auditState.registrationSummary?.(),
+  })
   // 审阅行的「忽略」动作：把用户的表态写回决策日志（仅在有 webServer 时挂载）。
   const disposeReviewActionRoute = registerReviewActionRoute(ctx, { insights })
 

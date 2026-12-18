@@ -532,7 +532,7 @@ test('终审压缩保留早期记录两端的关联事实，不增加预览预�
     { role: 'tool', name: 'read', content: '项目甲 v1 未延期。' },
     { role: 'assistant', content: '无需列责任人。' },
   ]
-  const opts = { phase: 'review', advisorMode: 'silent-review', channel: 'finalReview', contextMode: 'compact', secretPolicy: 'mask' }
+  const opts = { phase: 'review', advisorMode: 'silent-review', channel: 'finalReview', contextMode: 'compact', maxConversationBytes: 3000, secretPolicy: 'mask' }
   const followup = prepareAdvisorOutbound(messages, opts)
   assert.doesNotMatch(followup.payloadText, /关联单号/)
   for (const mode of [
@@ -561,7 +561,7 @@ test('终审中段：只保留另一条完整只读记录唯一指向的整行�
     { role: 'tool', name: 'read', content: `当前批次对应 ${ref}。` },
     { role: 'tool', name: 'read', content: '已核对批次。' },
     { role: 'assistant', content: '没有延期。' },
-  ], { contextMode: 'compact', channel: 'finalReview', phase: 'review', advisorMode: 'silent-review', ...mode })
+  ], { contextMode: 'compact', maxConversationBytes: 4000, channel: 'finalReview', phase: 'review', advisorMode: 'silent-review', ...mode })
   for (const mode of [
     { firstFinalReview: true },
     { channel: 'tool', phase: 'final', advisorMode: 'review' },
@@ -605,7 +605,7 @@ test('终审跨行：索引、对象键和内部编号重复时，只带回目�
     { role: 'tool', name: 'read', content: `本期对应 ${ref}。` },
     { role: 'tool', name: 'read', content: '变更需确认。' },
     { role: 'assistant', content: '请补充位置。' },
-  ], { contextMode: 'compact', ...mode })
+  ], { contextMode: 'compact', maxConversationBytes: 3000, ...mode })
   for (const mode of [
     { channel: 'tool', phase: 'final', advisorMode: 'review' },
     { channel: 'finalReview', phase: 'review', advisorMode: 'silent-review', firstFinalReview: true },
@@ -633,7 +633,7 @@ test('终审跨行：记录有歧义、跨对象、非编号字段或装不下�
     { role: 'tool', name: 'read', content },
     { role: 'tool', name: 'read', content: '不推断归属。' },
     { role: 'tool', name: 'read', content: '核对版本。' },
-  ], { channel: 'tool', phase: 'final', advisorMode: 'review', contextMode: 'compact' }).trim.messages[1].content
+  ], { channel: 'tool', phase: 'final', advisorMode: 'review', contextMode: 'compact', maxConversationBytes: 2200 }).trim.messages[1].content
   const valid = body({ K73: target })
   for (const [reason, content] of [
     ['截断对象', valid.slice(0, -1)],
@@ -688,9 +688,10 @@ test('终审中段：正文刚超过 1200 字节时也能定位，压缩说明�
   const out = prepareAdvisorOutbound([
     { role: 'user', human: true, content: '核对 K73。' },
     { role: 'tool', name: 'read', content: raw },
+    { role: 'tool', name: 'read', content: 'b'.repeat(2500) },
     { role: 'tool', name: 'read', content: '记录一。' },
     { role: 'tool', name: 'read', content: '记录二。' },
-  ], { channel: 'tool', phase: 'final', advisorMode: 'review', contextMode: 'compact' })
+  ], { channel: 'tool', phase: 'final', advisorMode: 'review', contextMode: 'compact', maxConversationBytes: 3500 })
   const [preview, suffix] = out.trim.messages[1].content.split('\n[earlier ')
   assert.match(preview, /K73: late/)
   assert.ok(Buffer.byteLength(preview) <= 1200)
@@ -732,7 +733,7 @@ test('终审中段：初稿、旧建议、通知、工具参数、残缺记录�
     { role: 'tool', name: 'read', args: 'K73', content: '无变更。' },
     { role: 'tool', name: 'read', args: 'second', ...source },
     { role: 'assistant', content: '检查 K73。' },
-  ], { channel: 'tool', phase: 'final', advisorMode: 'review', contextMode: 'compact', focusText: 'K73' })
+  ], { channel: 'tool', phase: 'final', advisorMode: 'review', contextMode: 'compact', maxConversationBytes: 4000, focusText: 'K73' })
   for (const source of [
     { content: 'K730、XK73、K73-v2、K73.1、k73、#K73。' },
     { content: 'K73', sourceClipped: true }, { content: 'K73', isError: true },

@@ -6,6 +6,7 @@
  */
 
 import { sumDispatchUsage } from './batch-review.js'
+import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context-budget.js'
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
 import { classifyFailure, failureText, httpStatusOf, isFallbackEligible, normalizeFallbackRoute, parseHttpStatus } from './failure.js'
@@ -437,13 +438,32 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
     const verdict = evaluateRouteObservation(snapshot, { streamCompleted })
     return verdict.ok ? undefined : { status: verdict.status, reason: verdict.reason, observation: snapshot }
   }
+  // O4 发包前能力门禁：默认留空走适配器默认；显式档位若超出目录声明或模型明确不支持思考则安全回退。
+  let effortCapacity = request.routeCapacity
+  if (effortCapacity === undefined && typeof reasoningEffort === 'string' && reasoningEffort.trim() !== ''
+    && typeof ctx?.llm?.listModels === 'function') {
+    try {
+      const models = await ctx.llm.listModels(provider)
+      if (Array.isArray(models)) {
+        const matched = models.find(entry => entry && (entry.id === model || entry.model === model))
+        if (matched !== undefined) effortCapacity = resolveRouteCapacity({ modelInfo: matched })
+      }
+    } catch {
+      // 目录不可用时保守透传显式档位，不阻断派发。
+    }
+  }
+  const effortResolution = resolveEffectiveReasoningEffort({
+    configuredEffort: reasoningEffort,
+    routeCapacity: effortCapacity,
+  })
+  const effectiveEffort = effortResolution.effectiveEffort
   let prepared
   try {
     prepared = await ctx.llm.prepareCall({
       provider,
       model,
       maxTokens,
-      ...(reasoningEffort === undefined || reasoningEffort === '' ? {} : { reasoningEffort }),
+      ...(effectiveEffort === '' ? {} : { reasoningEffort: effectiveEffort }),
     }, signal)
   } catch (error) {
     if (signal.aborted) return { status: abortStatus(signal) }
@@ -779,6 +799,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
   return {
     status: 'ok',
     text,
+    effortResolution,
     generationIntegrity: overflow ? 'unknown' : (limit ? 'truncated' : 'complete'),
     collectionIntegrity: overflow ? 'truncated' : 'complete',
     ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),

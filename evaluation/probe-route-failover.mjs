@@ -23,6 +23,9 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { answerLiveQuestion, requireInteractiveConsent } from './live-consent.mjs'
+import { createIsolatedDecisionOverlay } from './isolated-decision-log.mjs'
+
+const ISOLATED_DECISION = createIsolatedDecisionOverlay('probe-route-failover')
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -66,6 +69,7 @@ const child = spawn(`${app}\\DeepSeek Harness.exe`, [
   '--expose-internals',
   `${app}\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js`,
   '--profile', 'advisor-sdk',
+  '--patch', ISOLATED_DECISION.patch,
 ], {
   cwd: process.env.USERPROFILE + '/.dsh/profiles/advisor-sdk',
   stdio: ['pipe', 'pipe', 'pipe'],

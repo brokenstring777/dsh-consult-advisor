@@ -17,7 +17,11 @@
  * 因此不需要重启，设置页与模型菜单会同时跟着变。
  */
 
-import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
+import {
+  resolveEffectiveMaxOutputTokensWithMeta,
+  resolveEffectiveReasoningEffort,
+  resolveRouteCapacity,
+} from './context-budget.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
 
 /** 命令名（不含斜杠）。 */
@@ -109,6 +113,34 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (strategyName === 'breakthrough' && finalReviewKnown && state.finalReview === false) {
     lines.push('Warning: breakthrough + finalReview=off has NO automatic fallback — the only trigger is the main model calling consult_advisor after a reminder. Enable finalReview or switch strategy (e.g. proactive).')
   }
+  // 显式独立复核（audit）只读提示：无登记时也显示可用性与用法；不登记、不派发、不改配置。
+  const auditPolicy = state.auditPolicy === 'off' ? 'off' : 'explicit'
+  const auditFamily = state.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
+  const auditRoute = typeof state.provider === 'string' && state.provider.trim() !== ''
+    && typeof state.model === 'string' && state.model.trim() !== ''
+    ? `${state.provider.trim()}/${state.model.trim()}`
+    : 'unset'
+  let auditAvailability = 'available'
+  let auditDetail = ''
+  if (state.enabled !== true) {
+    auditAvailability = 'unavailable'
+    auditDetail = 'advisor is off'
+  } else if (auditPolicy === 'off') {
+    auditAvailability = 'unavailable'
+    auditDetail = 'auditPolicy=off'
+  } else if (auditRoute === 'unset') {
+    auditAvailability = 'unavailable'
+    auditDetail = 'no advisor route configured'
+  } else if (auditFamily === 'require_verified_different') {
+    auditAvailability = 'blocked'
+    auditDetail = 'require_verified_different cannot be verified on this host; dispatch is refused as family_unverified'
+  }
+  const audit = state.auditStatus
+  const auditRegistrationState = audit && typeof audit.state === 'string' && audit.state !== '' ? audit.state : 'none'
+  const auditRegistration = auditRegistrationState === 'none'
+    ? 'none'
+    : (auditRegistrationState === 'closed' && audit.terminal ? `closed (${audit.terminal})` : auditRegistrationState)
+  lines.push(`Explicit audit: ${auditAvailability}${auditDetail !== '' ? ` (${auditDetail})` : ''} · auditPolicy=${auditPolicy} · route=${auditRoute} · lineage=${auditFamily} · usage: /advisor audit marks the next message · registration: ${auditRegistration}`)
   if (state.recentTurnNudges && typeof state.recentTurnNudges === 'object') {
     const r = state.recentTurnNudges
     const windowSize = Number.isSafeInteger(r.windowSize) ? r.windowSize : 20
@@ -224,6 +256,26 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (effectiveParts.length > 0) {
     lines.push(`Effective settings: ${effectiveParts.join(' · ')}`)
   }
+  // O4 推理强度生效态展示：默认留空明确标注走适配器默认，门禁回退时说明原因与声明档位。
+  const effortCapacity = state.routeCapacity
+    ?? (state.modelInfo !== undefined ? resolveRouteCapacity({ modelInfo: state.modelInfo }) : routeCapacity)
+  const effortMeta = state.effortResolution
+    ?? resolveEffectiveReasoningEffort({
+      configuredEffort: state.reasoningEffort,
+      routeCapacity: effortCapacity,
+    })
+  if (effortMeta.source === 'adapter_default') {
+    const modelDef = effortMeta.defaultEffort !== '' ? ` (model default: ${effortMeta.defaultEffort})` : ''
+    const decl = effortMeta.declaredEfforts.length > 0 ? ` · declared: ${effortMeta.declaredEfforts.join(', ')}` : ''
+    lines.push(`Effort: adapter default${modelDef}${decl}`)
+  } else if (effortMeta.source === 'configured') {
+    const note = effortMeta.reason === 'capabilities_undeclared' ? 'configured; model efforts undeclared' : 'configured'
+    lines.push(`Effort: ${effortMeta.effectiveEffort} (${note})`)
+  } else if (effortMeta.source === 'fallback_undeclared') {
+    lines.push(`Effort: adapter default (fallback-undeclared: configured "${effortMeta.configuredEffort}" not in [${effortMeta.declaredEfforts.join(', ')}])`)
+  } else if (effortMeta.source === 'fallback_unsupported') {
+    lines.push(`Effort: adapter default (fallback-unsupported: model does not support reasoning; configured "${effortMeta.configuredEffort}" omitted)`)
+  }
   if (budgetMeta !== undefined) {
     // 四项历史上限一次列全：每项给出当前值/来源、动态目标、绑定约束与移除指引。
     const dynamicTarget = budgetMeta.dynamicCandidate
@@ -247,7 +299,6 @@ export function renderAdvisorStatus(state, isDefault = true) {
   }
 
   const runtimeParts = []
-  const audit = state.auditStatus
   if (audit && typeof audit.state === 'string' && audit.state !== 'none') {
     if (audit.state === 'delivered') {
       runtimeParts.push(`audit=delivered (${audit.unresolved ?? 0}/${audit.riskCount ?? 0} unresolved)`)
@@ -273,20 +324,71 @@ export function renderAdvisorStatus(state, isDefault = true) {
   }
 
   const stats = state.stats
-  if (!stats || typeof stats.totalCalls !== 'number' || stats.totalCalls <= 0) return lines.join('\n')
-  const parts = [`${stats.totalCalls} call${stats.totalCalls > 1 ? 's' : ''} (${stats.okCalls ?? 0} ok, ${stats.failedCalls ?? 0} failed)`]
-  if (stats.proactiveCalls > 0) parts.push(`${stats.proactiveCalls} proactive`)
-  if (typeof stats.totalDurationMs === 'number' && stats.totalCalls > 0) {
-    parts.push(`avg ${formatDuration(stats.totalDurationMs / stats.totalCalls)}`)
+  const bucketHints = {
+    delivered: '',
+    no_concerns: '',
+    gated: 'nit-only filtered',
+    not_confirmed: 'confirm or check confirmBeforeSend',
+    blocked_content: 'check secretPolicy/redaction',
+    focus_too_long: 'shorten focus text',
+    budget_or_limit: 'check turn/session/day caps',
+    truncated: 'raise or remove maxOutputTokens',
+    empty_or_unparsable: 'retry or run /advisor test',
+    auth_or_quota: 'run /advisor test or switch route',
+    transient_or_failed: 'retry or check network/route',
+    blocked_other: '',
   }
-  if (stats.lastStatus) {
-    const lastMeta = [stats.lastVerdict, formatDuration(stats.lastDurationMs)].filter(Boolean).join(', ')
-    parts.push(`last: ${stats.lastStatus}${lastMeta ? ` (${lastMeta})` : ''}`)
+  const bucketParts = []
+  if (stats?.buckets && typeof stats.buckets === 'object') {
+    for (const [key, slot] of Object.entries(stats.buckets)) {
+      if (!slot || typeof slot.count !== 'number' || slot.count <= 0) continue
+      const ts = typeof slot.lastAt === 'number' && Number.isFinite(slot.lastAt) && slot.lastAt > 0
+        ? new Date(slot.lastAt).toISOString()
+        : ''
+      const hint = bucketHints[key] ?? ''
+      const meta = [ts ? `last ${ts}` : '', hint].filter(Boolean).join(' — ')
+      bucketParts.push(`${key} ${slot.count}${meta ? ` (${meta})` : ''}`)
+    }
   }
-  if (stats.hasUsage) {
-    parts.push(`tokens: ${stats.inputTokens} in / ${stats.outputTokens} out`)
+  const hasCalls = stats && typeof stats.totalCalls === 'number' && stats.totalCalls > 0
+  if (!hasCalls && bucketParts.length === 0) return lines.join('\n')
+  if (hasCalls) {
+    const parts = [`${stats.totalCalls} call${stats.totalCalls > 1 ? 's' : ''} (${stats.okCalls ?? 0} ok, ${stats.failedCalls ?? 0} failed)`]
+    if (stats.proactiveCalls > 0) parts.push(`${stats.proactiveCalls} proactive`)
+    if (typeof stats.totalDurationMs === 'number' && stats.totalCalls > 0) {
+      parts.push(`avg ${formatDuration(stats.totalDurationMs / stats.totalCalls)}`)
+    }
+    if (stats.lastStatus) {
+      const lastMeta = [stats.lastVerdict, formatDuration(stats.lastDurationMs)].filter(Boolean).join(', ')
+      parts.push(`last: ${stats.lastStatus}${lastMeta ? ` (${lastMeta})` : ''}`)
+    }
+    const unknownCalls = typeof stats.usageUnknownCalls === 'number' && Number.isFinite(stats.usageUnknownCalls) && stats.usageUnknownCalls > 0
+      ? Math.floor(stats.usageUnknownCalls)
+      : 0
+    const reportedCalls = Math.max(0, stats.totalCalls - unknownCalls)
+    const cacheRead = typeof stats.cacheReadTokens === 'number' && Number.isFinite(stats.cacheReadTokens) && stats.cacheReadTokens > 0
+      ? Math.floor(stats.cacheReadTokens)
+      : 0
+    const cacheWrite = typeof stats.cacheWriteTokens === 'number' && Number.isFinite(stats.cacheWriteTokens) && stats.cacheWriteTokens > 0
+      ? Math.floor(stats.cacheWriteTokens)
+      : 0
+    if (stats.hasUsage) {
+      const cachePart = cacheRead > 0 || cacheWrite > 0
+        ? `, cache ${cacheRead} read / ${cacheWrite} write`
+        : ''
+      const reportPart = ` (${reportedCalls}/${stats.totalCalls} calls reported${unknownCalls > 0 ? `, ${unknownCalls} unreported` : ''})`
+      parts.push(`tokens: ${stats.inputTokens} in / ${stats.outputTokens} out${cachePart}${reportPart}`)
+    } else if (unknownCalls > 0) {
+      parts.push(`tokens: unreported (0/${stats.totalCalls} calls reported, ${unknownCalls} unreported)`)
+    }
+    if (typeof stats.lastActivityAt === 'number' && Number.isFinite(stats.lastActivityAt) && stats.lastActivityAt > 0) {
+      parts.push(`last activity: ${new Date(stats.lastActivityAt).toISOString()}`)
+    }
+    lines.push(`Session stats: ${parts.join(' · ')}`)
   }
-  lines.push(`Session stats: ${parts.join(' · ')}`)
+  if (bucketParts.length > 0) {
+    lines.push(`Outcomes & drops: ${bucketParts.join(' · ')}`)
+  }
   return lines.join('\n')
 }
 
@@ -320,10 +422,16 @@ export function createAdvisorCommand(io) {
       const auditStatus = typeof sessionId === 'string' && typeof io.readAuditStatus === 'function'
         ? io.readAuditStatus(sessionId)
         : undefined
+      const activeProvider = session.provider || global.provider
+      const activeModel = session.model || global.model
+      const modelInfo = typeof io.readModelInfo === 'function' && activeProvider && activeModel
+        ? io.readModelInfo(activeProvider, activeModel)
+        : undefined
       const current = {
         enabled: global.enabled === true,
-        provider: session.provider || global.provider,
-        model: session.model || global.model,
+        provider: activeProvider,
+        model: activeModel,
+        modelInfo,
         route: global.route,
         strategy: global.strategy,
         reviewEverySteps: global.reviewEverySteps,
@@ -339,6 +447,9 @@ export function createAdvisorCommand(io) {
         finalReview: global.finalReview,
         finalReviewProactiveFallback: global.finalReviewProactiveFallback,
         auditPolicy: global.auditPolicy,
+        auditFamilyPolicy: global.auditFamilyPolicy,
+        auditDepth: global.auditDepth,
+        auditTemplate: global.auditTemplate,
         fallbackRoute: global.fallbackRoute,
         strictPhaseContract: global.strictPhaseContract,
         reasoningEffort: global.reasoningEffort,

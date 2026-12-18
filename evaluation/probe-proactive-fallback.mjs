@@ -21,6 +21,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { createIsolatedDecisionOverlay } from './isolated-decision-log.mjs'
+
+const ISOLATED_DECISION = createIsolatedDecisionOverlay('probe-proactive-fallback')
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -58,6 +61,7 @@ const child = spawn(`${app}\\DeepSeek Harness.exe`, [
   `${app}\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js`,
   '--profile', PROFILE,
   '--patch', PATCH,
+  '--patch', ISOLATED_DECISION.patch,
 ], {
   cwd: join(dshHome, 'profiles', PROFILE),
   stdio: ['pipe', 'pipe', 'pipe'],

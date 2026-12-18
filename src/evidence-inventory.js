@@ -790,17 +790,11 @@ function allocateMessages(sanitizedMessages, inventory, maxBytes, options) {
     }
   }
 
-  // `compact` 模式或 `economy` 策略先做可选历史去重与压缩（与旧 compact 行为保持一致）。
-  if (!isAudit && (contextMode === 'compact' || strategy === 'economy')) {
-    applyDuplicateCollapse()
-    applyOptionalCompaction(strategy === 'economy')
-  }
-
   const totalCostOf = indices => indices.reduce((sum, idx) => sum + messageSerializedCost(working[idx]), 0)
   const hasOverHardCap = () => working.some(m => messageSerializedCost(m) > HARD_MAX_SINGLE_ITEM_BYTES)
   const allIndices = list.map((_, i) => i)
 
-  // --- 快路径：全量直接装得下（且无单项超过硬天花板） ---
+  // --- 第一步（快路径，预算优先保真 P0-05A.1）：全量直接装得下且无单项超硬天花板时，原样保留不抢跑压缩 ---
   if (totalCostOf(allIndices) <= budget && !hasOverHardCap()) {
     const itemDelivery = new Map()
     let requiredCoveredCount = 0
@@ -842,7 +836,53 @@ function allocateMessages(sanitizedMessages, inventory, maxBytes, options) {
     }
   }
 
-  // --- 第二步：超总预算时，优先去重与压缩可选历史（不动必要项与 audit 包） ---
+  // --- 第二步：仅在超出总预算或触发单项硬天花板时，才按模式执行去重与可选历史压缩（不动必要项与 audit 包） ---
+  if (!isAudit && (contextMode === 'compact' || strategy === 'economy')) {
+    applyDuplicateCollapse()
+    applyOptionalCompaction(strategy === 'economy')
+    if (totalCostOf(allIndices) <= budget && !hasOverHardCap()) {
+      const itemDelivery = new Map()
+      let requiredCoveredCount = 0
+      const requiredIncompleteRefs = []
+      for (const item of inventory.items) {
+        const msg = working[item.index]
+        const intact = item.availability === 'complete'
+          && msg.clipped !== true
+          && msg.compacted !== true
+          && msg.deduplicated !== true
+        itemDelivery.set(item.index, {
+          id: item.id,
+          kept: true,
+          complete: intact,
+          contentSentBytes: utf8Bytes(String(msg.content ?? '')),
+          argsSentBytes: utf8Bytes(typeof msg.args === 'string' ? msg.args : ''),
+        })
+        if (item.required) {
+          if (intact) requiredCoveredCount += 1
+          else requiredIncompleteRefs.push(item.id)
+        }
+      }
+      return {
+        trim: {
+          messages: working,
+          omitted: 0,
+          truncated: false,
+          images: collectImages(working),
+        },
+        workingMessages: working,
+        keptIndices: new Set(allIndices),
+        omittedIndices: new Set(),
+        compactedOptionalCount,
+        deduplicatedCount,
+        requiredCoveredCount,
+        requiredIncompleteRefs,
+        needsChunking: false,
+        itemDelivery,
+      }
+    }
+  }
+
+  // --- 第三步：非 compact/economy 超预算时，再做去重与可选历史压缩 ---
   if (!isAudit) {
     applyDuplicateCollapse()
     if (totalCostOf(allIndices) > budget) {

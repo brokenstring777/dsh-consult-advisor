@@ -37,7 +37,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, normalize } from 'node:path'
+import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { DISPOSITIONS, RESPONSE } from './adoption.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
@@ -653,6 +653,32 @@ export function decisionsPath() {
 }
 
 /**
+ * 测试/合成隔离守卫：在测试运行或显式隔离会话中，拒绝写入用户的真实全局决策日志。
+ *
+ * 背景：node --test 的受限样例、合成 DSH 进程曾把测试记录写进 `~/.dsh/consult-advisor/decisions.jsonl`，
+ * 污染真实观察数据与日预算账本。这里在写入器创建时 fail-closed：
+ *   - 触发条件：存在 `NODE_TEST_CONTEXT`（node --test 子进程）或 `DSH_ADVISOR_ISOLATION=1`；
+ *   - 命中条件：解析后的日志路径等于真实用户的全局日志路径（取 `homedir()/.dsh` 与
+ *     `DSH_ADVISOR_REAL_HOME` 两个候选）；
+ *   - 动作：直接抛错，不做静默吞掉——测试变红比污染生产日志更安全。
+ * 生产运行不会设置这些环境变量，守卫不生效。
+ * @param {string} file 解析后的日志文件路径。
+ */
+function refuseGlobalLogUnderIsolation(file) {
+  const isolated = (typeof process.env.NODE_TEST_CONTEXT === 'string' && process.env.NODE_TEST_CONTEXT !== '')
+    || process.env.DSH_ADVISOR_ISOLATION === '1'
+  if (!isolated) return
+  const candidates = [join(homedir(), '.dsh', 'consult-advisor', LOG_NAME)]
+  const realHome = typeof process.env.DSH_ADVISOR_REAL_HOME === 'string' ? process.env.DSH_ADVISOR_REAL_HOME.trim() : ''
+  if (realHome !== '') candidates.push(join(realHome, 'consult-advisor', LOG_NAME))
+  const target = resolve(file)
+  const hit = candidates.some(candidate => resolve(candidate).toLowerCase() === target.toLowerCase())
+  if (hit) {
+    throw new Error(`consult-advisor isolation guard: refusing to write the global decision log (${target}) from a test or synthetic run`)
+  }
+}
+
+/**
  * 建议正文的短哈希（SHA-256 前 12 位十六进制）。
  *
  * 只用于「同一段建议是否重复出现」这类判断，不用于任何需要还原正文的场合。
@@ -736,6 +762,7 @@ function rotate(file, maxFiles) {
 export function createDecisionLog(options = {}) {
   const enabled = options.enabled !== false
   const file = typeof options.path === 'string' && options.path !== '' ? options.path : decisionsPath()
+  if (enabled) refuseGlobalLogUnderIsolation(file)
   const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : 1024 * 1024
   const maxFiles = Number.isFinite(options.maxFiles) && options.maxFiles > 0 ? Math.floor(options.maxFiles) : 3
   const now = typeof options.now === 'function' ? options.now : () => Date.now()

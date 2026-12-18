@@ -38,9 +38,9 @@ function failureSignal(stuck) {
 
 // 卡住提醒的内部强度上限（不新增配置项）：同一签名首次 + 冷却 4 步后至多重提醒一次，
 // 单回合所有签名合计至多 3 次，避免签名变化绕过单签名上限或无限催促。
-const NUDGE_MAX_PER_SIGNATURE = 2
-const NUDGE_MAX_PER_TURN = 3
-const NUDGE_REPEAT_COOLDOWN_STEPS = 4
+export const NUDGE_MAX_PER_SIGNATURE = 2
+export const NUDGE_MAX_PER_TURN = 3
+export const NUDGE_REPEAT_COOLDOWN_STEPS = 4
 const freshNudgeBudget = () => ({ total: 0, bySignature: {} })
 const nudgeSignatureKey = signature => (
   typeof signature === 'string' && signature !== '' ? signature : JSON.stringify(signature ?? null)
@@ -325,6 +325,83 @@ export function createRuntime(options = {}) {
   // 按 sessionId 累计轻量顾问调用统计（仅元数据，不含任何正文）。
   const sessionStats = new Map()
   const MAX_STATS_SESSIONS = 500
+  const BUCKET_KEYS = Object.freeze([
+    'delivered',
+    'no_concerns',
+    'gated',
+    'not_confirmed',
+    'blocked_content',
+    'focus_too_long',
+    'budget_or_limit',
+    'truncated',
+    'empty_or_unparsable',
+    'auth_or_quota',
+    'transient_or_failed',
+    'blocked_other',
+  ])
+  const emptyBuckets = () => Object.fromEntries(BUCKET_KEYS.map(key => [key, { count: 0, lastAt: 0 }]))
+  const cloneBuckets = buckets => Object.fromEntries(
+    BUCKET_KEYS.map(key => {
+      const item = buckets?.[key]
+      return [key, { count: item?.count ?? 0, lastAt: item?.lastAt ?? 0 }]
+    }),
+  )
+  const classifyStatBucket = (entry, outcome, dispatched) => {
+    const status = typeof entry?.status === 'string' ? entry.status : ''
+    const reason = typeof entry?.reason === 'string' ? entry.reason : ''
+    const failureKind = typeof entry?.failureKind === 'string' ? entry.failureKind : ''
+    if (!dispatched) {
+      if (reason === 'focus_too_long') return 'focus_too_long'
+      if (status === 'blocked_content') return 'blocked_content'
+      if (status === 'not_confirmed') return 'not_confirmed'
+      if (status === 'turn_limit' || status === 'busy' || /budget|limit|concurrent/i.test(reason)) return 'budget_or_limit'
+      return 'blocked_other'
+    }
+    if (outcome === 'no_concerns' || entry?.finalOutcome === 'no_concerns') return 'no_concerns'
+    if (outcome === 'gated' || entry?.finalOutcome === 'gated' || entry?.severity?.gated === true || reason === 'severity_gated') {
+      return 'gated'
+    }
+    if (status === 'ok') {
+      if (outcome === 'audit_incomplete') return 'empty_or_unparsable'
+      const hasOutputTrunc = entry?.outputTruncation != null
+        || entry?.outputDiagnostics?.truncated === true
+        || (Array.isArray(entry?.partialReasons) && entry.partialReasons.some(r => r === 'output_truncated' || r === 'collection_limit'))
+      return hasOutputTrunc ? 'truncated' : 'delivered'
+    }
+    if (status === 'blocked_content') return 'blocked_content'
+    if (status === 'not_confirmed') return 'not_confirmed'
+    if (status === 'empty' || status === 'unparsable' || status === 'invalid_output'
+      || failureKind === 'empty_response' || failureKind === 'unparsable'
+      || /empty|unparsable|parse|invalid_output/i.test(reason)) {
+      return 'empty_or_unparsable'
+    }
+    if (failureKind === 'auth' || failureKind === 'rate_limit' || failureKind === 'quota'
+      || /401|403|429|auth|quota|rate_limit|credit/i.test(reason)) {
+      return 'auth_or_quota'
+    }
+    return 'transient_or_failed'
+  }
+  const recordBucket = (stat, bucketKey, at) => {
+    if (!stat.buckets) stat.buckets = emptyBuckets()
+    const slot = stat.buckets[bucketKey]
+    if (slot) {
+      slot.count += 1
+      slot.lastAt = at
+    }
+    stat.lastActivityAt = at
+  }
+  const getOrCreateSessionStat = sessionId => {
+    let stat = sessionStats.get(sessionId)
+    if (!stat) {
+      if (sessionStats.size >= MAX_STATS_SESSIONS) {
+        const oldest = sessionStats.keys().next().value
+        if (oldest !== undefined) sessionStats.delete(oldest)
+      }
+      stat = emptyStats()
+      sessionStats.set(sessionId, stat)
+    }
+    return stat
+  }
   const emptyStats = () => ({
     totalCalls: 0,
     okCalls: 0,
@@ -350,6 +427,9 @@ export function createRuntime(options = {}) {
     lastStatus: '',
     lastVerdict: undefined,
     lastDurationMs: undefined,
+    lastActivityAt: 0,
+    // O3 纯内存态丢弃/拦截/静默分桶（不扩大决策日志落盘）。
+    buckets: emptyBuckets(),
     // 主模型侧（metered）用量：与顾问侧（订阅配额）分开记账，单位不同不能相加。
     mainCalls: 0,
     mainBilledInputTokens: 0,
@@ -1315,6 +1395,15 @@ export function createRuntime(options = {}) {
         }
       }
       if (dispatched) applyStatEntry(globalStat, entry)
+      // O3 纯内存分桶：无论是否实际派发，逻辑终态均记入内存分桶（physicalOnly 重试不重复计桶）。
+      if (!physicalOnly) {
+        const at = now()
+        const bucketKey = classifyStatBucket(entry, outcome, dispatched)
+        recordBucket(globalStat, bucketKey, at)
+        if (typeof sessionId === 'string' && sessionId.length > 0) {
+          recordBucket(getOrCreateSessionStat(sessionId), bucketKey, at)
+        }
+      }
       // 用量走统一口径（四桶 + 可选 total）；宿主没报时按**未知**单列，不记 0。
       const usage = normalizeUsage(entry.usage)
       // 失败/截断终态也必须有可机读的覆盖与截断字段：覆盖未取到写显式 null + 原因，
@@ -1373,15 +1462,7 @@ export function createRuntime(options = {}) {
       })
       if (!dispatched) return id ?? ''
       if (typeof sessionId !== 'string' || sessionId.length === 0) return id ?? ''
-      let stat = sessionStats.get(sessionId)
-      if (!stat) {
-        if (sessionStats.size >= MAX_STATS_SESSIONS) {
-          const oldest = sessionStats.keys().next().value
-          if (oldest !== undefined) sessionStats.delete(oldest)
-        }
-        stat = emptyStats()
-        sessionStats.set(sessionId, stat)
-      }
+      const stat = getOrCreateSessionStat(sessionId)
       applyStatEntry(stat, entry)
       return id ?? ''
     },
@@ -1483,7 +1564,14 @@ export function createRuntime(options = {}) {
       // 主模型用量与顾问调用次数互相独立：主模型每一轮都在花 token，哪怕
       // 这一轮没有问过顾问。所以任何一边有数据都要能读出来。
       if (stat === undefined && main === undefined && budget === undefined) return undefined
-      return { ...(stat ?? emptyStats()), ...(main ?? {}), ...(budget === undefined ? {} : { budget }), activeRequests: runtime.activeRequestStats(sessionId).filter(item => item.outcome === 'pending') }
+      const base = stat ?? emptyStats()
+      return {
+        ...base,
+        buckets: cloneBuckets(base.buckets),
+        ...(main ?? {}),
+        ...(budget === undefined ? {} : { budget }),
+        activeRequests: runtime.activeRequestStats(sessionId).filter(item => item.outcome === 'pending'),
+      }
     },
 
     /**
@@ -1503,6 +1591,7 @@ export function createRuntime(options = {}) {
       const budget = insights?.budget?.snapshot?.()
       return {
         ...globalStat,
+        buckets: cloneBuckets(globalStat.buckets),
         ...sumMainFolders(),
         sessionCount: sessionStats.size,
         activeRequests: runtime.activeRequestStats().filter(item => item.outcome === 'pending'),

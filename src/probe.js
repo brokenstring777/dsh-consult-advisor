@@ -330,7 +330,7 @@ export function registerProbeRoute(ctx, readConfig, options = {}) {
  * 仅返回元数据（调用次数、成败、耗时、累计 token 与最近状态），绝不返回任何正文。
  * @param {object} ctx 宿主上下文。
  * @param {{globalStats?: () => object, statsOf?: (sessionId: string) => object|undefined}} runtime 运行时对象。
- * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number}} [options] 限流参数（默认每分钟 120 次）。
+ * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number, auditSummary?: () => object}} [options] 限流参数（默认每分钟 120 次）；auditSummary 为只读登记状态汇总。
  * @returns {() => void} 清理函数。
  */
 export function registerStatsRoute(ctx, runtime, options = {}) {
@@ -381,9 +381,12 @@ export function registerStatsRoute(ctx, runtime, options = {}) {
           const session = sessionId !== '' && typeof runtime?.statsOf === 'function'
             ? runtime.statsOf(sessionId)
             : undefined
+          const auditRegistration = typeof options?.auditSummary === 'function' ? options.auditSummary() : undefined
           sendJson(res, 200, {
             ok: true,
-            global,
+            global: auditRegistration === undefined || global === null || typeof global !== 'object'
+              ? global
+              : { ...global, auditRegistration },
             ...(session === undefined ? {} : { session }),
           })
         },

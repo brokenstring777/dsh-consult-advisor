@@ -19,6 +19,9 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { answerLiveQuestion, requireInteractiveConsent } from './live-consent.mjs'
+import { createIsolatedDecisionOverlay } from './isolated-decision-log.mjs'
+
+const ISOLATED_DECISION = createIsolatedDecisionOverlay('eval-v3')
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -170,6 +173,7 @@ const child = spawn(`${app}\\DeepSeek Harness.exe`, [
   '--expose-internals',
   `${app}\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js`,
   '--profile', 'advisor-sdk',
+  '--patch', ISOLATED_DECISION.patch,
 ], {
   cwd: join(dshHome, 'profiles', 'advisor-sdk'),
   stdio: ['pipe', 'pipe', 'pipe'],

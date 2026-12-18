@@ -112,7 +112,13 @@ export function extractDefaultMaxTokens(source) {
  */
 export function extractReasoningMetadata(source) {
   if (source === null || typeof source !== 'object') {
-    return { supportsReasoning: false, supportsOff: false, defaultReasoningEffort: '' }
+    return {
+      supportsReasoning: false,
+      supportsOff: false,
+      defaultReasoningEffort: '',
+      supportedEfforts: Object.freeze([]),
+      reasoningExplicitlyUnsupported: false,
+    }
   }
   const defaultEffort = typeof source.reasoning?.defaultEffort === 'string'
     ? source.reasoning.defaultEffort.trim().toLowerCase()
@@ -122,8 +128,9 @@ export function extractReasoningMetadata(source) {
       .map(entry => (typeof entry === 'string' ? entry.trim().toLowerCase() : (typeof entry?.id === 'string' ? entry.id.trim().toLowerCase() : '')))
       .filter(Boolean)
     : []
-  const hasActiveEffort = efforts.some(id => id !== 'off' && id !== 'none')
-  const supportsOff = efforts.some(id => id === 'off' || id === 'none')
+  const uniqueEfforts = Object.freeze([...new Set(efforts)])
+  const hasActiveEffort = uniqueEfforts.some(id => id !== 'off' && id !== 'none')
+  const supportsOff = uniqueEfforts.some(id => id === 'off' || id === 'none')
     || defaultEffort === 'off'
     || defaultEffort === 'none'
   const supportsReasoning = source.supportsThinking === true
@@ -133,10 +140,17 @@ export function extractReasoningMetadata(source) {
     || source.capabilities?.thinking === true
     || hasActiveEffort
     || (defaultEffort !== '' && defaultEffort !== 'off' && defaultEffort !== 'none')
+  const explicitlyUnsupported = source.supportsThinking === false
+    || source.reasoning === false
+    || source.thinking === false
+    || source.capabilities?.reasoning === false
+    || source.capabilities?.thinking === false
   return {
     supportsReasoning,
     supportsOff,
     defaultReasoningEffort: defaultEffort,
+    supportedEfforts: uniqueEfforts,
+    reasoningExplicitlyUnsupported: !supportsReasoning && explicitlyUnsupported,
   }
 }
 
@@ -174,6 +188,11 @@ export function resolveRouteCapacity(input = {}) {
   const supportsReasoning = routeReasoning.supportsReasoning || catalogReasoning.supportsReasoning
   const supportsOff = routeReasoning.supportsOff || catalogReasoning.supportsOff
   const defaultReasoningEffort = routeReasoning.defaultReasoningEffort || catalogReasoning.defaultReasoningEffort
+  const supportedEfforts = routeReasoning.supportedEfforts.length > 0
+    ? routeReasoning.supportedEfforts
+    : catalogReasoning.supportedEfforts
+  const reasoningExplicitlyUnsupported = !supportsReasoning
+    && (routeReasoning.reasoningExplicitlyUnsupported || catalogReasoning.reasoningExplicitlyUnsupported)
   return Object.freeze({
     contextWindow,
     maxOutputTokens,
@@ -183,6 +202,80 @@ export function resolveRouteCapacity(input = {}) {
     supportsReasoning,
     supportsOff,
     defaultReasoningEffort,
+    supportedEfforts,
+    reasoningExplicitlyUnsupported,
+  })
+}
+
+/**
+ * 发包前 `reasoningEffort` 能力门禁（O4）：
+ * - 默认留空（`''`）始终走适配器默认深度，绝不降为最小声明档；
+ * - 显式配置档位若在模型声明 `supportedEfforts` 内则透传；不在声明列表内则安全回退为空并注明原因；
+ * - 模型明确声明不支持思考（`reasoning: false` / `supportsThinking: false`）时省略并注明原因；
+ * - 目录缺失能力声明时保守透传用户显式值，避免误剥离。
+ * @param {{configuredEffort?: string, routeCapacity?: object}} [input]
+ * @returns {{
+ *   effectiveEffort: string,
+ *   configuredEffort: string,
+ *   source: 'adapter_default'|'configured'|'fallback_undeclared'|'fallback_unsupported',
+ *   reason?: string,
+ *   defaultEffort: string,
+ *   declaredEfforts: readonly string[],
+ * }}
+ */
+export function resolveEffectiveReasoningEffort({ configuredEffort, routeCapacity } = {}) {
+  const configured = typeof configuredEffort === 'string' ? configuredEffort.trim().toLowerCase() : ''
+  const declaredEfforts = Array.isArray(routeCapacity?.supportedEfforts)
+    ? Object.freeze([...routeCapacity.supportedEfforts])
+    : Object.freeze([])
+  const defaultEffort = typeof routeCapacity?.defaultReasoningEffort === 'string'
+    ? routeCapacity.defaultReasoningEffort.trim().toLowerCase()
+    : ''
+  if (configured === '') {
+    return Object.freeze({
+      effectiveEffort: '',
+      configuredEffort: '',
+      source: 'adapter_default',
+      defaultEffort,
+      declaredEfforts,
+    })
+  }
+  if (declaredEfforts.length > 0) {
+    if (declaredEfforts.includes(configured)) {
+      return Object.freeze({
+        effectiveEffort: configured,
+        configuredEffort: configured,
+        source: 'configured',
+        defaultEffort,
+        declaredEfforts,
+      })
+    }
+    return Object.freeze({
+      effectiveEffort: '',
+      configuredEffort: configured,
+      source: 'fallback_undeclared',
+      reason: 'effort_not_in_declared_list',
+      defaultEffort,
+      declaredEfforts,
+    })
+  }
+  if (routeCapacity?.reasoningExplicitlyUnsupported === true) {
+    return Object.freeze({
+      effectiveEffort: '',
+      configuredEffort: configured,
+      source: 'fallback_unsupported',
+      reason: 'model_does_not_support_reasoning',
+      defaultEffort,
+      declaredEfforts,
+    })
+  }
+  return Object.freeze({
+    effectiveEffort: configured,
+    configuredEffort: configured,
+    source: 'configured',
+    reason: 'capabilities_undeclared',
+    defaultEffort,
+    declaredEfforts,
   })
 }
 

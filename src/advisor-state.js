@@ -450,6 +450,28 @@ export function createAuditState(options = {}) {
       return records.get(keyOf(sessionId))
     },
 
+    /**
+     * 只读登记状态汇总（供设置页 `/stats` 展示，不改变任何登记/认领逻辑）。
+     *
+     * `pending` 为已标记、等待下一条人工消息；已过期的 pending 按 terminal 归入
+     * `closed` 且不计入 `active`。`active` 是仍需用户关注的登记数。
+     * @returns {{active: number, pending: number, armed: number, inFlight: number, delivered: number, closed: number, sessions: number}}
+     */
+    registrationSummary() {
+      const counts = { pending: 0, armed: 0, inFlight: 0, delivered: 0, closed: 0 }
+      for (const current of records.values()) {
+        if (current.state === 'pending') {
+          if (expired(current)) counts.closed += 1
+          else counts.pending += 1
+        } else if (current.state === 'armed') counts.armed += 1
+        else if (current.state === 'in_flight') counts.inFlight += 1
+        else if (current.state === 'delivered') counts.delivered += 1
+        else counts.closed += 1
+      }
+      const active = counts.pending + counts.armed + counts.inFlight + counts.delivered
+      return { active, ...counts, sessions: records.size }
+    },
+
     dispose() {
       records.clear()
       ownedTurns.clear()

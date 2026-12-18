@@ -67,6 +67,19 @@ window.__ModuleLoader__.load({
         recentTurnsUnavailable: '近 20 回合提醒计数暂不可用（可点击下方刷新重试）',
         routeConflictWarn: '配置冲突：route「{route}」与 provider/model 不一致，route 已被忽略；实际生效路由为 {effective}。请移除旧 route 字段或与 provider/model 对齐。',
         effectiveRouteLabel: '实际生效路由：{route}',
+        auditEntryLabel: '显式独立复核',
+        auditEntryAvailable: '可用',
+        auditEntryUnavailable: '不可用',
+        auditEntryBlocked: '受限（谱系无法核实，不外发）',
+        auditEntryUsage: '用法：/advisor audit 作用于下一条消息',
+        auditEntryReasonAdvisorOff: '顾问总开关已关闭',
+        auditEntryReasonPolicyOff: 'auditPolicy=off',
+        auditEntryReasonNoRoute: '未配置顾问路由',
+        auditEntryRegNone: '当前无登记',
+        auditEntryRegActive: '已登记 {active} 条（待用 {pending} · 已认领 {armed} · 在途 {inFlight} · 已交付待回执 {delivered}）',
+        auditEntryRegLoading: '读取中…',
+        auditEntryRegUnavailable: '不可用（统计接口未返回）',
+        auditEntryLine: '显式独立复核：{state}{reason} · auditPolicy={policy} · 路由={route} · 谱系策略={lineage} · {usage} · 当前登记状态：{registration}',
         reviewRowTitle: '顾问审阅建议',
         reviewRowPartialTitle: '顾问审阅建议（审阅不完整）',
         reviewRowFailedTitle: '顾问本轮未给出意见',
@@ -282,6 +295,19 @@ window.__ModuleLoader__.load({
         recentTurnsUnavailable: 'Reminder counts for the last 20 turns are unavailable (refresh below to retry)',
         routeConflictWarn: 'Config conflict: route "{route}" disagrees with provider/model, so route is ignored; the effective route is {effective}. Remove the stale route field or align it with provider/model.',
         effectiveRouteLabel: 'Effective route: {route}',
+        auditEntryLabel: 'Explicit independent audit',
+        auditEntryAvailable: 'available',
+        auditEntryUnavailable: 'unavailable',
+        auditEntryBlocked: 'blocked (lineage cannot be verified; nothing is sent)',
+        auditEntryUsage: 'usage: /advisor audit applies to the next message',
+        auditEntryReasonAdvisorOff: 'advisor master switch is off',
+        auditEntryReasonPolicyOff: 'auditPolicy=off',
+        auditEntryReasonNoRoute: 'no advisor route configured',
+        auditEntryRegNone: 'no current registration',
+        auditEntryRegActive: '{active} registered (pending {pending} · claimed {armed} · in flight {inFlight} · delivered awaiting receipts {delivered})',
+        auditEntryRegLoading: 'loading…',
+        auditEntryRegUnavailable: 'unavailable (stats endpoint did not return it)',
+        auditEntryLine: 'Explicit independent audit: {state}{reason} · auditPolicy={policy} · route={route} · lineage policy={lineage} · {usage} · current registration: {registration}',
         reviewRowTitle: 'Advisor review',
         reviewRowPartialTitle: 'Advisor review (incomplete)',
         reviewRowFailedTitle: 'Advisor gave no advice this turn',
@@ -1437,7 +1463,6 @@ window.__ModuleLoader__.load({
         var maxOutboundImageBytes = normalizeImageBytes(value.maxOutboundImageBytes)
         // 摘要档根本不外发图片（图片挂在用户/助手消息上），所以这里的三个控件无效。
         var imagesMoot = privacyTier === 'summary'
-
         var catalogState = useState({ status: 'loading', groups: [], error: undefined })
         var catalog = catalogState[0]
         var setCatalog = catalogState[1]
@@ -1479,6 +1504,51 @@ window.__ModuleLoader__.load({
         var statsStateHook = useState({ status: 'idle', data: null })
         var statsState = statsStateHook[0]
         var setStatsState = statsStateHook[1]
+
+        // 显式独立复核（audit）只读可见性：只读表单/统计快照，不登记、不改变登记逻辑。
+        var auditPolicy = value.auditPolicy === 'off' ? 'off' : 'explicit'
+        var auditFamilyPolicy = value.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
+        var auditRouteValue = (provider !== '' && model !== '') ? (provider + '/' + model) : t.auditEntryReasonNoRoute
+        var auditEntryState = t.auditEntryAvailable
+        var auditEntryReason = ''
+        if (!enabled) {
+          auditEntryState = t.auditEntryUnavailable
+          auditEntryReason = t.auditEntryReasonAdvisorOff
+        } else if (auditPolicy === 'off') {
+          auditEntryState = t.auditEntryUnavailable
+          auditEntryReason = t.auditEntryReasonPolicyOff
+        } else if (provider === '' || model === '') {
+          auditEntryState = t.auditEntryUnavailable
+          auditEntryReason = t.auditEntryReasonNoRoute
+        } else if (auditFamilyPolicy === 'require_verified_different') {
+          auditEntryState = t.auditEntryBlocked
+        }
+        var auditEntryRegistration = t.auditEntryRegLoading
+        if (statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object') {
+          var auditReg = statsState.data.auditRegistration
+          if (auditReg && typeof auditReg === 'object' && typeof auditReg.active === 'number') {
+            auditEntryRegistration = auditReg.active > 0
+              ? t.auditEntryRegActive
+                .replace('{active}', String(auditReg.active || 0))
+                .replace('{pending}', String(auditReg.pending || 0))
+                .replace('{armed}', String(auditReg.armed || 0))
+                .replace('{inFlight}', String(auditReg.inFlight || 0))
+                .replace('{delivered}', String(auditReg.delivered || 0))
+              : t.auditEntryRegNone
+          } else {
+            auditEntryRegistration = t.auditEntryRegUnavailable
+          }
+        } else if (statsState.status === 'unavailable') {
+          auditEntryRegistration = t.auditEntryRegUnavailable
+        }
+        var auditEntryLine = t.auditEntryLine
+          .replace('{state}', auditEntryState)
+          .replace('{reason}', auditEntryReason !== '' ? '（' + auditEntryReason + '）' : '')
+          .replace('{policy}', auditPolicy)
+          .replace('{route}', auditRouteValue)
+          .replace('{lineage}', auditFamilyPolicy)
+          .replace('{usage}', t.auditEntryUsage)
+          .replace('{registration}', auditEntryRegistration)
 
         useEffect(function () {
           if (!remoteReady || statsState.status !== 'ready' || !statsState.data || !Array.isArray(statsState.data.activeRequests) || statsState.data.activeRequests.length === 0) return
@@ -1809,6 +1879,7 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'ca-error', 'data-route-conflict': 'true' },
               t.routeConflictWarn.replace('{route}', rawRouteField).replace('{effective}', provider + '/' + model))
             : (hasModel ? h('div', { className: 'ca-hint', 'data-effective-route': 'true' }, t.effectiveRouteLabel.replace('{route}', provider + '/' + model)) : null),
+          h('div', { className: 'ca-hint', 'data-audit-entry': 'true', 'data-audit-available': auditEntryState === t.auditEntryAvailable ? 'true' : 'false' }, auditEntryLine),
           h('div', { className: 'ca-hint', 'data-recent-turns': 'true' }, (function () {
             if (statsState.status === 'loading' || statsState.status === 'idle') return t.recentTurnsLoading
             var recent = statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object' ? statsState.data.recentTurns : null
