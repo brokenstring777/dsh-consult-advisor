@@ -33,15 +33,14 @@
 
 import { randomUUID } from 'node:crypto'
 
-import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
-import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
-import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { classifyTurnDelivery } from './delivery.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { FINAL_EVIDENCE_CHECK, REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
@@ -299,7 +298,8 @@ export function createFinalReviewHook(deps) {
       return
     }
     if (signal?.aborted) return
-    const config = readConfig()
+    const sessionId = agent.session.id
+    const config = readConfig(sessionId)
     if (!config.enabled) return
     // proactive（定时巡检）模式的早停兜底：回合没走到巡检步数就收尾时，
     // 补一次收尾审阅。否则短回合一次顾问都碰不到（实机 T4 flash-proactive
@@ -308,7 +308,6 @@ export function createFinalReviewHook(deps) {
     if (config.finalReview !== true && !proactiveFallback) return
     if (!isNativeTopLevel(agent)) return
     if (!isPilotPreset(resolvePresetId(ctx, agent), config)) return
-    const sessionId = agent.session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
     if (inFlight.has(sessionId)) return
 
@@ -426,7 +425,7 @@ export function createFinalReviewHook(deps) {
         runtime,
         agent,
         session: agent.session,
-        readConfig,
+        readConfig: () => readConfig(sessionId),
         readRoute: () => routeOf(sessionId),
         signals: signal === undefined ? [] : [signal],
         timeoutMs: config.finalReviewTimeoutMs,
@@ -463,16 +462,7 @@ export function createFinalReviewHook(deps) {
         },
         turn,
       }
-      const lookupModelCapacity = async targetRoute => {
-        let modelInfo
-        try {
-          modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
-        } catch {
-          modelInfo = undefined
-        }
-        return resolveRouteCapacity({ modelInfo, config })
-      }
-      const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const primaryCapacity = await lookupRouteCapacity(ctx, routeInfo, config, guard.signal)
       const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
         routeCapacity,
@@ -606,7 +596,7 @@ export function createFinalReviewHook(deps) {
           return
         }
         const replanForRoute = createRouteReplanner({
-          lookupCapacity: lookupModelCapacity,
+          lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
           config,
           channel: 'finalReview',
           primaryOutbound: effectiveOutbound,
@@ -616,7 +606,7 @@ export function createFinalReviewHook(deps) {
           rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
         })
         const prepared = await prepareDispatch(ctx, {
-          agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
+          agent, config, readConfig: () => readConfig(sessionId), route: routeInfo, readRoute: () => routeOf(sessionId),
           mainModel, outbound: effectiveOutbound, maxOutputTokens: effectiveMaxOutputTokens, signal: guard.signal, versionCheck: guard.check,
           replanForRoute,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
@@ -626,8 +616,8 @@ export function createFinalReviewHook(deps) {
               sessionId,
               bytes: payload?.bytes,
               maxTokens: payload?.maxTokens,
-              maxConcurrent: readConfig().maxConcurrentPerProfile,
-              ttlMs: (readConfig().finalReviewTimeoutMs ?? 300000) + 60_000,
+              maxConcurrent: readConfig(sessionId).maxConcurrentPerProfile,
+              ttlMs: (readConfig(sessionId).finalReviewTimeoutMs ?? 300000) + 60_000,
             })
             : { ok: true }),
           renewReservation: handle => { runtime.renewDispatch?.(handle) },

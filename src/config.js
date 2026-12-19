@@ -165,6 +165,37 @@ export const DEFAULTS = Object.freeze({
   stuckTestFailuresThreshold: 2,
 })
 
+/**
+ * O6 公开配置面：只有这里列出的键是用户可理解的活跃配置。
+ *
+ * `DEFAULTS` 保留全部 71 个历史键用于兼容读取与冻结守卫，不在公开界面展示；
+ * 主区 16 项默认展开，高级 9 项折叠，部署 3 项仅维护者文档说明。
+ */
+export const CONFIG_GROUPS = Object.freeze({
+  main: Object.freeze([
+    'enabled', 'route', 'reasoningEffort', 'strategy', 'finalReview', 'reviewEverySteps',
+    'scope', 'mainModels', 'confirmBeforeSend', 'privacyTier', 'redactBeforeSend',
+    'secretPolicy', 'outboundImagesEnabled', 'budgetMaxCallsPerSession',
+    'budgetMaxCallsPerDay', 'decisionLogEnabled',
+  ]),
+  advanced: Object.freeze([
+    'auditPolicy', 'auditFamilyPolicy', 'fallbackRoute', 'modelContextWindow',
+    'contextStrategy', 'maxOutboundImages', 'maxOutboundImageBytes',
+    'budgetMaxTokensPerSession', 'budgetMaxTokensPerDay',
+  ]),
+  deployment: Object.freeze(['pilotPreset', 'routeTransport', 'routeSandbox']),
+})
+
+/** 28 个活跃配置键（主区 16 + 高级 9 + 仅文档部署 3）。 */
+export const ACTIVE_CONFIG_KEYS = Object.freeze([
+  ...CONFIG_GROUPS.main, ...CONFIG_GROUPS.advanced, ...CONFIG_GROUPS.deployment,
+])
+
+/** 活跃键之外的历史键：继续兼容读取，但不再作为公开配置承诺。 */
+export const COMPAT_CONFIG_KEYS = Object.freeze(
+  Object.keys(DEFAULTS).filter(key => !ACTIVE_CONFIG_KEYS.includes(key)),
+)
+
 /** 允许的审阅/求助阶段。 */
 export const PHASES = Object.freeze(['plan', 'stuck', 'pivot', 'final', 'solve', 'decide'])
 
@@ -373,13 +404,10 @@ export function normalizeConfig(raw) {
   config.maxConsultationsPerTurn = positiveInt(read('maxConsultationsPerTurn', DEFAULTS.maxConsultationsPerTurn), DEFAULTS.maxConsultationsPerTurn)
   config.breakthroughMaxPerTurn = positiveInt(read('breakthroughMaxPerTurn', DEFAULTS.breakthroughMaxPerTurn), DEFAULTS.breakthroughMaxPerTurn)
   config.strictPhaseContract = bool(read('strictPhaseContract', DEFAULTS.strictPhaseContract), DEFAULTS.strictPhaseContract)
-  config.refineEnabled = read('refineEnabled', DEFAULTS.refineEnabled) === true
-  const threshold = read('refineThreshold', DEFAULTS.refineThreshold)
-  config.refineThreshold = typeof threshold === 'number' && Number.isFinite(threshold)
-    && threshold >= 0 && threshold <= 1
-    ? threshold
-    : DEFAULTS.refineThreshold
-  config.maxRefinements = positiveInt(read('maxRefinements', DEFAULTS.maxRefinements), DEFAULTS.maxRefinements)
+  // D7：改进轮次已删除；三个旧键保留在 DEFAULTS 以兼容旧配置与冻结守卫，但不再产生行为。
+  config.refineEnabled = false
+  config.refineThreshold = DEFAULTS.refineThreshold
+  config.maxRefinements = DEFAULTS.maxRefinements
   config.finalReview = read('finalReview', DEFAULTS.finalReview) === true
   config.finalReviewTimeoutMs = positiveInt(read('finalReviewTimeoutMs', DEFAULTS.finalReviewTimeoutMs), DEFAULTS.finalReviewTimeoutMs)
   config.finalReviewMaxPerTurn = positiveInt(read('finalReviewMaxPerTurn', DEFAULTS.finalReviewMaxPerTurn), DEFAULTS.finalReviewMaxPerTurn)

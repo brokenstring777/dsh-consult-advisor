@@ -18,6 +18,7 @@ function createAdvisorCapsule(deps) {
   var createPortal = deps.createPortal
   var renderCatalogBrowser = deps.renderCatalogBrowser
   var renderEffortStrip = deps.renderEffortStrip
+  var executeAdvisorCommand = deps.executeAdvisorCommand
 
   function renderBotIcon() {
     return h('svg', {
@@ -56,6 +57,13 @@ function createAdvisorCapsule(deps) {
         }) === true
       } catch (_error) {}
     }
+    var sessionProjection = null
+    if (props !== undefined && props !== null && typeof props.useProjection === 'function') {
+      try {
+        var projected = props.useProjection('consultAdvisorSession')
+        if (projected && typeof projected === 'object') sessionProjection = projected
+      } catch (_error) {}
+    }
 
     var t = useLang()
     var snapshot = useForm()
@@ -66,12 +74,28 @@ function createAdvisorCapsule(deps) {
     var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
     var locked = (props !== undefined && props !== null && props.locked === true) || !writable || unavailable
 
-    var enabled = value.enabled === true
+    var globalEnabled = value.enabled === true
+    var sessionEnabledValue = sessionProjection && typeof sessionProjection.enabled === 'boolean' ? sessionProjection.enabled : undefined
+    var sessionBlockedByGlobal = !globalEnabled && sessionEnabledValue === true
+    var effectiveEnabled = globalEnabled && sessionEnabledValue !== false
+    var enabled = globalEnabled
     var resolvedRoute = resolveAdvisorRoute(value)
-    var provider = resolvedRoute.provider
-    var model = resolvedRoute.model
+    var globalProvider = resolvedRoute.provider
+    var globalModel = resolvedRoute.model
+    var sessionRoutePinned = sessionProjection !== null
+      && typeof sessionProjection.provider === 'string' && sessionProjection.provider !== ''
+      && typeof sessionProjection.model === 'string' && sessionProjection.model !== ''
+    var effectiveProvider = sessionRoutePinned ? sessionProjection.provider : globalProvider
+    var effectiveModel = sessionRoutePinned ? sessionProjection.model : globalModel
+    var provider = globalProvider
+    var model = globalModel
     var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
-    var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
+    var globalStrategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
+    var sessionStrategyValue = sessionProjection && (sessionProjection.strategy === 'minimax' || sessionProjection.strategy === 'breakthrough' || sessionProjection.strategy === 'proactive')
+      ? sessionProjection.strategy
+      : undefined
+    var effectiveStrategy = sessionStrategyValue !== undefined ? sessionStrategyValue : globalStrategy
+    var strategy = globalStrategy
     var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
       ? Math.min(100, Math.round(value.reviewEverySteps))
       : 10
@@ -104,6 +128,11 @@ function createAdvisorCapsule(deps) {
     var failState = useState(false)
     var failed = failState[0]
     var setFailed = failState[1]
+    var sessionBusyState = useState(false)
+    var sessionBusy = sessionBusyState[0]
+    var setSessionBusy = sessionBusyState[1]
+    var sessionOverrideActive = sessionEnabledValue !== undefined || sessionStrategyValue !== undefined || sessionRoutePinned
+    var sessionControlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || sessionBusy
     var posState = useState(null)
     var popPos = posState[0]
     var setPopPos = posState[1]
@@ -258,25 +287,46 @@ function createAdvisorCapsule(deps) {
     var hasModel = provider !== '' && model !== ''
     var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
     var displayName = labelInfo.name
+    var hasEffectiveModel = effectiveProvider !== '' && effectiveModel !== ''
+    var effectiveLabelInfo = hasEffectiveModel ? findModelLabel(models, effectiveProvider, effectiveModel) : { providerName: '', name: '' }
+    var effectiveDisplayName = effectiveLabelInfo.name
     var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
 
-    var capsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
-    var strategyLabel = strategy === 'proactive'
+    var globalCapsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+    var capsuleState = !effectiveEnabled ? 'off' : (hasEffectiveModel ? 'on' : 'warn')
+    var strategyLabel = effectiveStrategy === 'proactive'
       ? t.strategyProactive
-      : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
+      : (effectiveStrategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
 
-    var capsuleAria = !enabled
+    var capsuleAria = !effectiveEnabled
       ? t.capsuleAriaOff
-      : (hasModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
-    var capsuleTitle = !enabled
-      ? (hasModel ? t.nav + ': ' + t.menuOff + ' (' + displayName + ')' : t.nav + ': ' + t.menuOff)
-      : (hasModel ? t.nav + ': ' + labelInfo.providerName + ' · ' + displayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
+      : (hasEffectiveModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
+    var capsuleTitle = !effectiveEnabled
+      ? (hasEffectiveModel ? t.nav + ': ' + t.menuOff + ' (' + effectiveDisplayName + ')' : t.nav + ': ' + t.menuOff)
+      : (hasEffectiveModel ? t.nav + ': ' + effectiveLabelInfo.providerName + ' · ' + effectiveDisplayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
+    if (sessionOverrideActive) {
+      capsuleAria = t.sessionOverridden + ' · ' + capsuleAria
+      capsuleTitle = t.sessionOverridden + ' · ' + capsuleTitle
+    }
 
     var runMutate = function (ops) {
       setFailed(false)
       return mutateOps(form, ops).then(function (ok) {
         if (!ok) setFailed(true)
         return ok
+      })
+    }
+
+    var runSessionCommand = function (line) {
+      if (sessionControlsDisabled) return
+      setFailed(false)
+      setSessionBusy(true)
+      executeAdvisorCommand(sessionId, line).then(function (result) {
+        setSessionBusy(false)
+        if (!result || result.ok !== true) setFailed(true)
+      }).catch(function () {
+        setSessionBusy(false)
+        setFailed(true)
       })
     }
 
@@ -293,6 +343,14 @@ function createAdvisorCapsule(deps) {
 
     var chooseAdvisorModel = function (entry) {
       if (locked) return
+      if (pane === 'session-model') {
+        setProbe({ status: 'idle', message: '', code: '' })
+        setQuery('')
+        setSelectedTab(null)
+        setPane('home')
+        runSessionCommand('/advisor session model ' + entry.provider + '/' + entry.id)
+        return
+      }
       var ops = [
         { op: 'set', path: ['provider'], value: entry.provider },
         { op: 'set', path: ['model'], value: entry.id },
@@ -402,8 +460,8 @@ function createAdvisorCapsule(deps) {
       var headerRight
       var bodyNode
 
-      if (pane === 'model' || pane === 'main-models') {
-        var subTitle = pane === 'model' ? t.menuPick : t.capsuleMainModelsTitle
+      if (pane === 'model' || pane === 'session-model' || pane === 'main-models') {
+        var subTitle = pane === 'model' ? t.menuPick : (pane === 'session-model' ? t.sessionPickModel : t.capsuleMainModelsTitle)
         headerLeft = h('button', {
           type: 'button',
           className: 'ca-popBackBtn',
@@ -428,8 +486,10 @@ function createAdvisorCapsule(deps) {
             disabled: locked,
             onClick: toggle,
           }, h('span', { className: 'ca-knob' }))
-          : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
-            t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
+          : pane === 'session-model'
+            ? h('span', { style: { display: 'none' } })
+            : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
+              t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
 
         var built = renderCatalogBrowser({
           t: t,
@@ -440,13 +500,13 @@ function createAdvisorCapsule(deps) {
           setQuery: setQuery,
           selectedTab: selectedTab,
           setSelectedTab: setSelectedTab,
-          defaultProvider: pane === 'model' ? provider : '',
-          searchPlaceholder: pane === 'model' ? t.searchPlaceholder : t.mainModelsSearch,
+          defaultProvider: pane === 'model' || pane === 'session-model' ? provider : '',
+          searchPlaceholder: pane === 'model' || pane === 'session-model' ? t.searchPlaceholder : t.mainModelsSearch,
           alwaysShowSearch: true,
-          isSelected: pane === 'model'
+          isSelected: pane === 'model' || pane === 'session-model'
             ? function (entry) { return entry.provider === provider && entry.id === model }
             : function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
-          onSelect: pane === 'model' ? chooseAdvisorModel : toggleMainModel,
+          onSelect: pane === 'model' || pane === 'session-model' ? chooseAdvisorModel : toggleMainModel,
           onEscapeClose: function () {
             setQuery('')
             setSelectedTab(null)
@@ -458,11 +518,13 @@ function createAdvisorCapsule(deps) {
           built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
           h('div', { className: 'ca-menuList' }, built.listItems))
       } else {
-        var statusText = !enabled ? t.menuOff : (hasModel ? t.menuOn : t.menuNone)
+        // 顶部开关写的是全局 enabled；徽标必须跟随全局并明确标注，
+        // 本对话的有效启停只在下方「本对话」区显示。
+        var statusText = !enabled ? t.globalOff : (hasModel ? t.globalOn : t.globalNoModel)
         headerLeft = h('div', { className: 'ca-popHeaderLeft' },
           h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
           h('span', { className: 'ca-popTitle' }, t.menuPanelTitle),
-          h('span', { className: 'ca-popBadge', 'data-state': capsuleState }, statusText))
+          h('span', { className: 'ca-popBadge', 'data-state': globalCapsuleState, 'data-global-status': enabled ? 'on' : 'off' }, statusText))
 
         headerRight = h('div', { className: 'ca-popHeaderRight' },
           h('button', {
@@ -491,16 +553,100 @@ function createAdvisorCapsule(deps) {
               : null)
         }
 
-        var dotCls = capsuleState === 'on'
+        var dotCls = globalCapsuleState === 'on'
           ? 'ca-pillDot ca-pillDotOk'
-          : (capsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
+          : (globalCapsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
+
+        var sessionModelText = hasEffectiveModel ? (effectiveProvider + '/' + effectiveModel) : t.menuNone
+        var sessionBar = h('div', {
+          className: 'ca-popSection ca-sessionScope',
+          'data-session-scope': 'true',
+          'data-session-override': sessionOverrideActive ? 'true' : 'false',
+        },
+        h('div', { className: 'ca-popSectionHead' },
+          h('span', null, t.sessionScopeTitle),
+          h('span', { className: 'ca-popBadge', 'data-state': sessionOverrideActive ? 'on' : 'off' },
+            sessionOverrideActive ? t.sessionOverridden : t.sessionInheritGlobal)),
+        h('div', { className: 'ca-hint', 'data-session-effective': 'true' },
+          (effectiveEnabled
+            ? t.sessionSummaryOn
+            : (sessionBlockedByGlobal ? t.sessionSummaryBlockedGlobal : t.sessionSummaryOff))
+          + ' · ' + strategyLabel + ' · ' + sessionModelText),
+        h('div', { className: 'ca-popSectionHead' }, h('span', null, t.sessionEnableLabel)),
+        h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.sessionEnableLabel },
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-enabled': 'on', 'data-active': sessionEnabledValue === true ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session on') },
+          }, t.sessionOn),
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-enabled': 'off', 'data-active': sessionEnabledValue === false ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session off') },
+          }, t.sessionOff),
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-enabled': 'inherit', 'data-active': sessionEnabledValue === undefined ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session inherit') },
+          }, t.sessionInherit)),
+        h('div', { className: 'ca-popSectionHead' },
+          h('span', null, t.sessionStrategyLabel),
+          h('span', null, sessionStrategyValue !== undefined ? t.sessionOverridden : t.sessionInheritGlobal)),
+        h('div', {
+          className: 'ca-popSeg ca-popSegFour',
+          style: { gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
+          role: 'group',
+          'aria-label': t.sessionStrategyLabel,
+        },
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-strategy': 'minimax', 'data-active': sessionStrategyValue === 'minimax' ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy minimax') },
+          }, t.strategyMinimax),
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-strategy': 'breakthrough', 'data-active': sessionStrategyValue === 'breakthrough' ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy breakthrough') },
+          }, t.strategyBreakthrough),
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-strategy': 'proactive', 'data-active': sessionStrategyValue === 'proactive' ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy proactive') },
+          }, t.strategyProactive),
+          h('button', {
+            type: 'button', className: 'ca-popSegBtn',
+            'data-session-strategy': 'inherit', 'data-active': sessionStrategyValue === undefined ? 'true' : 'false',
+            disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy inherit') },
+          }, t.sessionInherit)),
+        h('div', { className: 'ca-popSectionHead' },
+          h('span', null, t.sessionModelLabel),
+          h('span', null, sessionRoutePinned ? t.sessionOverridden : t.sessionInheritGlobal)),
+        h('div', { className: 'ca-btnRow' },
+          h('button', {
+            type: 'button', className: 'ca-popMiniBtn',
+            'data-session-model': 'pick', disabled: sessionControlsDisabled,
+            onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
+          }, t.sessionPickModel),
+          h('button', {
+            type: 'button', className: 'ca-popMiniBtn',
+            'data-session-model': 'inherit', disabled: sessionControlsDisabled || !sessionRoutePinned,
+            onClick: function () { runSessionCommand('/advisor session model inherit') },
+          }, t.sessionInheritModel),
+          h('button', {
+            type: 'button', className: 'ca-popMiniBtn',
+            'data-action': 'session-reset', disabled: sessionControlsDisabled || !sessionOverrideActive,
+            onClick: function () { runSessionCommand('/advisor session reset') },
+          }, t.sessionReset)),
+        !sessionId ? h('div', { className: 'ca-hint' }, t.sessionUnavailable) : null)
 
         bodyNode = h('div', { className: 'ca-popBody', 'data-pane': 'home' },
+          sessionBar,
+          h('div', { className: 'ca-hint', 'data-global-scope': 'true' }, t.capsuleGlobalHint),
           // 当前顾问模型行（对齐 dsh-image-gen .dsh-ig-pill-option-row）+ 一键测活 + 更换
           h('div', { className: 'ca-pillOptionRow' },
             h('button', {
               type: 'button',
-              className: 'ca-pillOption' + (capsuleState === 'on' ? ' ca-pillOptionActive' : ''),
+              className: 'ca-pillOption' + (globalCapsuleState === 'on' ? ' ca-pillOptionActive' : ''),
               'data-action': 'capsule-pick-model',
               disabled: locked,
               onClick: function () {
@@ -713,6 +859,7 @@ function createAdvisorCapsule(deps) {
       className: 'ca-capsuleWrap',
       'data-advisor-capsule': 'true',
       'data-advisor-open': open ? 'true' : 'false',
+      'data-session-override': sessionOverrideActive ? 'true' : 'false',
     },
     h('button', {
       ref: triggerRef,
@@ -723,15 +870,16 @@ function createAdvisorCapsule(deps) {
       'aria-expanded': open,
       'aria-label': capsuleAria,
       title: capsuleTitle,
+      'data-session-override': sessionOverrideActive ? 'true' : 'false',
       disabled: props !== undefined && props !== null && props.locked === true,
       onMouseDown: function (event) { event.preventDefault() },
       onClick: toggleOpen,
     },
     h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
     h('span', { className: 'ca-capsuleProvider' },
-      h('span', { className: 'ca-capsuleLabel' }, t.capsuleLabel),
-      enabled
-        ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasModel ? displayName : t.menuNone))
+      h('span', { className: 'ca-capsuleLabel' }, sessionOverrideActive ? t.sessionOverridden : t.capsuleLabel),
+      effectiveEnabled
+        ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasEffectiveModel ? effectiveDisplayName : t.menuNone))
         : null),
     h('span', { className: 'ca-capsuleCaret' + (open ? ' ca-capsuleCaretOpen' : ''), 'aria-hidden': 'true' }, renderCaretIcon())),
     popoverNode)

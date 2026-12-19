@@ -12,15 +12,14 @@
  *   - 逐次确认预览（可选关闭，见 config.confirmBeforeSend）。
  */
 
-import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { executeMultiBatchReview } from './batch-review.js'
 import { estimateTokens } from './budget.js'
 import { planMultiBatchReview } from './chunk-planner.js'
-import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { toolCard } from './dsh-go/card.js'
-import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { advisorCardView } from './dsh-go/views.js'
 import { buildCoverageSummary } from './evidence-inventory.js'
 import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
@@ -34,7 +33,6 @@ import { failureText, httpStatusOf } from './failure.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
-import { buildRefinementPrompt, readConfidence, shouldRefine } from './refinement.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
 import { isPhaseTimeout, makePhaseSignal } from './runtime.js'
 import { beginTurnGuard } from './turn-guard.js'
@@ -187,7 +185,8 @@ export function createTool(
       const agent = exec.agent
       const sessionId = agent?.session?.id
       // 每次调用现读配置：设置页关掉顾问后，下一步就该被拦下。
-      const config = read()
+      const readSessionConfig = () => read(sessionId)
+      const config = readSessionConfig()
 
       // 会话级覆盖优先（`/advisor <provider>/<model>`）。
       const session = advisorState?.get(sessionId)
@@ -342,7 +341,7 @@ export function createTool(
         runtime,
         agent,
         session: agent.session,
-        readConfig: read,
+        readConfig: readSessionConfig,
         readRoute,
         signals: [exec.signal],
       })
@@ -373,14 +372,12 @@ export function createTool(
 
       // MiniMax 原味模式每轮默认最多 maxConsultationsPerTurn 次（4 次）；
       // 难题突破模式默认收紧到 breakthroughMaxPerTurn（2 次）以控成本；
-      // 开启改进轮次时按 maxRefinements 追加额度。
       const turnKey = `${sessionId}#${snapshot.turn ?? 'live'}`
-      const refinements = runtime.refinementsOf(turnKey)
       const configuredMax = config.maxConsultationsPerTurn ?? 4
       const baseLimit = config.strategy === 'breakthrough'
         ? Math.min(configuredMax, config.breakthroughMaxPerTurn ?? 2)
         : configuredMax
-      const maxInTurn = baseLimit + (config.refineEnabled ? config.maxRefinements : 0)
+      const maxInTurn = baseLimit
       const maxAttempts = maxInTurn + 2
       if ((runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey)) >= maxInTurn) {
         return bail(buildResult('turn_limit', { route }))
@@ -423,17 +420,7 @@ export function createTool(
       // 记完实际用量之后在 finally 里统一结算（B4）。
       let reservations = []
       try {
-        const lookupModelCapacity = async targetRoute => {
-          let modelInfo
-          try {
-            modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
-          } catch {
-            modelInfo = undefined
-          }
-          return resolveRouteCapacity({ modelInfo, config })
-        }
-
-        const primaryCapacity = await lookupModelCapacity(sessionRoute)
+        const primaryCapacity = await lookupRouteCapacity(ctx, sessionRoute, config, guard.signal)
         const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
           config,
           routeCapacity,
@@ -598,7 +585,6 @@ export function createTool(
           images: images.length,
           bytes: Buffer.byteLength(payloadText, 'utf8'),
           toolResults: conversation.toolResultCount,
-          refinements,
           privacyTier: effectiveOutbound.tier ?? 'full',
           imagesDropped: effectiveOutbound.imagesDropped ?? 0,
           clippedMessages: effectiveOutbound.clippedMessages ?? 0,
@@ -608,7 +594,7 @@ export function createTool(
         })
 
         const replanForRoute = createRouteReplanner({
-          lookupCapacity: lookupModelCapacity,
+          lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
           config,
           channel: 'tool',
           primaryOutbound: effectiveOutbound,
@@ -628,7 +614,7 @@ export function createTool(
             + (batchPlan.sharedDraft ? `助手原稿 ${batchPlan.sharedDraft.evidenceId} 随每批发送，综合时仅在有余量时再附一次。` : '')
           : ''
         const prepared = await prepareDispatch(ctx, {
-          agent, config, readConfig: read, route: sessionRoute, mainModel: exec.modelSelection,
+          agent, config, readConfig: readSessionConfig, route: sessionRoute, mainModel: exec.modelSelection,
           reviewProfile, advisorMode, outbound: effectiveOutbound, batchPlan, maxOutputTokens: effectiveMaxOutputTokens,
           signal: guard.signal, versionCheck: guard.check,
           readRoute,
@@ -642,8 +628,8 @@ export function createTool(
               sessionId,
               bytes: payload?.bytes,
               maxTokens: payload?.maxTokens,
-              maxConcurrent: read().maxConcurrentPerProfile,
-              ttlMs: (read().requestTimeoutMs ?? 600000) + 60_000,
+              maxConcurrent: readSessionConfig().maxConcurrentPerProfile,
+              ttlMs: (readSessionConfig().requestTimeoutMs ?? 600000) + 60_000,
             })
             : { ok: true }),
           renewReservation: handle => { runtime.renewDispatch?.(handle) },
@@ -1045,26 +1031,6 @@ export function createTool(
           })
         }
 
-        // 改进轮次：顾问自评完成度低于阈值时附跟进提示，并放宽本轮额度。
-        const confidence = noticeOnly ? undefined : readConfidence(parsed.assessmentText ?? parsed.text)
-        const nextRefinement = refinements + 1
-        const refine = shouldRefine({
-          confidence,
-          enabled: config.refineEnabled,
-          threshold: config.refineThreshold,
-          refinements,
-          max: config.maxRefinements,
-        })
-        if (refine) runtime.noteRefinement(turnKey)
-        const refinement = refine
-          ? buildRefinementPrompt({
-            confidence: confidence ?? 0,
-            refinement: nextRefinement,
-            max: config.maxRefinements,
-            // renderResult 已交付 advice，跟进提示不再复制正文，避免触发宿主中段修剪。
-          })
-          : undefined
-
         const totalUsage = response.totalUsage ?? response.usage
         const sanitizedUsage = totalUsage === undefined ? undefined : sanitizeUsage(totalUsage)
         const decisionId = noticeOnly ? '' : (runtime.reserveDecisionId?.() ?? '')
@@ -1112,8 +1078,6 @@ export function createTool(
             ? { inputTruncation: effectiveReq.inputTruncation }
             : {}),
           ...(finalCoverage !== undefined ? { coverage: finalCoverage } : {}),
-          ...confidence === undefined ? {} : { confidence },
-          ...refinement === undefined ? {} : { refinement },
           route: effectiveRoute,
           durationMs,
           ...sanitizedUsage === undefined ? {} : { usage: sanitizedUsage },

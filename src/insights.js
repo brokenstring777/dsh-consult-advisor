@@ -462,6 +462,7 @@ export function createInsights(deps) {
       ...entry?.turn === undefined ? {} : { turn: entry.turn },
       ...entry?.humanGeneration === undefined ? {} : { humanGeneration: entry.humanGeneration },
       ...entry?.strategy === undefined ? {} : { strategy: entry.strategy },
+      ...(entry?.sessionScope === true ? { sessionScope: true } : {}),
       ...entry?.strategyEpoch === undefined ? {} : { strategyEpoch: entry.strategyEpoch },
       calls: entry?.calls ?? 0,
       dispatched: entry?.dispatched ?? 0,

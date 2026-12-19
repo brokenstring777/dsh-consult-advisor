@@ -1,3 +1,5 @@
+> 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
+
 # 路线图
 
 [English](ROADMAP.md) · [简体中文](ROADMAP.zh.md)

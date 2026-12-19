@@ -36,6 +36,8 @@ export const DISPATCH_SCOPE_KEYS = Object.freeze([
   'outboundImagesEnabled', 'maxOutboundImages',
   'maxOutboundImageBytes', 'maxConversationBytes', 'maxConversationBytesExplicit', 'maxOutputTokens', 'maxOutputTokensExplicit', 'maxResponseBytes', 'reasoningEffort',
   'requireOwnerSource', 'finalReview', 'finalReviewProactiveFallback',
+  // 会话级覆盖（启停/策略/模型 pin）的可选派生字段；无覆盖时为 undefined，不影响全局口径。
+  'sessionScopeRevision',
 ])
 
 /**

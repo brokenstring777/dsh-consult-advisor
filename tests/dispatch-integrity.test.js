@@ -236,7 +236,7 @@ test('正确稿保护：首尾摘录不抹掉原序证据缺口，也不按新�
   }
 })
 
-test('交付物优先：显式终审保留同级顺序、空白与字面量，不改变自评完成度', async () => {
+test('交付物优先：显式终审保留同级顺序、空白与字面量，且旧 refineEnabled 不再追加改进轮次', async () => {
   const a = '[concern] 40% complete.'
   const b = '- **[critical]**: 90% ready. Keep $& and $1.'
   const c = '[nit] optional'
@@ -244,7 +244,8 @@ test('交付物优先：显式终审保留同级顺序、空白与字面量，�
   const reply = `${a}  \n\n  ${b}\n${c}\n${d}`
   const r = await run('tool', { phase: 'final', reply, config: { refineEnabled: true } })
   assert.equal(r.result.advice, `${b}  \n\n  ${d}\n${a}\n${c}`)
-  assert.match(r.result.refinement, /40% complete/)
+  assert.equal(r.result.refinement, undefined)
+  assert.equal(r.result.confidence, undefined)
   assert.equal(r.records[0].advice, r.result.advice)
 })
 
@@ -281,7 +282,6 @@ test('正确稿保护：显式终审的完整 NO_CONCERNS 只报状态，不派�
     assert.equal(r.result.verdict, 'on_track')
     assert.equal(r.result.advice, '')
     assert.equal(r.runtime.successCountOf('s#1'), 1)
-    assert.equal(r.runtime.refinementsOf('s#1'), 0)
     const card = advisorCardView({ phase: 'final' }, r.result).children.map(row => row.text).join('\n')
     assert.match(card, /未提出问题/)
     assert.doesNotMatch(card, /没有留下正文|审阅不完整/)
@@ -310,7 +310,7 @@ test('正确稿保护：显式终审的完整 NO_CONCERNS 只报状态，不派�
   assert.match(renderResult({ phase: 'final' }, mixed.result)[0].text, /proposed replacement/)
 })
 
-test('改进轮次：材料中的湿度和电量不是自评分，也不遮蔽后续明确评分', async () => {
+test('改进轮次已删除：即使显式写 refineEnabled=true 也不追加提示或额度', async () => {
   const humidity = 'Operating Humidity: 10% to 90% non-condensing'
   const battery = 'Ensure the battery is charged to at least 50%.'
   for (const [reply, expected] of [
@@ -318,29 +318,25 @@ test('改进轮次：材料中的湿度和电量不是自评分，也不遮蔽�
     [`${battery} confidence = 0.9`, 0],
     [`${humidity}\n40% complete.`, 1],
   ]) {
-    const r = await run('tool', { phase: 'final', reply, config: { refineEnabled: true } })
+    const r = await run('tool', { phase: 'final', reply, config: { refineEnabled: true, maxRefinements: 3, refineThreshold: 0.99 } })
     assert.equal(r.sent.length, 1)
     assert.equal(r.result.advice, reply)
-    assert.equal(r.runtime.refinementsOf('s#1'), expected, reply)
+    assert.equal(typeof r.runtime.refinementsOf, 'undefined')
+    assert.equal(r.result.refinement, undefined, reply)
+    assert.equal(r.result.confidence, undefined, reply)
     const text = renderResult({ phase: 'final' }, r.result)[0].text
-    if (expected) {
-      assert.match(r.result.refinement, /40% complete.*1 of 3/)
-      assert.match(text, /consult the advisor once more/i)
-    } else {
-      assert.equal(r.result.refinement, undefined)
-      assert.doesNotMatch(text, /consult the advisor once more/i)
-    }
+    assert.doesNotMatch(text, /consult the advisor once more/i)
   }
 })
 
-test('改进轮次：长建议只交付一次，不因重复正文裁掉中段纠错', async () => {
+test('长建议只交付一次，不追加改进提示也不因重复正文裁掉中段纠错', async () => {
   const correction = 'Replace the checklist with the requested handover note.'
   const reply = `40% complete. ${'a'.repeat(3400)}\n${correction}\n${'b'.repeat(1600)}`
   const r = await run('tool', { phase: 'final', reply, config: { refineEnabled: true } })
   const text = renderResult({ phase: 'final' }, r.result)[0].text
   assert.equal(r.sent.length, 1)
   assert.equal(r.result.advice, reply)
-  assert.match(r.result.refinement, /40% complete.*1 of 3/)
+  assert.equal(r.result.refinement, undefined)
   assert.ok(text.includes(reply))
   const points = Array.from(text)
   const visible = points.length > 8192 ? points.slice(0, 4096).concat(points.slice(-1024)).join('') : text

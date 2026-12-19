@@ -333,8 +333,6 @@ export function buildResult(status, extra = {}) {
     }
     const coverage = sanitizeCoverage(extra.coverage)
     if (coverage !== undefined) result.coverage = coverage
-    if (typeof extra.confidence === 'number') result.confidence = extra.confidence
-    if (typeof extra.refinement === 'string' && extra.refinement.length > 0) result.refinement = extra.refinement
   } else {
     result.reason = extra.reason ?? REASONS[status]
     if (typeof extra.code === 'string' && extra.code.length > 0) result.code = extra.code
@@ -456,8 +454,6 @@ export const OUTPUT_SCHEMA = {
         totalTokens: { type: 'number' },
       },
     },
-    confidence: { type: 'number' },
-    refinement: { type: 'string' },
     decisionId: { type: 'string' },
     route: { type: 'string' },
     durationMs: { type: 'number' },
@@ -524,10 +520,7 @@ export function renderResult(args, value) {
     const payloadNote = hasInputTruncation(value)
       ? `\n\n(the request package sent to the advisor was cut off at the size limit, so its advice may rest on incomplete input${formatInputTruncationDetail(value.inputTruncation) || ' — truncation cause unknown; details not recorded.'})`
       : ''
-    const refine = typeof value.refinement === 'string' && value.refinement.length > 0
-      ? `\n\n${value.refinement}`
-      : ''
-    const body = `${value.advice}${refine}${footer}${payloadNote}`
+    const body = `${value.advice}${footer}${payloadNote}`
     const delivery = finalAdvice ? `\n\n${FINAL_DELIVERY_CHECK}` : ''
     const baseText = `${header}\n\n${body}${delivery}`
     // 仅在渲染正文**已经超过** DSH 工具结果修剪器默认阈值（8192 码点）时才追加紧凑尾锚点，

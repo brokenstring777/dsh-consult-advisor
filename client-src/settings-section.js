@@ -156,6 +156,11 @@ function createAdvisorSection(deps) {
     var decisionLogEnabled = value.decisionLogEnabled !== false
     var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
     var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
+    var budgetTokensSession = normalizeBudgetLimit(value.budgetMaxTokensPerSession)
+    var budgetTokensDay = normalizeBudgetLimit(value.budgetMaxTokensPerDay)
+    var fallbackRoute = typeof value.fallbackRoute === 'string' ? value.fallbackRoute.trim() : ''
+    var modelContextWindow = normalizeBudgetLimit(value.modelContextWindow)
+    var contextStrategy = value.contextStrategy === 'economy' || value.contextStrategy === 'complete' ? value.contextStrategy : 'smart'
     // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
     var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
     var confirmBeforeSend = value.confirmBeforeSend !== false
@@ -480,9 +485,42 @@ function createAdvisorSection(deps) {
     var onPickBudget = function (path, raw) {
       var n = Math.round(Number(raw))
       if (!Number.isFinite(n) || n < 0) n = 0
-      var current = path === 'budgetMaxCallsPerSession' ? budgetSession : budgetDay
+      var current = path === 'budgetMaxCallsPerSession' ? budgetSession
+        : path === 'budgetMaxCallsPerDay' ? budgetDay
+          : path === 'budgetMaxTokensPerSession' ? budgetTokensSession : budgetTokensDay
       if (n === current) return
       runOps([{ op: 'set', path: [path], value: n }])
+    }
+
+    var onPickContextStrategy = function (nextStrategy) {
+      if (nextStrategy !== 'economy' && nextStrategy !== 'smart' && nextStrategy !== 'complete') return
+      if (nextStrategy === contextStrategy) return
+      runOps([{ op: 'set', path: ['contextStrategy'], value: nextStrategy }])
+    }
+
+    var onPickModelContextWindow = function (raw) {
+      var n = Math.round(Number(raw))
+      if (!Number.isFinite(n) || n < 0) n = 0
+      if (n === modelContextWindow) return
+      runOps([{ op: 'set', path: ['modelContextWindow'], value: n }])
+    }
+
+    var onPickFallbackRoute = function (raw) {
+      var next = typeof raw === 'string' ? raw.trim() : ''
+      if (next === fallbackRoute) return
+      runOps([{ op: 'set', path: ['fallbackRoute'], value: next }])
+    }
+
+    var onPickAuditPolicy = function (nextPolicy) {
+      if (nextPolicy !== 'explicit' && nextPolicy !== 'off') return
+      if (nextPolicy === auditPolicy) return
+      runOps([{ op: 'set', path: ['auditPolicy'], value: nextPolicy }])
+    }
+
+    var onPickAuditFamilyPolicy = function (nextPolicy) {
+      if (nextPolicy !== 'prefer_different' && nextPolicy !== 'require_verified_different') return
+      if (nextPolicy === auditFamilyPolicy) return
+      runOps([{ op: 'set', path: ['auditFamilyPolicy'], value: nextPolicy }])
     }
 
     var onToggleMainModel = function (entry) {
@@ -877,29 +915,7 @@ function createAdvisorSection(deps) {
               'data-active': outboundImagesEnabled ? 'true' : 'false',
               disabled: disabled,
               onClick: onToggleOutboundImages,
-            }, t.outboundImagesEnabled),
-            [0, 2, 4, 8].map(function (preset) {
-              return h('button', {
-                key: 'images-' + String(preset),
-                type: 'button',
-                className: 'ca-menuEffortPill',
-                'data-image-count-preset': String(preset),
-                'data-selected': maxOutboundImages === preset ? 'true' : 'false',
-                disabled: disabled || imagesMoot,
-                onClick: function () { onPickMaxImages(preset) },
-              }, preset === 0 ? t.budgetUnlimited : String(preset))
-            }),
-            [262144, 1048576, 4194304].map(function (preset) {
-              return h('button', {
-                key: 'bytes-' + String(preset),
-                type: 'button',
-                className: 'ca-menuEffortPill',
-                'data-image-bytes-preset': String(preset),
-                'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
-                disabled: disabled || imagesMoot,
-                onClick: function () { onPickMaxImageBytes(preset) },
-              }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
-            })))),
+            }, t.outboundImagesEnabled)))),
 
       // 4. 生效范围 + 指定主模型多选
       h('div', { className: 'ca-section' },
@@ -954,6 +970,155 @@ function createAdvisorSection(deps) {
             : h('div', { className: 'ca-hint' }, t.mainModelsEmpty))
           : null,
         mainPickerNode),
+
+      // 4.5 高级选项：不打扰默认界面；内部/弃用键不再出现在任何公开表单。
+      h('details', { className: 'ca-section ca-advanced', 'data-section': 'advanced' },
+        h('summary', { className: 'ca-title' }, t.advancedTitle),
+        h('div', { className: 'ca-hint' }, t.advancedHint),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.contextStrategy),
+            h('div', { className: 'ca-hint' }, t.contextStrategyHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.contextStrategy },
+            ['economy', 'smart', 'complete'].map(function (mode) {
+              return h('button', {
+                key: mode,
+                type: 'button',
+                className: 'ca-segBtn',
+                'data-context-strategy': mode,
+                'data-active': contextStrategy === mode ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPickContextStrategy(mode) },
+              }, mode === 'economy' ? t.contextStrategyEconomy : (mode === 'complete' ? t.contextStrategyComplete : t.contextStrategySmart))
+            }))),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.modelContextWindow),
+            h('div', { className: 'ca-hint' }, t.modelContextWindowHint)),
+          h('input', {
+            type: 'number',
+            min: 0,
+            className: 'ca-stepsInput',
+            'aria-label': t.modelContextWindow,
+            'data-advanced-field': 'modelContextWindow',
+            value: modelContextWindow === 0 ? '' : String(modelContextWindow),
+            placeholder: '0',
+            disabled: disabled,
+            onChange: function (event) { onPickModelContextWindow(event.target.value) },
+          })),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.fallbackRoute),
+            h('div', { className: 'ca-hint' }, t.fallbackRouteHint)),
+          h('input', {
+            type: 'text',
+            className: 'ca-stepsInput',
+            'aria-label': t.fallbackRoute,
+            'data-advanced-field': 'fallbackRoute',
+            value: fallbackRoute,
+            placeholder: t.fallbackRoutePlaceholder,
+            disabled: disabled,
+            onChange: function (event) { onPickFallbackRoute(event.target.value) },
+          })),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.budgetTokens),
+            h('div', { className: 'ca-hint' }, t.budgetTokensHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.budgetTokens },
+            h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetTokensSession),
+            h('input', {
+              type: 'number',
+              min: 0,
+              className: 'ca-stepsInput',
+              'aria-label': t.budgetTokensSession,
+              'data-budget-field': 'token-session',
+              value: budgetTokensSession === 0 ? '' : String(budgetTokensSession),
+              placeholder: t.budgetUnlimited,
+              disabled: disabled,
+              onChange: function (event) { onPickBudget('budgetMaxTokensPerSession', event.target.value) },
+            }),
+            h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetTokensDay),
+            h('input', {
+              type: 'number',
+              min: 0,
+              className: 'ca-stepsInput',
+              'aria-label': t.budgetTokensDay,
+              'data-budget-field': 'token-day',
+              value: budgetTokensDay === 0 ? '' : String(budgetTokensDay),
+              placeholder: t.budgetUnlimited,
+              disabled: disabled,
+              onChange: function (event) { onPickBudget('budgetMaxTokensPerDay', event.target.value) },
+            }))),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.auditPolicyLabel),
+            h('div', { className: 'ca-hint' }, t.auditPolicyHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.auditPolicyLabel },
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-audit-policy': 'explicit',
+              'data-active': auditPolicy === 'explicit' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickAuditPolicy('explicit') },
+            }, t.auditPolicyExplicit),
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-audit-policy': 'off',
+              'data-active': auditPolicy === 'off' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickAuditPolicy('off') },
+            }, t.auditPolicyOff))),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.auditFamilyPolicyLabel),
+            h('div', { className: 'ca-hint' }, t.auditFamilyPolicyHint)),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.auditFamilyPolicyLabel },
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-audit-family': 'prefer_different',
+              'data-active': auditFamilyPolicy === 'prefer_different' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickAuditFamilyPolicy('prefer_different') },
+            }, t.auditFamilyPrefer),
+            h('button', {
+              type: 'button',
+              className: 'ca-segBtn',
+              'data-audit-family': 'require_verified_different',
+              'data-active': auditFamilyPolicy === 'require_verified_different' ? 'true' : 'false',
+              disabled: disabled,
+              onClick: function () { onPickAuditFamilyPolicy('require_verified_different') },
+            }, t.auditFamilyVerified))),
+        h('div', { className: 'ca-row' },
+          h('div', null,
+            h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.advancedImagesTitle),
+            h('div', { className: 'ca-hint' }, t.outboundImagesHint),
+            imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
+          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.advancedImagesTitle },
+            [0, 2, 4, 8].map(function (preset) {
+              return h('button', {
+                key: 'images-' + String(preset),
+                type: 'button',
+                className: 'ca-menuEffortPill',
+                'data-image-count-preset': String(preset),
+                'data-selected': maxOutboundImages === preset ? 'true' : 'false',
+                disabled: disabled || imagesMoot,
+                onClick: function () { onPickMaxImages(preset) },
+              }, preset === 0 ? t.budgetUnlimited : String(preset))
+            }),
+            [262144, 1048576, 4194304].map(function (preset) {
+              return h('button', {
+                key: 'bytes-' + String(preset),
+                type: 'button',
+                className: 'ca-menuEffortPill',
+                'data-image-bytes-preset': String(preset),
+                'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
+                disabled: disabled || imagesMoot,
+                onClick: function () { onPickMaxImageBytes(preset) },
+              }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
+            })))),
 
       // 5. 本次运行轻量统计（按需拉取，纯元数据）
       h('div', { className: 'ca-section', 'data-section': 'stats' },

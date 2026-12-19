@@ -1,3 +1,5 @@
+> 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
+
 # dsh-consult-advisor · DSH 顾问模式
 
 [English](README.md) · [简体中文](README.zh.md)
@@ -266,3 +268,17 @@ npm run build:client
 ## 许可证
 
 [MIT](LICENSE)
+
+## 0.13.0 瘦身与界面收口（实施记录）
+
+- **配置面 O6**：公开活跃配置从 71 个历史键收敛为 **28 项**（主区 16 / 高级折叠 9 / 仅文档部署 3）。其余 43 项仍保留在 `DEFAULTS` 中兼容读取，不在公开界面出现。详见 [配置分档](docs/CONFIG-TIERS.zh.md)。
+- **设置页**：常用项直接可见；独立复核、备用路由、上下文策略、模型窗口、图片数量/体积上限、Token 预算放在默认折叠的「高级选项」。`confirmBeforeSend` 代码默认仍为 `true`、安装补丁新装默认 `false`，本轮不改默认，只在界面明示差异；显式审计与可行多批计划始终确认。
+- **会话级覆盖**：在对话输入框「顾问」胶囊顶部新增「本对话」：
+  - 本对话启停：`/advisor session on | off | inherit`
+  - 本对话策略：`/advisor session strategy minimax | breakthrough | proactive | inherit`
+  - 本对话顾问模型：`/advisor session model provider/model | inherit`（胶囊里点「固定模型…」）
+  - 全部恢复跟随全局：`/advisor session reset`；查看来源：`/advisor status`（Session scope 行逐字段标明 session/global）
+  - 优先级：逐字段 **会话覆盖 > 全局**；未覆盖字段实时跟随全局。会话覆盖写入当前会话日志的标准 `command/run` 事件，并通过只读投影 `consultAdvisorSession` 回灌与展示；宿主不支持投影时仅本次运行有效，不污染全局。旧 `/advisor <provider>/<model>` 只在本会话固定模型并开启本会话，不再改写全局开关；`/advisor on|off` 仍是显式全局开关。
+- **观察兼容**：带会话覆盖的回合（含会话级关闭的回合）在决策日志回合摘要中标记 `sessionScope:true`，`observe-nudges` 主队列排除它们并单列计数，不计入预注册跟随率分母；无覆盖时行为与旧版一致。
+- **D7**：改进轮次 `refinement` 已删除，旧 `refineEnabled` / `refineThreshold` / `maxRefinements` 仅兼容保留、不再产生行为；`multiBatch` 继续冻结默认关闭。
+- **D3**：中文文档为权威；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览。

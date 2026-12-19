@@ -19,7 +19,7 @@ function register(ctx) {
   // handles.catalogState：该命名空间的来源状态（pending / ready / absent）。
   // handles.remoteVersion：远端状态的变化计数，供 useRemoteReady 当作
   // 「快照」使用——命名空间晚到时计数会变，依赖它的效果因此重跑并重拉目录。
-  var handles = { locale: null, form: null, remote: null, catalogNamespace: null, catalogState: 'pending', remoteVersion: 0 }
+  var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, catalogState: 'pending', remoteVersion: 0 }
   var localeListeners = new Set()
   var formListeners = new Set()
   var remoteListeners = new Set()
@@ -124,6 +124,24 @@ function register(ctx) {
     return function () { remoteListeners.delete(onChange) }
   }
 
+  // 会话级命令写入：复用宿主标准 commands Remote（随会话日志持久化，投影自动更新）。
+  // 旧宿主或精简测试环境没有该命名空间时，界面明确禁用会话覆盖，不假装保存。
+  function executeAdvisorCommand(sessionId, line) {
+    var ns = handles.commandsNamespace
+    if (typeof sessionId !== 'string' || sessionId === '' || !ns || typeof ns.execute !== 'function') {
+      return Promise.resolve({ ok: false, reason: 'no_command_channel' })
+    }
+    try {
+      return Promise.resolve(ns.execute(sessionId, line, [])).then(function (result) {
+        if (result && result.ok === true) return { ok: true, value: result.value }
+        var reason = result && result.error && typeof result.error.message === 'string' ? result.error.message : 'command_failed'
+        return { ok: false, reason: reason }
+      }).catch(function () { return { ok: false, reason: 'command_failed' } })
+    } catch (_error) {
+      return Promise.resolve({ ok: false, reason: 'command_failed' })
+    }
+  }
+
   ctx.inject(['locale'], function (scope) {
     setLocale(scope.locale)
     scope.effect(function () {
@@ -171,6 +189,16 @@ function register(ctx) {
         setCatalogState(fallbackReady ? 'ready' : 'absent')
       }
     }, 'consult-advisor: models namespace handle')
+  })
+  ctx.inject(['remote', 'remote.commands'], function (scope) {
+    var direct = safeProp(scope, 'remote.commands')
+    var nested = safeProp(safeProp(scope, 'remote'), 'commands')
+    handles.commandsNamespace = direct && typeof direct.execute === 'function'
+      ? direct
+      : (nested && typeof nested.execute === 'function' ? nested : null)
+    scope.effect(function () {
+      return function () { handles.commandsNamespace = null }
+    }, 'consult-advisor: commands namespace handle')
   })
   if (handles.catalogState === 'pending' && typeof setTimeout === 'function') {
     modelsWaitTimer = setTimeout(function () {
@@ -289,6 +317,7 @@ function register(ctx) {
       getForm: function () { return handles.form },
       loadCatalog: loadCatalog,
       fetchStats: fetchStats,
+      executeAdvisorCommand: executeAdvisorCommand,
       valueOf: valueOf,
       mutateOps: mutateOps,
       write: write,

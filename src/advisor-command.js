@@ -23,6 +23,7 @@ import {
   resolveRouteCapacity,
 } from './context-budget.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
+import { parseRouteText, parseSessionScopeCommand } from './session-scope.js'
 
 /** 命令名（不含斜杠）。 */
 export const COMMAND_NAME = 'advisor'
@@ -39,6 +40,8 @@ export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
   if (text === '') return { action: 'on' }
   const lower = text.toLowerCase()
+  const sessionParsed = parseSessionScopeCommand(text)
+  if (sessionParsed !== null) return { action: 'session', session: sessionParsed }
   // 独立复核（显式标记）：只登记、不派发、不改全局开关。
   if (lower === 'audit' || lower === 'audit on' || lower === 'audit mark') return { action: 'audit' }
   if (lower === 'audit off' || lower === 'audit cancel' || lower === 'audit revoke' || lower === 'audit clear') return { action: 'audit-revoke' }
@@ -49,17 +52,9 @@ export function parseAdvisorCommand(rawInput) {
   if (lower === 'test' || lower === 'ping' || lower === 'check') return { action: 'test' }
   if (lower === 'models' || lower === 'list' || lower === 'catalog') return { action: 'models' }
   if (lower === 'reset' || lower === 'default') return { action: 'reset' }
-  // provider/model 形式；也接受只写 model（沿用当前 provider）。
-  const slash = text.indexOf('/')
-  if (slash > 0) {
-    const provider = text.slice(0, slash).trim()
-    const model = text.slice(slash + 1).trim()
-    if (provider === '' || model === '') return { action: 'bad', text }
-    return { action: 'set', provider, model }
-  }
-  // 裸 token 只有在长得像模型 id 时才当模型名：真实 id 一定带 - . : 之一，
-  // 这样 `/advisor nonsense` 会报错而不是悄悄把顾问换成不存在的模型。
-  if (/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(text) && /[.:_-]/.test(text)) return { action: 'set', model: text }
+  // 仅接受完整 provider/model 形式，与会话投影严格同源；裸模型名一律拒绝，避免内存与投影分叉。
+  const route = parseRouteText(text)
+  if (route !== undefined) return { action: 'set', provider: route.provider, model: route.model }
   return { action: 'bad', text }
 }
 
@@ -77,7 +72,9 @@ function formatDuration(ms) {
 export function renderAdvisorStatus(state, isDefault = true) {
   let headline
   if (!state.enabled) {
-    headline = `Advisor: off. Run \`/advisor on\` to turn it back on (same switch as Settings → 顾问).`
+    headline = state.blockedByGlobalOff === true
+      ? 'Advisor: off (blocked by global switch; this session preference is on). Run `/advisor on` to turn the global switch back on (same switch as Settings → 顾问).'
+      : `Advisor: off. Run \`/advisor on\` to turn it back on (same switch as Settings → 顾问).`
   } else if (state.provider === '' || state.model === '') {
     headline = 'Advisor: on, but no advisor model is configured. Run `/advisor <provider>/<model>`.'
   } else {
@@ -110,6 +107,13 @@ export function renderAdvisorStatus(state, isDefault = true) {
     triggerParts.push(`proactiveEarlyStopFallback=${state.finalReviewProactiveFallback === true ? 'on' : 'off'}`)
   }
   lines.push(`Triggers: ${triggerParts.join(' · ')}`)
+  if (state.sessionSources && typeof state.sessionSources === 'object') {
+    const sources = state.sessionSources
+    const enabledDesc = state.blockedByGlobalOff === true
+      ? 'off (blocked by global; session=on)'
+      : `${state.enabled ? 'on' : 'off'} (${sources.enabled})`
+    lines.push(`Session scope: enabled=${enabledDesc} · strategy=${strategyName} (${sources.strategy}) · model=${state.provider && state.model ? `${state.provider}/${state.model}` : 'unset'} (${sources.route})`)
+  }
   if (strategyName === 'breakthrough' && finalReviewKnown && state.finalReview === false) {
     lines.push('Warning: breakthrough + finalReview=off has NO automatic fallback — the only trigger is the main model calling consult_advisor after a reminder. Enable finalReview or switch strategy (e.g. proactive).')
   }
@@ -408,7 +412,7 @@ export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'on | off | status | test | reset | audit [off|status] | provider/model' },
+    input: { hint: 'on | off | status | test | reset | audit [off|status] | provider/model | session on|off|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
@@ -424,16 +428,28 @@ export function createAdvisorCommand(io) {
         : undefined
       const activeProvider = session.provider || global.provider
       const activeModel = session.model || global.model
+      const globalEnabled = global.enabled === true
+      const enabledForSession = globalEnabled && session.enabled !== false
+      const blockedByGlobalOff = !globalEnabled && session.enabled === true
+      const strategyForSession = typeof session.strategy === 'string' ? session.strategy : global.strategy
+      const routePinned = typeof session.provider === 'string' || typeof session.model === 'string'
+      const sessionSources = {
+        enabled: typeof session.enabled === 'boolean' ? 'session' : 'global',
+        strategy: typeof session.strategy === 'string' ? 'session' : 'global',
+        route: routePinned ? 'session' : 'global',
+      }
       const modelInfo = typeof io.readModelInfo === 'function' && activeProvider && activeModel
         ? io.readModelInfo(activeProvider, activeModel)
         : undefined
       const current = {
-        enabled: global.enabled === true,
+        enabled: enabledForSession,
+        blockedByGlobalOff,
         provider: activeProvider,
         model: activeModel,
         modelInfo,
-        route: global.route,
-        strategy: global.strategy,
+        route: routePinned ? `${activeProvider}/${activeModel}` : global.route,
+        strategy: strategyForSession,
+        sessionSources,
         reviewEverySteps: global.reviewEverySteps,
         finalReviewProactiveFallback: global.finalReviewProactiveFallback,
         maxEvents: global.maxEvents,
@@ -467,13 +483,14 @@ export function createAdvisorCommand(io) {
         recentTurnNudges: typeof io.readRecentTurnStats === 'function' ? io.readRecentTurnStats() : undefined,
       }
       const isDefault = !session.provider && !session.model
+        && typeof session.enabled !== 'boolean' && typeof session.strategy !== 'string'
 
       if (parsed.action === 'audit' || parsed.action === 'audit-revoke' || parsed.action === 'audit-status') {
         if (typeof io.armAudit !== 'function') {
           return { kind: 'error', text: 'Advisor audit: this channel is unavailable in this host.' }
         }
         return io.armAudit({
-          config: global,
+          config: { ...global, enabled: current.enabled, strategy: current.strategy, provider: current.provider, model: current.model },
           route: { enabled: current.enabled, provider: current.provider, model: current.model },
           sessionId: typeof sessionId === 'string' ? sessionId : '',
           mode: parsed.action === 'audit' ? 'mark' : parsed.action === 'audit-revoke' ? 'revoke' : 'status',
@@ -481,6 +498,53 @@ export function createAdvisorCommand(io) {
       }
       if (parsed.action === 'status') {
         return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
+      }
+      if (parsed.action === 'session') {
+        const spec = parsed.session
+        if (spec.kind === 'status') return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
+        if (spec.kind === 'bad') {
+          return { kind: 'error', text: `Advisor session: ${spec.error}. Use session on|off|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status.` }
+        }
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          return { kind: 'error', text: 'Advisor session: no current session to scope this to.' }
+        }
+        if (spec.kind === 'reset') {
+          io.resetSession(sessionId)
+          const reset = {
+            ...current,
+            enabled: globalEnabled,
+            blockedByGlobalOff: false,
+            provider: global.provider,
+            model: global.model,
+            route: global.route,
+            strategy: global.strategy,
+            sessionSources: { enabled: 'global', strategy: 'global', route: 'global' },
+          }
+          return { kind: 'success', text: renderAdvisorStatus(reset, true) }
+        }
+        const patch = spec.kind === 'enabled' ? { enabled: spec.value }
+          : spec.kind === 'strategy' ? { strategy: spec.value }
+            : spec.value === undefined ? { provider: undefined, model: undefined }
+              : { provider: spec.value.provider, model: spec.value.model }
+        const next = io.writeSession(sessionId, patch)
+        const nextProvider = next.provider || global.provider
+        const nextModel = next.model || global.model
+        const nextRoutePinned = typeof next.provider === 'string' || typeof next.model === 'string'
+        const updated = {
+          ...current,
+          enabled: globalEnabled && next.enabled !== false,
+          blockedByGlobalOff: !globalEnabled && next.enabled === true,
+          provider: nextProvider,
+          model: nextModel,
+          route: nextRoutePinned ? `${nextProvider}/${nextModel}` : global.route,
+          strategy: typeof next.strategy === 'string' ? next.strategy : global.strategy,
+          sessionSources: {
+            enabled: typeof next.enabled === 'boolean' ? 'session' : 'global',
+            strategy: typeof next.strategy === 'string' ? 'session' : 'global',
+            route: nextRoutePinned ? 'session' : 'global',
+          },
+        }
+        return { kind: 'success', text: renderAdvisorStatus(updated, false) }
       }
       if (parsed.action === 'test') {
         if (current.provider === '' || current.model === '') {
@@ -523,40 +587,77 @@ export function createAdvisorCommand(io) {
         return { kind: 'success', text: lines.join('\n') }
       }
       if (parsed.action === 'on') {
-        if (!current.enabled) {
+        if (global.enabled !== true) {
           const ok = await io.writeGlobal({ enabled: true })
           if (!ok) return { kind: 'error', text: 'Advisor: could not write the global switch.' }
         }
-        return { kind: 'success', text: renderAdvisorStatus({ ...current, enabled: true }, isDefault) }
+        const effectiveEnabled = session.enabled !== false
+        return {
+          kind: 'success',
+          text: renderAdvisorStatus({
+            ...current,
+            enabled: effectiveEnabled,
+            blockedByGlobalOff: false,
+            sessionSources: { ...sessionSources, enabled: typeof session.enabled === 'boolean' ? 'session' : 'global' },
+          }, isDefault),
+        }
       }
       if (parsed.action === 'off') {
-        if (current.enabled) {
+        if (global.enabled === true) {
           const ok = await io.writeGlobal({ enabled: false })
           if (!ok) return { kind: 'error', text: 'Advisor: could not write the global switch.' }
         }
-        return { kind: 'success', text: renderAdvisorStatus({ ...current, enabled: false }, isDefault) }
+        return {
+          kind: 'success',
+          text: renderAdvisorStatus({
+            ...current,
+            enabled: false,
+            blockedByGlobalOff: session.enabled === true,
+            sessionSources: { ...sessionSources, enabled: typeof session.enabled === 'boolean' ? 'session' : 'global' },
+          }, isDefault),
+        }
       }
       if (parsed.action === 'reset') {
         if (typeof sessionId === 'string') io.resetSession(sessionId)
-        return { kind: 'success', text: renderAdvisorStatus({ ...current, provider: global.provider, model: global.model }, true) }
+        return {
+          kind: 'success',
+          text: renderAdvisorStatus({
+            ...current,
+            enabled: globalEnabled,
+            blockedByGlobalOff: false,
+            provider: global.provider,
+            model: global.model,
+            route: global.route,
+            strategy: global.strategy,
+            sessionSources: { enabled: 'global', strategy: 'global', route: 'global' },
+          }, true),
+        }
       }
       if (parsed.action === 'set') {
         if (typeof sessionId !== 'string') {
           return { kind: 'error', text: 'Advisor: no session to scope this model to.' }
         }
         const next = io.writeSession(sessionId, {
-          provider: parsed.provider ?? current.provider,
-          model: parsed.model ?? current.model,
+          provider: parsed.provider,
+          model: parsed.model,
+          enabled: true,
         })
-        if (!current.enabled) await io.writeGlobal({ enabled: true })
         return {
           kind: 'success',
-          text: renderAdvisorStatus({ enabled: true, provider: next.provider, model: next.model }, false),
+          text: renderAdvisorStatus({
+            ...current,
+            enabled: globalEnabled,
+            blockedByGlobalOff: !globalEnabled,
+            provider: next.provider,
+            model: next.model,
+            route: `${next.provider}/${next.model}`,
+            sessionSources: { enabled: 'session', strategy: sessionSources.strategy, route: 'session' },
+          }, false),
         }
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, provider/model, or audit [off|status].`,
+        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, <provider>/<model>, session ..., or audit [off|status].`,
       }
     },
   }

@@ -416,6 +416,7 @@ export function sanitizeLogEntry(entry, ts) {
     if (failureKind !== undefined) out.failureKind = failureKind
     const strategy = enumOf(entry.strategy, LOG_STRATEGIES)
     if (strategy !== undefined) out.strategy = strategy
+    if (entry.sessionScope === true) out.sessionScope = true
     const protocol = enumOf(entry.protocol, AUDIT_PROTOCOLS)
     if (protocol !== undefined) out.protocol = protocol
     const phase = enumOf(entry.phase, LOG_PHASES)

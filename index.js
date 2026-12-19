@@ -15,6 +15,7 @@
 import z from '@deepseek-ai/schemastery'
 
 import {
+  STRATEGIES,
   isNativeTopLevel,
   isPilotPreset,
   isSameModel,
@@ -24,6 +25,11 @@ import {
 } from './src/config.js'
 import { createAdvisorCommand } from './src/advisor-command.js'
 import { createAdvisorState, createAuditState } from './src/advisor-state.js'
+import {
+  SESSION_SCOPE_PROJECTION_KEY,
+  createSessionScopeProjectionDefinition,
+  overrideFromProjectionState,
+} from './src/session-scope.js'
 import { armAudit, createAuditHook, createAuditObserver, createAuditPreStep } from './src/audit.js'
 import { applyDynamicChoiceFields, applyStaticChoiceFields, joinRoute, splitRoute } from './src/dsh-go/choice-fields.js'
 import { buildStatsText, createDshGoHost } from './src/dsh-go/host.js'
@@ -83,10 +89,10 @@ export const Config = z.object({
   finalReview: z.boolean().default(true).volatile()
     .description({ zh: '收尾复核：回合收尾时由运行时请顾问复核一次（初答可能已显示），有建议就让主模型补充或改写回复。', en: 'Turn-end review: the runtime asks the advisor once at turn end (initial reply may already be visible), and the main model follows up or rewrites its reply if there is advice.' }),
   /** 「中途汇报」回合（只读巡检 / 异步等待）是否要审：跳过，还是改用阶段巡检口径。 */
-  finalReviewInterimMode: z.string().default('skip').volatile()
+  finalReviewInterimMode: z.string().default('skip').volatile().hidden()
     .description({ zh: '中途汇报审阅：只查状态、等后台这类回合跳过收尾审阅（可选改为按阶段巡检口径审）。', en: 'Interim turns: skip the final review for progress-only turns, or review them with the interim rubric.' }),
   /** proactive 模式下回合没走到巡检步数就收尾时，是否补一次收尾审阅。 */
-  finalReviewProactiveFallback: z.boolean().default(true).volatile()
+  finalReviewProactiveFallback: z.boolean().default(true).volatile().hidden()
     .description({ zh: '早停兜底：定时巡检模式下回合提前收尾时补审一次，避免短回合一次都碰不到顾问。', en: 'Early-stop fallback: review once when a periodic-patrol turn closes before reaching the patrol interval.' }),
   /** 仅指定主模型时的白名单（每项形如 "provider/model"）。 */
   mainModels: z.array(z.string()).default([]).volatile()
@@ -124,12 +130,30 @@ export const Config = z.object({
    */
   fallbackRoute: z.string().default('').volatile()
     .description({ zh: '降级路由：主路由限流或出错时换这条路由重试一次（留空则不降级）。', en: 'Fallback route: retry once on this route when the main one is rate-limited or fails (empty disables it).' }),
+  /** 上下文覆盖策略：economy 经济 / smart 智能 / complete 完整。 */
+  contextStrategy: z.string().default('smart').volatile()
+    .description({ zh: '上下文策略：经济 / 智能 / 完整三档，决定证据覆盖的积极程度。', en: 'Context strategy: economy / smart / complete evidence coverage.' }),
+  /** 显式声明顾问模型上下文窗口；0 表示读宿主元数据。 */
+  modelContextWindow: z.number().default(0).volatile()
+    .description({ zh: '模型窗口：手工声明上下文窗口 Token，0 表示自动读取。', en: 'Model context window: explicit token window; 0 reads host metadata.' }),
+  /** 独立复核开关口径：explicit 只认 /advisor audit；off 关闭。 */
+  auditPolicy: z.string().default('explicit').volatile()
+    .description({ zh: '独立复核：explicit 只认 /advisor audit 标记；off 关闭整条通道。', en: 'Audit policy: explicit only via /advisor audit; off disables the channel.' }),
+  /** 独立复核谱系口径。 */
+  auditFamilyPolicy: z.string().default('prefer_different').volatile()
+    .description({ zh: '复核谱系：prefer_different 尽量不同模型；require_verified_different 无法核实则不发。', en: 'Audit lineage: prefer a different model, or require verified different lineage.' }),
   /** 会话内顾问调用次数上限；0 = 不限。 */
   budgetMaxCallsPerSession: z.number().default(0).volatile()
     .description({ zh: '会话上限：单个会话内最多请顾问几次，0 表示不限。', en: 'Session cap: how many advisor calls one session may make; 0 means unlimited.' }),
   /** 每日顾问调用次数上限；0 = 不限（跨会话、跨重启累计）。 */
   budgetMaxCallsPerDay: z.number().default(0).volatile()
     .description({ zh: '每日上限：一天内最多请顾问几次，0 表示不限。', en: 'Daily cap: how many advisor calls one day may make; 0 means unlimited.' }),
+  /** 单个会话 Token 上限；0 = 不限。 */
+  budgetMaxTokensPerSession: z.number().default(0).volatile()
+    .description({ zh: '会话 Token 上限：单个会话累计使用多少 Token 后停发，0 表示不限。', en: 'Session token cap: accumulated advisor tokens per session; 0 means unlimited.' }),
+  /** 每日 Token 上限；0 = 不限。 */
+  budgetMaxTokensPerDay: z.number().default(0).volatile()
+    .description({ zh: '每日 Token 上限：一天内累计使用多少 Token 后停发，0 表示不限。', en: 'Daily token cap: accumulated advisor tokens per day; 0 means unlimited.' }),
 })
 
 /**
@@ -161,8 +185,20 @@ export function apply(ctx, rawConfig) {
     sessionUsage: sessionId => runtime.sessionUsageOf?.(sessionId) ?? { totalCalls: 0, totalTokens: 0 },
   })
   const runtime = createRuntime({ insights })
-  // 会话级模型覆盖（`/advisor <provider>/<model>` 用）；开关永远读全局配置。
+  // 会话级作用域：enabled/strategy/provider/model 稀疏覆盖；缺省字段继承全局。
   const advisorState = createAdvisorState()
+  let sessionProjectionHandle = null
+  const hydrateSessionFromProjection = session => {
+    if (sessionProjectionHandle === null || !session || typeof session !== 'object') return
+    const sessionId = session.id
+    if (typeof sessionId !== 'string' || sessionId === '') return
+    try {
+      const state = sessionProjectionHandle.stateOf(session)
+      if (state !== undefined) advisorState.replace(sessionId, overrideFromProjectionState(state))
+    } catch {
+      // 投影不可读时保持内存覆盖；旧宿主或不支持投影的会话仍可本次运行使用。
+    }
+  }
   // 独立复核（audit）的一次性标记状态：命令只登记，通道在回合收尾时消费。
   const auditState = createAuditState()
   // 会话事件观察器：认领人工请求、收集主模型的逐项回执、回合结束收口。
@@ -186,6 +222,20 @@ export function apply(ctx, rawConfig) {
   let refreshTimer = null
   let refreshEpoch = 0
   let syncChain = Promise.resolve()
+  void (async () => {
+    try {
+      const projections = typeof ctx.get === 'function' ? ctx.get('sessionProjections') : undefined
+      if (!projections || typeof projections.register !== 'function') return
+      const handle = await projections.register(createSessionScopeProjectionDefinition())
+      if (disposed) {
+        await handle?.dispose?.()
+        return
+      }
+      sessionProjectionHandle = handle
+    } catch (error) {
+      ctx.logger?.warn?.('consult-advisor: session projection unavailable; session overrides stay memory-only for this run: %s', String(error))
+    }
+  })()
 
   /**
    * 现读配置：volatile 字段是引用，改设置后下一次读就是新值。
@@ -200,15 +250,41 @@ export function apply(ctx, rawConfig) {
       provider: pendingRouteOverride.provider,
       model: pendingRouteOverride.model,
     }
-    const problems = []
+    const problems = res.problems.filter(
+      problem => problem !== 'enabled=true 时必须配置 provider' && problem !== 'enabled=true 时必须配置 model',
+    )
     if (merged.enabled) {
       if (merged.provider === '') problems.push('enabled=true 时必须配置 provider')
       if (merged.model === '') problems.push('enabled=true 时必须配置 model')
     }
-    if (merged.maxOutputTokens > merged.maxInputTokens) {
-      problems.push('maxOutputTokens 不得大于 maxInputTokens')
-    }
     return { ok: problems.length === 0, config: merged, problems }
+  }
+
+  /**
+   * 某会话的有效配置：会话覆盖逐字段优先于全局，其余字段实时继承全局。
+   * provider/model 的旧会话覆盖继续生效；sessionScopeRevision 进入派发指纹。
+   */
+  const effectiveConfig = sessionId => {
+    const base = current().config
+    const override = advisorState.get(sessionId)
+    const hasEnabled = typeof override.enabled === 'boolean'
+    const hasStrategy = typeof override.strategy === 'string' && STRATEGIES.includes(override.strategy)
+    const hasRoute = typeof override.provider === 'string' || typeof override.model === 'string'
+    if (!hasEnabled && !hasStrategy && !hasRoute) return base
+    const provider = override.provider || base.provider
+    const model = override.model || base.model
+    // 全局总开关作为硬刹车：全局关闭时，任何会话覆盖都不得开启外发。
+    const enabled = base.enabled === true && override.enabled !== false
+    return {
+      ...base,
+      enabled,
+      strategy: hasStrategy ? override.strategy : base.strategy,
+      provider,
+      model,
+      route: provider !== '' && model !== '' ? `${provider}/${model}` : base.route,
+      sessionScopeOrigin: 'session',
+      sessionScopeRevision: advisorState.revisionOf(sessionId),
+    }
   }
 
   const invalidateSettings = () => {
@@ -226,12 +302,11 @@ export function apply(ctx, rawConfig) {
    * @returns {{enabled: boolean, provider: string, model: string}} 路由。
    */
   const routeOf = sessionId => {
-    const config = current().config
-    const session = advisorState.get(sessionId)
+    const config = effectiveConfig(sessionId)
     return {
       enabled: config.enabled,
-      provider: session.provider || config.provider,
-      model: session.model || config.model,
+      provider: config.provider,
+      model: config.model,
     }
   }
 
@@ -242,6 +317,8 @@ export function apply(ctx, rawConfig) {
    */
   const live = sessionId => {
     if (!current().ok) return false
+    const config = effectiveConfig(sessionId)
+    if (config.enabled === true && (config.provider === '' || config.model === '')) return false
     const route = routeOf(sessionId)
     return route.enabled && route.provider !== '' && route.model !== ''
   }
@@ -253,11 +330,12 @@ export function apply(ctx, rawConfig) {
   })
 
   const disposeEvents = ctx.on('session/event', (session, event) => {
+    hydrateSessionFromProjection(session)
     // 独立复核的标记与回执观察不受「原生顶层」限制：标记登记在哪个会话，
     // 那个会话就必须能消费它，否则标记会一直挂着直到过期、用户什么反馈都收不到。
     observeAudit(session, event)
     if (isNativeTopLevel({ session })) {
-      const config = current().config
+      const config = effectiveConfig(session?.id)
       runtime.syncStrategy?.(session, config.strategy)
       runtime.recordSessionEvent(session, event, config.maxEvents)
       // 采纳推断：看主模型在这条建议之后做了什么。
@@ -265,7 +343,7 @@ export function apply(ctx, rawConfig) {
       if (event?.type === 'turn/end') {
         insights.settleTurn(session)
         const skipReason = !live(session?.id) ? 'advisor_off' : undefined
-        runtime.flushTurnSummary?.(session, { strategy: config.strategy, skipReason })
+        runtime.flushTurnSummary?.(session, { strategy: config.strategy, skipReason, sessionScope: config.sessionScopeOrigin === 'session' })
       }
     }
   })
@@ -279,8 +357,9 @@ export function apply(ctx, rawConfig) {
    */
   const activeForStep = (agent, modelSelection) => {
     const sessionId = agent?.session?.id
+    hydrateSessionFromProjection(agent?.session)
     if (!live(sessionId)) return false
-    const config = current().config
+    const config = effectiveConfig(sessionId)
     if (agent !== undefined) {
       if (!isPilotPreset(resolvePresetId(ctx, agent), config) || !isNativeTopLevel(agent)) return false
     }
@@ -296,9 +375,9 @@ export function apply(ctx, rawConfig) {
   // 定时巡检（proactive）模式下不向主模型暴露工具（对齐 MiniMax v3.1.22），改由运行时在 agent/pre-step 自动巡检。
   const toolVisibility = mountToolVisibility({
     ctx,
-    tool: createTool(ctx, () => current().config, runtime, undefined, advisorState, live),
+    tool: createTool(ctx, sessionId => effectiveConfig(sessionId), runtime, undefined, advisorState, live),
     isEligible: (agent, modelSelection) => {
-      if (current().config.strategy === 'proactive') return false
+      if (effectiveConfig(agent?.session?.id).strategy === 'proactive') return false
       return activeForStep(agent, modelSelection)
     },
   })
@@ -308,7 +387,7 @@ export function apply(ctx, rawConfig) {
   const auditPreStep = createAuditPreStep({ auditState })
   const proactivePreStep = createProactivePreStep({
     ctx,
-    readConfig: () => current().config,
+    readConfig: sessionId => effectiveConfig(sessionId),
     routeOf,
     activeForStep,
     runtime,
@@ -338,7 +417,7 @@ export function apply(ctx, rawConfig) {
 
   const disposeAudit = ctx.on('agent/turn-stopping', createAuditHook({
     ctx,
-    readConfig: () => current().config,
+    readConfig: sessionId => effectiveConfig(sessionId),
     routeOf,
     runtime,
     auditState,
@@ -351,7 +430,7 @@ export function apply(ctx, rawConfig) {
   // 这条路径保证顾问仍然看过。
   const disposeFinalReview = ctx.on('agent/turn-stopping', createFinalReviewHook({
     ctx,
-    readConfig: () => current().config,
+    readConfig: sessionId => effectiveConfig(sessionId),
     routeOf,
     runtime,
     advisorState,
@@ -372,7 +451,7 @@ export function apply(ctx, rawConfig) {
       order: 10300,
       text: context => {
         if (!activeForStep(context?.agent, context?.modelSelection)) return ''
-        const config = current().config
+        const config = effectiveConfig(context?.agent?.session?.id)
         return mainModelSection(config.strategy, config.reviewEverySteps, config.privacyTier)
       },
     }),
@@ -381,7 +460,7 @@ export function apply(ctx, rawConfig) {
       order: 10300,
       interpolate: false,
       text: context => {
-        const config = current().config
+        const config = effectiveConfig(context?.agent?.session?.id)
         if (config.strategy !== 'breakthrough') return ''
         if (!activeForStep(context?.agent, context?.modelSelection)) return ''
         const session = context?.agent?.session
@@ -392,7 +471,7 @@ export function apply(ctx, rawConfig) {
           const turnKey = `${sessionId}#${turn ?? 'live'}`
           const configuredMax = config.maxConsultationsPerTurn ?? 4
           const baseLimit = Math.min(configuredMax, config.breakthroughMaxPerTurn ?? 2)
-          const maxInTurn = baseLimit + (config.refineEnabled ? config.maxRefinements : 0)
+          const maxInTurn = baseLimit
           const maxAttempts = maxInTurn + 2
           if (runtime.successCountOf(turnKey) >= maxInTurn || runtime.requestCountOf(turnKey) >= maxAttempts) return ''
         }
@@ -801,6 +880,11 @@ export function apply(ctx, rawConfig) {
     safeDispose('inbox', disposeInbox)
     safeDispose('events', disposeEvents)
     safeDispose('auditState', () => auditState.dispose())
+    safeDispose('sessionProjection', () => {
+      const handle = sessionProjectionHandle
+      sessionProjectionHandle = null
+      if (handle && typeof handle.dispose === 'function') void handle.dispose()
+    })
     safeDispose('advisorState', () => advisorState.dispose())
     safeDispose('runtime', () => runtime.dispose())
   }

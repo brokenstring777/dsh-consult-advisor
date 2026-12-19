@@ -1,6 +1,8 @@
-# 配置分档（0.12.1）
+> 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
 
-> 本文件是 0.12.1 观察期的配置分档记录：**只标不删，不新增配置项，不改默认策略与 finalReview 默认**。
+# 配置分档（0.13.0）
+
+> 本文件记录观察期配置分档：**只标不删，不新增配置项，不改默认策略与 finalReview 默认**。0.13.0 起 D7 已删除 improvement/refinement 功能，对应三键仅保留兼容读取。
 > 71 项 = `src/config.js` 中 `DEFAULTS` 的全部键；机器可读来源见 [config-tiers.json](config-tiers.json)。
 
 ## 总览
@@ -10,8 +12,8 @@
 | 保留——有界面 / 明确场景 | 30 | 用户可直接在设置页/原生表单操作，或对应明确的高级使用场景；本轮不改行为。 |
 | 保留——内部边界 | 26 | 不面向普通用户，但承担超时、预算、隔离、轮转、单派发契约等运行边界；本轮保留。 |
 | 冻结成常量（仍接受旧键） | 2 | 值固定为常量，配置里写旧键仍可解析（不报错），但不改变行为；本轮不删除键。 |
-| 标弃用（仍读不删） | 9 | 旧上限四项与不产生提醒信号的卡住阈值；标弃用并从新配置引导中淡出，但归一化仍读取以兼容旧配置。 |
-| 冻结待定 | 4 | 无真实收益证据前保持默认关闭/冻结；观察期不改默认，不删键，待后续专项评审。 |
+| 标弃用（仍读不删） | 12 | 旧上限四项、不产生提醒信号的卡住阈值，以及 D7 已删除功能的 refinement 三键；归一化仍读取以兼容旧配置，但不再产生相应行为。 |
+| 冻结待定 | 1 | 仅 `multiBatchEnabled`：无真实收益证据前保持默认关闭/冻结；观察期不改默认，不删键，待后续专项评审。 |
 | **合计** | **71** | 与 DEFAULTS 键数一致 |
 
 ## 分档明细（折叠）
@@ -99,7 +101,7 @@
 </details>
 
 <details>
-<summary><b>标弃用（仍读不删）</b>（9 项）— 旧上限四项与不产生提醒信号的卡住阈值；标弃用并从新配置引导中淡出，但归一化仍读取以兼容旧配置。</summary>
+<summary><b>标弃用（仍读不删）</b>（12 项）— 旧上限四项、不产生提醒信号的卡住阈值，以及 D7 已删除功能的 refinement 三键；标弃用并从新配置引导中淡出，但归一化仍读取以兼容旧配置。</summary>
 
 | # | 配置键 | 默认值 | 理由 |
 |---:|---|---|---|
@@ -112,25 +114,85 @@
 | 65 | `stuckElapsedMs` | `180000` | 无提醒信号阈值：stagnation 耗时阈值不进入 stuckNudge 文案；标弃用。 |
 | 66 | `stuckMinStepsForElapsed` | `8` | 无提醒信号阈值：仅配合耗时停滞判定，不产生提醒信号；标弃用。 |
 | 67 | `stuckNoProgressSteps` | `10` | 无提醒信号阈值：无进展步数停滞不进入 stuckNudge 文案；标弃用。 |
+| 68 | `refineEnabled` | `false` | D7 决定删除改进轮次：旧键仅兼容读取、不再产生行为；默认值保留用于冻结守卫与旧配置不崩。 |
+| 69 | `refineThreshold` | `0.6` | D7 决定删除改进轮次：旧键仅兼容读取、不再产生行为；默认值保留用于冻结守卫与旧配置不崩。 |
+| 70 | `maxRefinements` | `3` | D7 决定删除改进轮次：旧键仅兼容读取、不再产生行为；默认值保留用于冻结守卫与旧配置不崩。 |
 
 </details>
 
 <details>
-<summary><b>冻结待定</b>（4 项）— 无真实收益证据前保持默认关闭/冻结；观察期不改默认，不删键，待后续专项评审。</summary>
+<summary><b>冻结待定</b>（1 项）— 无真实收益证据前保持默认关闭/冻结；观察期不改默认，不删键，待后续专项评审。</summary>
 
 | # | 配置键 | 默认值 | 理由 |
 |---:|---|---|---|
-| 68 | `multiBatchEnabled` | `false` | 冻结待定：受控多批分块审阅仅作用于主动 tool 通道，默认关闭；无真实收益证据前不动默认。 |
-| 69 | `refineEnabled` | `false` | 冻结待定：改进轮次（refinement）实验能力，默认关闭；无真实评价集净收益证据前冻结。 |
-| 70 | `refineThreshold` | `0.6` | 冻结待定：refine 完成度阈值，随 refineEnabled 一并冻结。 |
-| 71 | `maxRefinements` | `3` | 冻结待定：改进轮次上限，随 refineEnabled 一并冻结。 |
+| 71 | `multiBatchEnabled` | `false` | 冻结待定：受控多批分块审阅仅作用于主动 tool 通道，默认关闭；无真实收益证据前不动默认。 |
 
 </details>
 
 ## 只标不删的边界
 
-- 本轮未删除任何配置键、未改 `DEFAULTS` 值、未改 `finalReview` 默认（仍为 `true`）、未改 `strategy` 默认（仍为 `minimax`）。
+- 配置键层面仍保留全部 71 个 `DEFAULTS` 键与默认值（含 D7 删除功能后的三个 refinement 旧键）；未改 `finalReview` 默认（仍为 `true`）、未改 `strategy` 默认（仍为 `minimax`）。
 - `auditDepth` / `auditTemplate`：归一化仍接受旧键（不报错），值恒为常量 `blind` / `general`。
 - 旧上限四项（`maxInputTokens` / `maxOutputTokens` / `maxConversationBytes` / `maxEvents`）与 5 个无提醒信号阈值标弃用，但归一化与读取路径保留。
-- `refineEnabled` / `refineThreshold` / `maxRefinements` / `multiBatchEnabled` 冻结待定：默认值不变（关闭/false）。
+- `refineEnabled` / `refineThreshold` / `maxRefinements` 按 D7 已删除对应功能，仅保留旧键兼容读取（不产生行为）；`multiBatchEnabled` 继续冻结待定、默认 `false`。
 - 三个提醒上限（2/3/4）是 `src/runtime.js` 内部常量，不在 71 项配置内；七个卡住阈值默认值由 `tests/freeze-guards.test.js` 哈希锁定。
+
+---
+
+## O6 公开配置面（0.13.0 起生效）
+
+> 观察期仍保留 `DEFAULTS` 的 **71 个历史键**与默认值；冻结守卫、旧配置兼容与上表分档不变。以下 **28 项**是公开的活跃配置：普通用户只需要理解主区 16 项；高级 9 项在设置页默认折叠；部署 3 项只在维护者文档出现。其余 **43 项为兼容/隐藏保值**：继续按旧语义读取、不进公开设置、不新增修改入口；观察期结束后再评估物理移除。
+
+### 主区 16 项（默认展开）
+
+| 键 | 默认 | 普通用户文案/作用 |
+|---|---|---|
+| `enabled` | false | 启用顾问：打开后主模型可随时请顾问复核 |
+| `route` | "" | 顾问模型（`provider/model`；`provider`/`model` 为永久兼容别名） |
+| `reasoningEffort` | "" | 推理强度；留空用适配器默认 |
+| `strategy` | minimax | 协作模式：节点把关 / 疑难会诊 / 定时巡检 |
+| `finalReview` | true | 收尾复核：回合收尾时由运行时请顾问复核一次 |
+| `reviewEverySteps` | 10 | 巡检间隔：仅定时巡检策略生效 |
+| `scope` | all | 生效范围：所有主模型 / 仅指定主模型 |
+| `mainModels` | [] | 指定主模型清单（`scope=selected` 时生效） |
+| `confirmBeforeSend` | true | 外发前确认：代码默认开启；安装补丁新装默认关闭，设置页明确说明差异与强制确认例外 |
+| `privacyTier` | full | 隐私档位：完整 / 仅对话文字摘要 |
+| `redactBeforeSend` | true | 外发前脱敏：路径、邮箱、长数字等机器标识 |
+| `secretPolicy` | mask | 凭据处理：打码继续 / 整包拦截 |
+| `outboundImagesEnabled` | true | 是否允许外发图片 |
+| `budgetMaxCallsPerSession` | 0 | 会话内调用次数上限，0 不限 |
+| `budgetMaxCallsPerDay` | 0 | 每日调用次数上限，0 不限 |
+| `decisionLogEnabled` | true | 决策日志（只记元数据，不记正文） |
+
+### 高级 9 项（设置页默认折叠）
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `auditPolicy` | explicit | 独立复核：仅 `/advisor audit` 显式标记 / 关闭 |
+| `auditFamilyPolicy` | prefer_different | 复核模型谱系：尽量不同 / 必须核实不同 |
+| `fallbackRoute` | "" | 备用路由：主路由限流或失败时的显式降级路由 |
+| `modelContextWindow` | 0 | 手工声明模型窗口 Token；0 自动读取 |
+| `contextStrategy` | smart | 上下文覆盖：economy / smart / complete |
+| `maxOutboundImages` | 4 | 单次外发图片张数上限（0 不限） |
+| `maxOutboundImageBytes` | 1048576 | 单张图片编码字节上限 |
+| `budgetMaxTokensPerSession` | 0 | 会话内顾问 Token 上限，0 不限 |
+| `budgetMaxTokensPerDay` | 0 | 每日顾问 Token 上限，0 不限 |
+
+### 仅文档部署 3 项（不进入普通设置界面）
+
+| 键 | 默认 | 谁改、为什么 |
+|---|---|---|
+| `pilotPreset` | "" | 部署者限定试点 preset；空表示所有原生顶层会话 |
+| `routeTransport` | "" | antigravity 路由传输契约；仅部署/适配调试，非普通配置 |
+| `routeSandbox` | false | 顾问调用传 `agySandbox:true` 的纵深防御；非普通配置 |
+
+### 其余 43 项兼容/隐藏保值
+
+`provider`、`model` 是路由兼容别名，继续读写但不再作为独立控件；其余 41 项按上表五档（keep 中未进活跃者 / keep-internal / freeze-constant / deprecated / freeze-pending）保留读取、默认值与测试覆盖，不进入公开界面。**活跃 28 不等于源码只剩 28 个键，也不代表 43 个旧键已可删除。**
+
+
+### D7 决定后的分档变化（实现记录）
+
+- **已删除**：`src/refinement.js`、工具内改进轮次/追加额度/自评置信度解析与专属测试；旧配置写 `refineEnabled:true` 也不再产生提示、额度或结果字段。
+- `refineEnabled`、`refineThreshold`、`maxRefinements` 保留在 `DEFAULTS`（71 键与默认值不变，冻结守卫原样通过），在分档中归为 **deprecated 兼容**；`freeze-pending` 只剩 `multiBatchEnabled`（继续冻结默认关）。
+- 新增档位合计：keep 30 / keep-internal 26 / freeze-constant 2 / deprecated 12 / freeze-pending 1 = 71。

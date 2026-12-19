@@ -7,6 +7,7 @@
 
 import { sumDispatchUsage } from './batch-review.js'
 import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context-budget.js'
+import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
 import { classifyFailure, failureText, httpStatusOf, isFallbackEligible, normalizeFallbackRoute, parseHttpStatus } from './failure.js'
@@ -20,6 +21,25 @@ const MAX_COLLECTED_CHARS = 65536
 // native tool isolation is unattested. Config decides the contract explicitly,
 // so adding a provider here does not silently reopen the boundary.
 export const UNVERIFIED_ROUTE_CONTRACTS = Object.freeze(['allow-unverified'])
+
+/**
+ * 读取目标路由的模型元数据并解析有效容量；查询失败按未知模型回退。
+ * 四个审阅通道共用这一个纯查询，避免各自复制后漂移。
+ * @param {object} ctx 宿主上下文
+ * @param {{provider: string, model: string}} targetRoute 目标路由
+ * @param {object} config 已归一化的有效配置
+ * @param {AbortSignal} [signal] 取消信号
+ * @returns {Promise<object>} 路由容量
+ */
+export async function lookupRouteCapacity(ctx, targetRoute, config, signal) {
+  let modelInfo
+  try {
+    modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, signal)
+  } catch {
+    modelInfo = undefined
+  }
+  return resolveRouteCapacity({ modelInfo, config })
+}
 
 /**
  * 该路由是否由"可观测但可能重派发"的第三方适配器提供。
