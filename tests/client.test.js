@@ -167,8 +167,10 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
 
   // 预算上限与决策日志开关：默认不限上限、日志默认开。
   const budgetFields = findNodes(sectionTree, n => n.props?.['data-budget-field'] !== undefined)
-  assert.equal(budgetFields.length, 2, 'settings should expose session and daily budget inputs')
+  assert.deepEqual(budgetFields.map(n => n.props['data-budget-field']), ['session', 'day', 'token-session', 'token-day'],
+    'settings should expose call budgets in main area and token budgets in advanced')
   assert.equal(budgetFields[0].props.value, '', '0 must render as an empty input (unlimited)')
+  assert.equal(budgetFields[2].props.value, '', '0 token budget must render as unlimited')
   const decisionLogSwitch = findNodes(sectionTree, n => n.props?.['data-decision-log'] !== undefined)[0]
   assert.ok(decisionLogSwitch, 'settings should expose the decision log switch')
   assert.equal(decisionLogSwitch.props['data-decision-log'], 'true', 'decision log defaults to on')

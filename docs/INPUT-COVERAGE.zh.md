@@ -1,3 +1,5 @@
+> 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
+
 # consult-advisor 输入截断改造方案：动态预算与证据覆盖
 
 **状态：已实现（0.11.0）**　｜　基线：0.10.0（`59199cc`）　｜　目标版本：0.11.0　｜　2026-12-13
@@ -160,8 +162,6 @@ flowchart TD
 
 ```powershell
 node --test tests/dispatch-integrity.test.js tests/tool.test.js tests/audit.test.js tests/decisions.test.js tests/dsh-go.test.js
-node scripts/verify-truncation-visibility.mjs
-node scripts/verify-privacy-tiers.mjs
 npm test
 npm run check
 ```
@@ -170,4 +170,4 @@ npm run check
 
 **回退条件：** 发现脱敏残片、越过调用额度、审阅旧版本或错误显示完整时，立即停用对应新策略。优先关闭分批，必要时恢复原单次组包路径，保留截断原因记录。历史数据无需回填。
 
-相关资料：[现有设计说明](DESIGN.zh.md) · [项目路线图](ROADMAP.zh.md) · [截断可见性验证](../scripts/verify-truncation-visibility.mjs) · [隐私档位验证](../scripts/verify-privacy-tiers.mjs)
+相关资料：[现有设计说明](DESIGN.zh.md) · [项目路线图](ROADMAP.zh.md)。原先的手工验证脚本 `verify-*.mjs` 已归档（维护者工作区 `_archive/maintainer-scripts-2026-12-19/`），对应回归由 `tests/` 覆盖。

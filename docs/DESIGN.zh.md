@@ -1,3 +1,5 @@
+> 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
+
 # 顾问复核：设计说明与演进记录
 
 [English](DESIGN.md) · [简体中文](DESIGN.zh.md)
@@ -208,3 +210,12 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 
 - 已合入 `main` 并随 `v0.10.0` 正式发版（`v0.11.0` 已在此基础上继续演进）。
 - 离线单测 630/630（`tests/audit.test.js` 39 条），覆盖登记流程、回合收尾独立分流与普通收尾复核让位、确定性证据包及其版本（含 `summary` 档、图片剥离、窗口裁剪与 `agy_tool` 桥接拆包）、强制确认预览下限、严格 `audit-v1` 契约与处置回执校验（空理由/包外引用拒收与未决分歧展示）、隔离口径判定、宿主事件回调重入 `session.append` 退微任务，以及核心未完成路径与改题作废边界；并已通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机端到端验收（`HOST_SCHEMA_ERRORS: 0`）。
+
+## 会话级作用域（0.13.0 新增可用性）
+
+- **状态形状**：每会话稀疏覆盖 `{ enabled?, strategy?, provider?, model? }`；缺省字段继承全局。只有主模型自选？否——仅影响顾问；不影响主模型选择。
+- **写入路径**：`/advisor session ...` 由 `src/session-scope.js` 解析；命令生命周期 `command/run` 记录原文入会话事件，无需新旁路数据库或 HTTP 写路由。`createAdvisorState` 保存本次运行即时 Map 与单调 revision；投影可用时回灌。
+- **持久化与可见**：注册只读投影 `consultAdvisorSession`（`stateVersion:1`，纯函数折叠 `command/run`）。客户端通过 `useProjection` 读取；经宿主 `remote.commands.execute(sessionId,line,[])` 写入。旧宿主缺失投影/命令通道时只本次运行有效，界面不声称已持久保存。
+- **生效**：`effectiveConfig(sessionId)` 逐字段合并；`routeOf`、`live`、工具显隐、tool/proactive/finalReview/audit、提示词与策略 epoch 均读取同一有效值。`sessionScopeRevision` 纳入 `DISPATCH_SCOPE_KEYS`：确认后改/清会话覆盖、切换启停或策略 ⇒ 旧卡 stale、零派发零送达；已花额度不回退。强制 audit/多批确认下限不变。
+- **日志与观察**：决策日志默认字段不改；回合摘要新增可选 `sessionScope:true`（仅会话覆盖回合）。`observe-nudges` 主队列排除这些回合（含关闭期零提醒回合）并单列 `excludedBySessionScope`，不进入冻结观察分母；无覆盖旧样本按全局解释。`recordAdvisorCall` 可继续沿用现有策略/路由字段记录实际生效值。
+- **升级风险面**：依赖 `conversation.input.right` 会话插槽、`remote.commands`、`sessionProjections.register` 与 `useProjection`；宿主 0.3.0-rc.4 源码证实这些接口，旧 rc 版本需矩阵验证，失败仅降级为本次运行有效。

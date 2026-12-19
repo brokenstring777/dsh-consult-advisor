@@ -32,7 +32,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 
-import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import {
   AUDIT_OUTPUT_CONTRACT,
@@ -45,12 +45,11 @@ import {
 } from './audit-protocol.js'
 import { estimateTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
-import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics, clipAdvisorOutput, OUTPUT_INCOMPLETE_REASONS } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
-import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { buildEvidencePack, droppedEvidenceIds, renderPackHeader } from './evidence-pack.js'
 import { failureText } from './failure.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
@@ -576,7 +575,7 @@ export function createAuditHook(deps) {
     let guard
     let reservations = []
     try {
-      const config = readConfig()
+      const config = readConfig(sessionId)
       const routeInfo = routeOf(sessionId)
       route = `${routeInfo.provider}/${routeInfo.model}`
       void writeDiag('audit:start', { sessionId, turn, route })
@@ -629,7 +628,7 @@ export function createAuditHook(deps) {
         runtime,
         agent,
         session: agent.session,
-        readConfig,
+        readConfig: () => readConfig(sessionId),
         readRoute: () => routeOf(sessionId),
         signals: signal === undefined ? [] : [signal],
       })
@@ -640,7 +639,7 @@ export function createAuditHook(deps) {
         if (blocked) return blocked
         // 回合已经结束：绝不补发。停止钩子晚到或顾问慢回来时，意见一个字节都不许再送。
         if (auditState.isTurnEnded(sessionId)) return { status: 'cancelled', reason: 'turn_ended' }
-        const live = readConfig()
+        const live = readConfig(sessionId)
         if (JSON.stringify([live.auditPolicy, live.auditDepth, live.auditFamilyPolicy]) !== auditScope) {
           return { status: 'stale', reason: 'audit_settings_changed' }
         }
@@ -672,16 +671,7 @@ export function createAuditHook(deps) {
         family: meta.family,
       })
 
-      const lookupModelCapacity = async targetRoute => {
-        let modelInfo
-        try {
-          modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
-        } catch {
-          modelInfo = undefined
-        }
-        return resolveRouteCapacity({ modelInfo, config })
-      }
-      const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const primaryCapacity = await lookupRouteCapacity(ctx, routeInfo, config, guard.signal)
       const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
         routeCapacity,
@@ -772,7 +762,7 @@ export function createAuditHook(deps) {
       }
 
       const replanForRoute = createRouteReplanner({
-        lookupCapacity: lookupModelCapacity,
+        lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
         config,
         channel: 'audit',
         primaryOutbound: outbound,
@@ -785,7 +775,7 @@ export function createAuditHook(deps) {
       const prepared = await prepareDispatch(ctx, {
         agent,
         config,
-        readConfig,
+        readConfig: () => readConfig(sessionId),
         route: routeInfo,
         readRoute: () => routeOf(sessionId),
         mainModel,
@@ -804,8 +794,8 @@ export function createAuditHook(deps) {
             sessionId,
             bytes: reservation?.bytes,
             maxTokens: reservation?.maxTokens,
-            maxConcurrent: readConfig().maxConcurrentPerProfile,
-            ttlMs: (readConfig().auditTimeoutMs ?? 100000) + 60_000,
+            maxConcurrent: readConfig(sessionId).maxConcurrentPerProfile,
+            ttlMs: (readConfig(sessionId).auditTimeoutMs ?? 100000) + 60_000,
           })
           : { ok: true }),
         renewReservation: handle => { runtime.renewDispatch?.(handle) },

@@ -161,6 +161,9 @@ window.__ModuleLoader__.load({
         menuBack: '返回',
         menuOff: '未开启',
         menuOn: '已开启',
+        globalOn: '全局：已开启',
+        globalOff: '全局：未开启',
+        globalNoModel: '全局：已开启 · 未选模型',
         menuNone: '未选择模型',
         menuOffItem: '关闭顾问',
         menuOnItem: '开启顾问',
@@ -171,6 +174,23 @@ window.__ModuleLoader__.load({
         menuNotice: '开启后每次咨询将把对话上下文（含工具参数、工具结果与图片）发给所选顾问模型。',
         searchClear: '清空搜索',
         capsuleLabel: '顾问',
+        sessionScopeTitle: '本对话',
+        sessionInheritGlobal: '跟随全局',
+        sessionOverridden: '仅本对话',
+        sessionSummaryOn: '本对话：开',
+        sessionSummaryOff: '本对话：关',
+        sessionSummaryBlockedGlobal: '本对话：关（受全局总开关暂停）',
+        sessionEnableLabel: '本对话启停',
+        sessionOn: '本对话开',
+        sessionOff: '本对话关',
+        sessionInherit: '跟随全局',
+        sessionStrategyLabel: '本对话策略',
+        sessionModelLabel: '本对话顾问模型',
+        sessionPickModel: '固定模型…',
+        sessionInheritModel: '恢复全局模型',
+        sessionReset: '全部恢复跟随全局',
+        sessionUnavailable: '当前未识别到会话，无法设置本对话覆盖。',
+        capsuleGlobalHint: '以下为全局默认；本对话的覆盖见上方「本对话」，已覆盖的字段不会被这里的改动改变。',
         capsuleAriaOn: '顾问已开启，点击打开设置面板',
         capsuleAriaOff: '顾问未开启，点击打开设置面板',
         capsuleAriaNoModel: '顾问已开启但未选择模型，点击选择模型',
@@ -203,6 +223,31 @@ window.__ModuleLoader__.load({
         budgetHint: '限制顾问的调用总量：会话内与每日各一个次数上限（0 表示不限）。越线后顾问停发并在状态面板提示。',
         budgetSession: '会话内次数',
         budgetDay: '每日次数',
+        budgetTokens: 'Token 预算',
+        budgetTokensSession: '会话内 Token',
+        budgetTokensDay: '每日 Token',
+        budgetTokensHint: '按顾问累计 Token 设上限（0 表示不限）；放在高级里，普通用户只需要设置次数。',
+        advancedTitle: '高级选项（通常无需修改）',
+        advancedHint: '独立复核、备用路由、上下文覆盖、图片上限与 Token 预算。默认值适用于绝大多数使用；改动会立即影响全局配置。',
+        contextStrategy: '上下文覆盖策略',
+        contextStrategyHint: '智能档按模型窗口自适应；经济档收紧证据；完整档更积极保留长证据。',
+        contextStrategyEconomy: '经济',
+        contextStrategySmart: '智能',
+        contextStrategyComplete: '完整',
+        modelContextWindow: '模型上下文窗口',
+        modelContextWindowHint: '手工声明顾问模型的窗口（Token）；0 表示自动读取宿主目录。',
+        fallbackRoute: '备用路由',
+        fallbackRouteHint: '主路由限流或出错时换这条模型重试一次，格式 provider/model；留空不降级。',
+        fallbackRoutePlaceholder: '例如 provider/model',
+        auditPolicyLabel: '独立复核通道',
+        auditPolicyHint: '只认 /advisor audit 对下一条消息的显式标记；可关闭整条通道。',
+        auditPolicyExplicit: '仅显式标记',
+        auditPolicyOff: '关闭',
+        auditFamilyPolicyLabel: '复核模型谱系',
+        auditFamilyPolicyHint: '尽量选不同模型；要求核实不同谱系时，无法核实就不外发。',
+        auditFamilyPrefer: '尽量不同',
+        auditFamilyVerified: '必须核实不同',
+        advancedImagesTitle: '图片数量与单图体积',
         budgetUnit: '次',
         budgetUnlimited: '不限',
         decisionLog: '决策日志',
@@ -215,7 +260,7 @@ window.__ModuleLoader__.load({
         privacyTierSummaryBrief: '只发对话文字',
         privacyTierSummaryWarn: '摘要档下顾问看不到工具结果、工具参数与图片，收尾复核可能漏判或误打回；只在你确认对话文字已足够说明问题时使用。',
         confirmBeforeSend: '外发前确认',
-        confirmBeforeSendHint: '开启时每次外发都会先弹出预览确认卡；关闭后进入静默外发模式。',
+        confirmBeforeSendHint: '开启时每次外发都会先弹出预览确认卡；关闭后普通单次外发静默进行。独立复核与可行的多批计划仍强制确认，脱敏与凭据策略保持生效。代码默认开启，安装补丁的新装默认关闭——这是安全与摩擦的取舍，可随时在这里改。',
         confirmBeforeSendOn: '已开启逐次确认',
         confirmBeforeSendOff: '静默外发中',
         silentSendStatus: '静默外发已开启（不再逐次确认）：工具、巡检与收尾复核会自动把对话发给顾问，含已配置备用路由时的整包重发；仅 /advisor audit 仍保留逐包确认。',
@@ -389,6 +434,9 @@ window.__ModuleLoader__.load({
         menuBack: 'Back',
         menuOff: 'Off',
         menuOn: 'On',
+        globalOn: 'Global: on',
+        globalOff: 'Global: off',
+        globalNoModel: 'Global: on · no model',
         menuNone: 'No model',
         menuOffItem: 'Turn the advisor off',
         menuOnItem: 'Turn the advisor on',
@@ -399,6 +447,23 @@ window.__ModuleLoader__.load({
         menuNotice: 'While on, consultations send conversation context (tool arguments, tool results, and images included) to the chosen model.',
         searchClear: 'Clear search',
         capsuleLabel: 'Advisor',
+        sessionScopeTitle: 'This chat',
+        sessionInheritGlobal: 'Following global',
+        sessionOverridden: 'This chat only',
+        sessionSummaryOn: 'This chat: on',
+        sessionSummaryOff: 'This chat: off',
+        sessionSummaryBlockedGlobal: 'This chat: off (paused by global switch)',
+        sessionEnableLabel: 'Advisor in this chat',
+        sessionOn: 'On here',
+        sessionOff: 'Off here',
+        sessionInherit: 'Follow global',
+        sessionStrategyLabel: 'Strategy for this chat',
+        sessionModelLabel: 'Advisor model for this chat',
+        sessionPickModel: 'Pin model…',
+        sessionInheritModel: 'Use global model',
+        sessionReset: 'Reset all to global',
+        sessionUnavailable: 'No current session is available for per-chat overrides.',
+        capsuleGlobalHint: 'Below are the global defaults. Per-chat overrides live under "This chat" above; changing a global default does not change a field already overridden here.',
         capsuleAriaOn: 'Advisor is on, click to open controls',
         capsuleAriaOff: 'Advisor is off, click to open controls',
         capsuleAriaNoModel: 'Advisor is on with no model selected, click to pick a model',
@@ -431,6 +496,31 @@ window.__ModuleLoader__.load({
         budgetHint: 'Cap how often the advisor may be consulted: one limit per session and one per day (0 means unlimited). Once a cap is hit the advisor stops and the status panel says so.',
         budgetSession: 'Per session',
         budgetDay: 'Per day',
+        budgetTokens: 'Token budget',
+        budgetTokensSession: 'Session tokens',
+        budgetTokensDay: 'Daily tokens',
+        budgetTokensHint: 'Cap accumulated advisor tokens (0 means unlimited); kept under Advanced because most people only need call counts.',
+        advancedTitle: 'Advanced (usually unchanged)',
+        advancedHint: 'Explicit audit, fallback route, context coverage, image caps and token budgets. Defaults suit most uses; changes apply to global configuration immediately.',
+        contextStrategy: 'Context coverage',
+        contextStrategyHint: 'Smart adapts to the model window; Economy trims evidence; Complete keeps long evidence more aggressively.',
+        contextStrategyEconomy: 'Economy',
+        contextStrategySmart: 'Smart',
+        contextStrategyComplete: 'Complete',
+        modelContextWindow: 'Model context window',
+        modelContextWindowHint: 'Manually declare the advisor token window; 0 reads host metadata.',
+        fallbackRoute: 'Fallback route',
+        fallbackRouteHint: 'Retry once on this provider/model when the primary is rate-limited or fails; leave empty to disable.',
+        fallbackRoutePlaceholder: 'e.g. provider/model',
+        auditPolicyLabel: 'Independent audit',
+        auditPolicyHint: 'Explicit /advisor audit marks only; off disables the whole channel.',
+        auditPolicyExplicit: 'Explicit marks only',
+        auditPolicyOff: 'Off',
+        auditFamilyPolicyLabel: 'Audit lineage',
+        auditFamilyPolicyHint: 'Prefer a different model; require verified different lineage or refuse to send.',
+        auditFamilyPrefer: 'Prefer different',
+        auditFamilyVerified: 'Require verified different',
+        advancedImagesTitle: 'Image count and size',
         budgetUnit: 'calls',
         budgetUnlimited: 'unlimited',
         decisionLog: 'Decision log',
@@ -443,7 +533,7 @@ window.__ModuleLoader__.load({
         privacyTierSummaryBrief: 'Conversation text only',
         privacyTierSummaryWarn: 'In the summary tier the advisor cannot see tool results, tool arguments or images, so the turn-end review may miss real problems or push back on the wrong ones. Use it only when the conversation text already says enough.',
         confirmBeforeSend: 'Confirm before sending',
-        confirmBeforeSendHint: 'When on, every outbound request shows a preview confirmation card first; turning this off enables silent sending.',
+        confirmBeforeSendHint: 'When on, every outbound request shows a preview card first; turning it off makes ordinary single-payload sends silent. Explicit audit and feasible multi-batch plans still confirm, and redaction and secret policies remain active. The code default is on, while the fresh-install patch defaults it off — a safety-versus-friction trade-off you can change here.',
         confirmBeforeSendOn: 'Confirm each send',
         confirmBeforeSendOff: 'Silent send',
         silentSendStatus: 'Silent send is active (no per-send confirmation): tool, patrol, and turn-end reviews automatically send conversation context to the advisor, including full-payload retries on a configured fallback route; only /advisor audit still prompts per pack.',
@@ -493,6 +583,10 @@ window.__ModuleLoader__.load({
       '.ca-statusDot[data-state="warn"]{background:var(--dsw-alias-state-warn-primary,#f59e0b);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 20%,transparent)}',
       '.ca-section{display:flex;flex-direction:column;gap:10px;padding-top:14px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.2))}',
       '.ca-title{font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-advanced>summary{cursor:pointer;list-style-position:inside}',
+      '.ca-advanced[open]>summary{margin-bottom:4px}',
+      '.ca-sessionScope{padding:8px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.06))}',
+      '.ca-capsule[data-session-override="true"]{outline:1.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 55%,transparent)}',
       '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:600px}',
       '.ca-notice{color:var(--dsw-alias-label-tertiary,#888);font-size:12px;line-height:18px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));padding-top:12px}',
       '.ca-switch{position:relative;display:inline-flex;flex:none;width:36px;height:20px;border-radius:999px;border:0;padding:0;cursor:pointer;background:var(--dsw-alias-border-l3,rgba(127,127,127,.35));transition:background .15s}',
@@ -599,6 +693,7 @@ window.__ModuleLoader__.load({
       '.ca-popSection{display:flex;flex-direction:column;gap:5px;padding:6px 6px 4px;border-top:.5px solid var(--dsw-alias-border-l2,#e5e7eb)}',
       '.ca-popSectionHead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#6b7280);font-weight:600}',
       '.ca-popSeg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:2px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08))}',
+      '.ca-popSeg.ca-popSegFour{grid-template-columns:repeat(4,minmax(0,1fr))}',
       '.ca-popSegTwo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;padding:2px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08))}',
       '.ca-popSegBtn{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;font-size:12px;line-height:18px;font-weight:500;padding:4px 6px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;transition:background .12s,color .12s}',
       '.ca-popSegBtn:hover:not(:disabled){color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
@@ -1453,6 +1548,11 @@ window.__ModuleLoader__.load({
         var decisionLogEnabled = value.decisionLogEnabled !== false
         var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
         var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
+        var budgetTokensSession = normalizeBudgetLimit(value.budgetMaxTokensPerSession)
+        var budgetTokensDay = normalizeBudgetLimit(value.budgetMaxTokensPerDay)
+        var fallbackRoute = typeof value.fallbackRoute === 'string' ? value.fallbackRoute.trim() : ''
+        var modelContextWindow = normalizeBudgetLimit(value.modelContextWindow)
+        var contextStrategy = value.contextStrategy === 'economy' || value.contextStrategy === 'complete' ? value.contextStrategy : 'smart'
         // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
         var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
         var confirmBeforeSend = value.confirmBeforeSend !== false
@@ -1777,9 +1877,42 @@ window.__ModuleLoader__.load({
         var onPickBudget = function (path, raw) {
           var n = Math.round(Number(raw))
           if (!Number.isFinite(n) || n < 0) n = 0
-          var current = path === 'budgetMaxCallsPerSession' ? budgetSession : budgetDay
+          var current = path === 'budgetMaxCallsPerSession' ? budgetSession
+            : path === 'budgetMaxCallsPerDay' ? budgetDay
+              : path === 'budgetMaxTokensPerSession' ? budgetTokensSession : budgetTokensDay
           if (n === current) return
           runOps([{ op: 'set', path: [path], value: n }])
+        }
+
+        var onPickContextStrategy = function (nextStrategy) {
+          if (nextStrategy !== 'economy' && nextStrategy !== 'smart' && nextStrategy !== 'complete') return
+          if (nextStrategy === contextStrategy) return
+          runOps([{ op: 'set', path: ['contextStrategy'], value: nextStrategy }])
+        }
+
+        var onPickModelContextWindow = function (raw) {
+          var n = Math.round(Number(raw))
+          if (!Number.isFinite(n) || n < 0) n = 0
+          if (n === modelContextWindow) return
+          runOps([{ op: 'set', path: ['modelContextWindow'], value: n }])
+        }
+
+        var onPickFallbackRoute = function (raw) {
+          var next = typeof raw === 'string' ? raw.trim() : ''
+          if (next === fallbackRoute) return
+          runOps([{ op: 'set', path: ['fallbackRoute'], value: next }])
+        }
+
+        var onPickAuditPolicy = function (nextPolicy) {
+          if (nextPolicy !== 'explicit' && nextPolicy !== 'off') return
+          if (nextPolicy === auditPolicy) return
+          runOps([{ op: 'set', path: ['auditPolicy'], value: nextPolicy }])
+        }
+
+        var onPickAuditFamilyPolicy = function (nextPolicy) {
+          if (nextPolicy !== 'prefer_different' && nextPolicy !== 'require_verified_different') return
+          if (nextPolicy === auditFamilyPolicy) return
+          runOps([{ op: 'set', path: ['auditFamilyPolicy'], value: nextPolicy }])
         }
 
         var onToggleMainModel = function (entry) {
@@ -2174,29 +2307,7 @@ window.__ModuleLoader__.load({
                   'data-active': outboundImagesEnabled ? 'true' : 'false',
                   disabled: disabled,
                   onClick: onToggleOutboundImages,
-                }, t.outboundImagesEnabled),
-                [0, 2, 4, 8].map(function (preset) {
-                  return h('button', {
-                    key: 'images-' + String(preset),
-                    type: 'button',
-                    className: 'ca-menuEffortPill',
-                    'data-image-count-preset': String(preset),
-                    'data-selected': maxOutboundImages === preset ? 'true' : 'false',
-                    disabled: disabled || imagesMoot,
-                    onClick: function () { onPickMaxImages(preset) },
-                  }, preset === 0 ? t.budgetUnlimited : String(preset))
-                }),
-                [262144, 1048576, 4194304].map(function (preset) {
-                  return h('button', {
-                    key: 'bytes-' + String(preset),
-                    type: 'button',
-                    className: 'ca-menuEffortPill',
-                    'data-image-bytes-preset': String(preset),
-                    'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
-                    disabled: disabled || imagesMoot,
-                    onClick: function () { onPickMaxImageBytes(preset) },
-                  }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
-                })))),
+                }, t.outboundImagesEnabled)))),
 
           // 4. 生效范围 + 指定主模型多选
           h('div', { className: 'ca-section' },
@@ -2252,6 +2363,155 @@ window.__ModuleLoader__.load({
               : null,
             mainPickerNode),
 
+          // 4.5 高级选项：不打扰默认界面；内部/弃用键不再出现在任何公开表单。
+          h('details', { className: 'ca-section ca-advanced', 'data-section': 'advanced' },
+            h('summary', { className: 'ca-title' }, t.advancedTitle),
+            h('div', { className: 'ca-hint' }, t.advancedHint),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.contextStrategy),
+                h('div', { className: 'ca-hint' }, t.contextStrategyHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.contextStrategy },
+                ['economy', 'smart', 'complete'].map(function (mode) {
+                  return h('button', {
+                    key: mode,
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-context-strategy': mode,
+                    'data-active': contextStrategy === mode ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickContextStrategy(mode) },
+                  }, mode === 'economy' ? t.contextStrategyEconomy : (mode === 'complete' ? t.contextStrategyComplete : t.contextStrategySmart))
+                }))),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.modelContextWindow),
+                h('div', { className: 'ca-hint' }, t.modelContextWindowHint)),
+              h('input', {
+                type: 'number',
+                min: 0,
+                className: 'ca-stepsInput',
+                'aria-label': t.modelContextWindow,
+                'data-advanced-field': 'modelContextWindow',
+                value: modelContextWindow === 0 ? '' : String(modelContextWindow),
+                placeholder: '0',
+                disabled: disabled,
+                onChange: function (event) { onPickModelContextWindow(event.target.value) },
+              })),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.fallbackRoute),
+                h('div', { className: 'ca-hint' }, t.fallbackRouteHint)),
+              h('input', {
+                type: 'text',
+                className: 'ca-stepsInput',
+                'aria-label': t.fallbackRoute,
+                'data-advanced-field': 'fallbackRoute',
+                value: fallbackRoute,
+                placeholder: t.fallbackRoutePlaceholder,
+                disabled: disabled,
+                onChange: function (event) { onPickFallbackRoute(event.target.value) },
+              })),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.budgetTokens),
+                h('div', { className: 'ca-hint' }, t.budgetTokensHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.budgetTokens },
+                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetTokensSession),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  className: 'ca-stepsInput',
+                  'aria-label': t.budgetTokensSession,
+                  'data-budget-field': 'token-session',
+                  value: budgetTokensSession === 0 ? '' : String(budgetTokensSession),
+                  placeholder: t.budgetUnlimited,
+                  disabled: disabled,
+                  onChange: function (event) { onPickBudget('budgetMaxTokensPerSession', event.target.value) },
+                }),
+                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetTokensDay),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  className: 'ca-stepsInput',
+                  'aria-label': t.budgetTokensDay,
+                  'data-budget-field': 'token-day',
+                  value: budgetTokensDay === 0 ? '' : String(budgetTokensDay),
+                  placeholder: t.budgetUnlimited,
+                  disabled: disabled,
+                  onChange: function (event) { onPickBudget('budgetMaxTokensPerDay', event.target.value) },
+                }))),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.auditPolicyLabel),
+                h('div', { className: 'ca-hint' }, t.auditPolicyHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.auditPolicyLabel },
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-audit-policy': 'explicit',
+                  'data-active': auditPolicy === 'explicit' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickAuditPolicy('explicit') },
+                }, t.auditPolicyExplicit),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-audit-policy': 'off',
+                  'data-active': auditPolicy === 'off' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickAuditPolicy('off') },
+                }, t.auditPolicyOff))),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.auditFamilyPolicyLabel),
+                h('div', { className: 'ca-hint' }, t.auditFamilyPolicyHint)),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.auditFamilyPolicyLabel },
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-audit-family': 'prefer_different',
+                  'data-active': auditFamilyPolicy === 'prefer_different' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickAuditFamilyPolicy('prefer_different') },
+                }, t.auditFamilyPrefer),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-segBtn',
+                  'data-audit-family': 'require_verified_different',
+                  'data-active': auditFamilyPolicy === 'require_verified_different' ? 'true' : 'false',
+                  disabled: disabled,
+                  onClick: function () { onPickAuditFamilyPolicy('require_verified_different') },
+                }, t.auditFamilyVerified))),
+            h('div', { className: 'ca-row' },
+              h('div', null,
+                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.advancedImagesTitle),
+                h('div', { className: 'ca-hint' }, t.outboundImagesHint),
+                imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
+              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.advancedImagesTitle },
+                [0, 2, 4, 8].map(function (preset) {
+                  return h('button', {
+                    key: 'images-' + String(preset),
+                    type: 'button',
+                    className: 'ca-menuEffortPill',
+                    'data-image-count-preset': String(preset),
+                    'data-selected': maxOutboundImages === preset ? 'true' : 'false',
+                    disabled: disabled || imagesMoot,
+                    onClick: function () { onPickMaxImages(preset) },
+                  }, preset === 0 ? t.budgetUnlimited : String(preset))
+                }),
+                [262144, 1048576, 4194304].map(function (preset) {
+                  return h('button', {
+                    key: 'bytes-' + String(preset),
+                    type: 'button',
+                    className: 'ca-menuEffortPill',
+                    'data-image-bytes-preset': String(preset),
+                    'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
+                    disabled: disabled || imagesMoot,
+                    onClick: function () { onPickMaxImageBytes(preset) },
+                  }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
+                })))),
+
           // 5. 本次运行轻量统计（按需拉取，纯元数据）
           h('div', { className: 'ca-section', 'data-section': 'stats' },
             h('div', { className: 'ca-row' },
@@ -2295,6 +2555,7 @@ window.__ModuleLoader__.load({
       var createPortal = deps.createPortal
       var renderCatalogBrowser = deps.renderCatalogBrowser
       var renderEffortStrip = deps.renderEffortStrip
+      var executeAdvisorCommand = deps.executeAdvisorCommand
 
       function renderBotIcon() {
         return h('svg', {
@@ -2333,6 +2594,13 @@ window.__ModuleLoader__.load({
             }) === true
           } catch (_error) {}
         }
+        var sessionProjection = null
+        if (props !== undefined && props !== null && typeof props.useProjection === 'function') {
+          try {
+            var projected = props.useProjection('consultAdvisorSession')
+            if (projected && typeof projected === 'object') sessionProjection = projected
+          } catch (_error) {}
+        }
 
         var t = useLang()
         var snapshot = useForm()
@@ -2343,12 +2611,28 @@ window.__ModuleLoader__.load({
         var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
         var locked = (props !== undefined && props !== null && props.locked === true) || !writable || unavailable
 
-        var enabled = value.enabled === true
+        var globalEnabled = value.enabled === true
+        var sessionEnabledValue = sessionProjection && typeof sessionProjection.enabled === 'boolean' ? sessionProjection.enabled : undefined
+        var sessionBlockedByGlobal = !globalEnabled && sessionEnabledValue === true
+        var effectiveEnabled = globalEnabled && sessionEnabledValue !== false
+        var enabled = globalEnabled
         var resolvedRoute = resolveAdvisorRoute(value)
-        var provider = resolvedRoute.provider
-        var model = resolvedRoute.model
+        var globalProvider = resolvedRoute.provider
+        var globalModel = resolvedRoute.model
+        var sessionRoutePinned = sessionProjection !== null
+          && typeof sessionProjection.provider === 'string' && sessionProjection.provider !== ''
+          && typeof sessionProjection.model === 'string' && sessionProjection.model !== ''
+        var effectiveProvider = sessionRoutePinned ? sessionProjection.provider : globalProvider
+        var effectiveModel = sessionRoutePinned ? sessionProjection.model : globalModel
+        var provider = globalProvider
+        var model = globalModel
         var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
-        var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
+        var globalStrategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
+        var sessionStrategyValue = sessionProjection && (sessionProjection.strategy === 'minimax' || sessionProjection.strategy === 'breakthrough' || sessionProjection.strategy === 'proactive')
+          ? sessionProjection.strategy
+          : undefined
+        var effectiveStrategy = sessionStrategyValue !== undefined ? sessionStrategyValue : globalStrategy
+        var strategy = globalStrategy
         var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
           ? Math.min(100, Math.round(value.reviewEverySteps))
           : 10
@@ -2381,6 +2665,11 @@ window.__ModuleLoader__.load({
         var failState = useState(false)
         var failed = failState[0]
         var setFailed = failState[1]
+        var sessionBusyState = useState(false)
+        var sessionBusy = sessionBusyState[0]
+        var setSessionBusy = sessionBusyState[1]
+        var sessionOverrideActive = sessionEnabledValue !== undefined || sessionStrategyValue !== undefined || sessionRoutePinned
+        var sessionControlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || sessionBusy
         var posState = useState(null)
         var popPos = posState[0]
         var setPopPos = posState[1]
@@ -2535,25 +2824,46 @@ window.__ModuleLoader__.load({
         var hasModel = provider !== '' && model !== ''
         var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
         var displayName = labelInfo.name
+        var hasEffectiveModel = effectiveProvider !== '' && effectiveModel !== ''
+        var effectiveLabelInfo = hasEffectiveModel ? findModelLabel(models, effectiveProvider, effectiveModel) : { providerName: '', name: '' }
+        var effectiveDisplayName = effectiveLabelInfo.name
         var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
 
-        var capsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
-        var strategyLabel = strategy === 'proactive'
+        var globalCapsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+        var capsuleState = !effectiveEnabled ? 'off' : (hasEffectiveModel ? 'on' : 'warn')
+        var strategyLabel = effectiveStrategy === 'proactive'
           ? t.strategyProactive
-          : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
+          : (effectiveStrategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
 
-        var capsuleAria = !enabled
+        var capsuleAria = !effectiveEnabled
           ? t.capsuleAriaOff
-          : (hasModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
-        var capsuleTitle = !enabled
-          ? (hasModel ? t.nav + ': ' + t.menuOff + ' (' + displayName + ')' : t.nav + ': ' + t.menuOff)
-          : (hasModel ? t.nav + ': ' + labelInfo.providerName + ' · ' + displayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
+          : (hasEffectiveModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
+        var capsuleTitle = !effectiveEnabled
+          ? (hasEffectiveModel ? t.nav + ': ' + t.menuOff + ' (' + effectiveDisplayName + ')' : t.nav + ': ' + t.menuOff)
+          : (hasEffectiveModel ? t.nav + ': ' + effectiveLabelInfo.providerName + ' · ' + effectiveDisplayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
+        if (sessionOverrideActive) {
+          capsuleAria = t.sessionOverridden + ' · ' + capsuleAria
+          capsuleTitle = t.sessionOverridden + ' · ' + capsuleTitle
+        }
 
         var runMutate = function (ops) {
           setFailed(false)
           return mutateOps(form, ops).then(function (ok) {
             if (!ok) setFailed(true)
             return ok
+          })
+        }
+
+        var runSessionCommand = function (line) {
+          if (sessionControlsDisabled) return
+          setFailed(false)
+          setSessionBusy(true)
+          executeAdvisorCommand(sessionId, line).then(function (result) {
+            setSessionBusy(false)
+            if (!result || result.ok !== true) setFailed(true)
+          }).catch(function () {
+            setSessionBusy(false)
+            setFailed(true)
           })
         }
 
@@ -2570,6 +2880,14 @@ window.__ModuleLoader__.load({
 
         var chooseAdvisorModel = function (entry) {
           if (locked) return
+          if (pane === 'session-model') {
+            setProbe({ status: 'idle', message: '', code: '' })
+            setQuery('')
+            setSelectedTab(null)
+            setPane('home')
+            runSessionCommand('/advisor session model ' + entry.provider + '/' + entry.id)
+            return
+          }
           var ops = [
             { op: 'set', path: ['provider'], value: entry.provider },
             { op: 'set', path: ['model'], value: entry.id },
@@ -2679,8 +2997,8 @@ window.__ModuleLoader__.load({
           var headerRight
           var bodyNode
 
-          if (pane === 'model' || pane === 'main-models') {
-            var subTitle = pane === 'model' ? t.menuPick : t.capsuleMainModelsTitle
+          if (pane === 'model' || pane === 'session-model' || pane === 'main-models') {
+            var subTitle = pane === 'model' ? t.menuPick : (pane === 'session-model' ? t.sessionPickModel : t.capsuleMainModelsTitle)
             headerLeft = h('button', {
               type: 'button',
               className: 'ca-popBackBtn',
@@ -2705,8 +3023,10 @@ window.__ModuleLoader__.load({
                 disabled: locked,
                 onClick: toggle,
               }, h('span', { className: 'ca-knob' }))
-              : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
-                t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
+              : pane === 'session-model'
+                ? h('span', { style: { display: 'none' } })
+                : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
+                  t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
 
             var built = renderCatalogBrowser({
               t: t,
@@ -2717,13 +3037,13 @@ window.__ModuleLoader__.load({
               setQuery: setQuery,
               selectedTab: selectedTab,
               setSelectedTab: setSelectedTab,
-              defaultProvider: pane === 'model' ? provider : '',
-              searchPlaceholder: pane === 'model' ? t.searchPlaceholder : t.mainModelsSearch,
+              defaultProvider: pane === 'model' || pane === 'session-model' ? provider : '',
+              searchPlaceholder: pane === 'model' || pane === 'session-model' ? t.searchPlaceholder : t.mainModelsSearch,
               alwaysShowSearch: true,
-              isSelected: pane === 'model'
+              isSelected: pane === 'model' || pane === 'session-model'
                 ? function (entry) { return entry.provider === provider && entry.id === model }
                 : function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
-              onSelect: pane === 'model' ? chooseAdvisorModel : toggleMainModel,
+              onSelect: pane === 'model' || pane === 'session-model' ? chooseAdvisorModel : toggleMainModel,
               onEscapeClose: function () {
                 setQuery('')
                 setSelectedTab(null)
@@ -2735,11 +3055,13 @@ window.__ModuleLoader__.load({
               built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
               h('div', { className: 'ca-menuList' }, built.listItems))
           } else {
-            var statusText = !enabled ? t.menuOff : (hasModel ? t.menuOn : t.menuNone)
+            // 顶部开关写的是全局 enabled；徽标必须跟随全局并明确标注，
+            // 本对话的有效启停只在下方「本对话」区显示。
+            var statusText = !enabled ? t.globalOff : (hasModel ? t.globalOn : t.globalNoModel)
             headerLeft = h('div', { className: 'ca-popHeaderLeft' },
               h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
               h('span', { className: 'ca-popTitle' }, t.menuPanelTitle),
-              h('span', { className: 'ca-popBadge', 'data-state': capsuleState }, statusText))
+              h('span', { className: 'ca-popBadge', 'data-state': globalCapsuleState, 'data-global-status': enabled ? 'on' : 'off' }, statusText))
 
             headerRight = h('div', { className: 'ca-popHeaderRight' },
               h('button', {
@@ -2768,16 +3090,100 @@ window.__ModuleLoader__.load({
                   : null)
             }
 
-            var dotCls = capsuleState === 'on'
+            var dotCls = globalCapsuleState === 'on'
               ? 'ca-pillDot ca-pillDotOk'
-              : (capsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
+              : (globalCapsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
+
+            var sessionModelText = hasEffectiveModel ? (effectiveProvider + '/' + effectiveModel) : t.menuNone
+            var sessionBar = h('div', {
+              className: 'ca-popSection ca-sessionScope',
+              'data-session-scope': 'true',
+              'data-session-override': sessionOverrideActive ? 'true' : 'false',
+            },
+            h('div', { className: 'ca-popSectionHead' },
+              h('span', null, t.sessionScopeTitle),
+              h('span', { className: 'ca-popBadge', 'data-state': sessionOverrideActive ? 'on' : 'off' },
+                sessionOverrideActive ? t.sessionOverridden : t.sessionInheritGlobal)),
+            h('div', { className: 'ca-hint', 'data-session-effective': 'true' },
+              (effectiveEnabled
+                ? t.sessionSummaryOn
+                : (sessionBlockedByGlobal ? t.sessionSummaryBlockedGlobal : t.sessionSummaryOff))
+              + ' · ' + strategyLabel + ' · ' + sessionModelText),
+            h('div', { className: 'ca-popSectionHead' }, h('span', null, t.sessionEnableLabel)),
+            h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.sessionEnableLabel },
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-enabled': 'on', 'data-active': sessionEnabledValue === true ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session on') },
+              }, t.sessionOn),
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-enabled': 'off', 'data-active': sessionEnabledValue === false ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session off') },
+              }, t.sessionOff),
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-enabled': 'inherit', 'data-active': sessionEnabledValue === undefined ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session inherit') },
+              }, t.sessionInherit)),
+            h('div', { className: 'ca-popSectionHead' },
+              h('span', null, t.sessionStrategyLabel),
+              h('span', null, sessionStrategyValue !== undefined ? t.sessionOverridden : t.sessionInheritGlobal)),
+            h('div', {
+              className: 'ca-popSeg ca-popSegFour',
+              style: { gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
+              role: 'group',
+              'aria-label': t.sessionStrategyLabel,
+            },
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-strategy': 'minimax', 'data-active': sessionStrategyValue === 'minimax' ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy minimax') },
+              }, t.strategyMinimax),
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-strategy': 'breakthrough', 'data-active': sessionStrategyValue === 'breakthrough' ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy breakthrough') },
+              }, t.strategyBreakthrough),
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-strategy': 'proactive', 'data-active': sessionStrategyValue === 'proactive' ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy proactive') },
+              }, t.strategyProactive),
+              h('button', {
+                type: 'button', className: 'ca-popSegBtn',
+                'data-session-strategy': 'inherit', 'data-active': sessionStrategyValue === undefined ? 'true' : 'false',
+                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy inherit') },
+              }, t.sessionInherit)),
+            h('div', { className: 'ca-popSectionHead' },
+              h('span', null, t.sessionModelLabel),
+              h('span', null, sessionRoutePinned ? t.sessionOverridden : t.sessionInheritGlobal)),
+            h('div', { className: 'ca-btnRow' },
+              h('button', {
+                type: 'button', className: 'ca-popMiniBtn',
+                'data-session-model': 'pick', disabled: sessionControlsDisabled,
+                onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
+              }, t.sessionPickModel),
+              h('button', {
+                type: 'button', className: 'ca-popMiniBtn',
+                'data-session-model': 'inherit', disabled: sessionControlsDisabled || !sessionRoutePinned,
+                onClick: function () { runSessionCommand('/advisor session model inherit') },
+              }, t.sessionInheritModel),
+              h('button', {
+                type: 'button', className: 'ca-popMiniBtn',
+                'data-action': 'session-reset', disabled: sessionControlsDisabled || !sessionOverrideActive,
+                onClick: function () { runSessionCommand('/advisor session reset') },
+              }, t.sessionReset)),
+            !sessionId ? h('div', { className: 'ca-hint' }, t.sessionUnavailable) : null)
 
             bodyNode = h('div', { className: 'ca-popBody', 'data-pane': 'home' },
+              sessionBar,
+              h('div', { className: 'ca-hint', 'data-global-scope': 'true' }, t.capsuleGlobalHint),
               // 当前顾问模型行（对齐 dsh-image-gen .dsh-ig-pill-option-row）+ 一键测活 + 更换
               h('div', { className: 'ca-pillOptionRow' },
                 h('button', {
                   type: 'button',
-                  className: 'ca-pillOption' + (capsuleState === 'on' ? ' ca-pillOptionActive' : ''),
+                  className: 'ca-pillOption' + (globalCapsuleState === 'on' ? ' ca-pillOptionActive' : ''),
                   'data-action': 'capsule-pick-model',
                   disabled: locked,
                   onClick: function () {
@@ -2990,6 +3396,7 @@ window.__ModuleLoader__.load({
           className: 'ca-capsuleWrap',
           'data-advisor-capsule': 'true',
           'data-advisor-open': open ? 'true' : 'false',
+          'data-session-override': sessionOverrideActive ? 'true' : 'false',
         },
         h('button', {
           ref: triggerRef,
@@ -3000,15 +3407,16 @@ window.__ModuleLoader__.load({
           'aria-expanded': open,
           'aria-label': capsuleAria,
           title: capsuleTitle,
+          'data-session-override': sessionOverrideActive ? 'true' : 'false',
           disabled: props !== undefined && props !== null && props.locked === true,
           onMouseDown: function (event) { event.preventDefault() },
           onClick: toggleOpen,
         },
         h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
         h('span', { className: 'ca-capsuleProvider' },
-          h('span', { className: 'ca-capsuleLabel' }, t.capsuleLabel),
-          enabled
-            ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasModel ? displayName : t.menuNone))
+          h('span', { className: 'ca-capsuleLabel' }, sessionOverrideActive ? t.sessionOverridden : t.capsuleLabel),
+          effectiveEnabled
+            ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasEffectiveModel ? effectiveDisplayName : t.menuNone))
             : null),
         h('span', { className: 'ca-capsuleCaret' + (open ? ' ca-capsuleCaretOpen' : ''), 'aria-hidden': 'true' }, renderCaretIcon())),
         popoverNode)
@@ -3674,7 +4082,7 @@ window.__ModuleLoader__.load({
       // handles.catalogState：该命名空间的来源状态（pending / ready / absent）。
       // handles.remoteVersion：远端状态的变化计数，供 useRemoteReady 当作
       // 「快照」使用——命名空间晚到时计数会变，依赖它的效果因此重跑并重拉目录。
-      var handles = { locale: null, form: null, remote: null, catalogNamespace: null, catalogState: 'pending', remoteVersion: 0 }
+      var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, catalogState: 'pending', remoteVersion: 0 }
       var localeListeners = new Set()
       var formListeners = new Set()
       var remoteListeners = new Set()
@@ -3779,6 +4187,24 @@ window.__ModuleLoader__.load({
         return function () { remoteListeners.delete(onChange) }
       }
 
+      // 会话级命令写入：复用宿主标准 commands Remote（随会话日志持久化，投影自动更新）。
+      // 旧宿主或精简测试环境没有该命名空间时，界面明确禁用会话覆盖，不假装保存。
+      function executeAdvisorCommand(sessionId, line) {
+        var ns = handles.commandsNamespace
+        if (typeof sessionId !== 'string' || sessionId === '' || !ns || typeof ns.execute !== 'function') {
+          return Promise.resolve({ ok: false, reason: 'no_command_channel' })
+        }
+        try {
+          return Promise.resolve(ns.execute(sessionId, line, [])).then(function (result) {
+            if (result && result.ok === true) return { ok: true, value: result.value }
+            var reason = result && result.error && typeof result.error.message === 'string' ? result.error.message : 'command_failed'
+            return { ok: false, reason: reason }
+          }).catch(function () { return { ok: false, reason: 'command_failed' } })
+        } catch (_error) {
+          return Promise.resolve({ ok: false, reason: 'command_failed' })
+        }
+      }
+
       ctx.inject(['locale'], function (scope) {
         setLocale(scope.locale)
         scope.effect(function () {
@@ -3826,6 +4252,16 @@ window.__ModuleLoader__.load({
             setCatalogState(fallbackReady ? 'ready' : 'absent')
           }
         }, 'consult-advisor: models namespace handle')
+      })
+      ctx.inject(['remote', 'remote.commands'], function (scope) {
+        var direct = safeProp(scope, 'remote.commands')
+        var nested = safeProp(safeProp(scope, 'remote'), 'commands')
+        handles.commandsNamespace = direct && typeof direct.execute === 'function'
+          ? direct
+          : (nested && typeof nested.execute === 'function' ? nested : null)
+        scope.effect(function () {
+          return function () { handles.commandsNamespace = null }
+        }, 'consult-advisor: commands namespace handle')
       })
       if (handles.catalogState === 'pending' && typeof setTimeout === 'function') {
         modelsWaitTimer = setTimeout(function () {
@@ -3944,6 +4380,7 @@ window.__ModuleLoader__.load({
           getForm: function () { return handles.form },
           loadCatalog: loadCatalog,
           fetchStats: fetchStats,
+          executeAdvisorCommand: executeAdvisorCommand,
           valueOf: valueOf,
           mutateOps: mutateOps,
           write: write,

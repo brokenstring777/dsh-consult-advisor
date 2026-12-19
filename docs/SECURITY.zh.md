@@ -1,3 +1,5 @@
+> 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
+
 # 安全策略
 
 [English](../.github/SECURITY.md) · [简体中文](SECURITY.zh.md)
@@ -58,6 +60,7 @@
 - **卡片没被回答、等待超时或宿主没有确认入口不算用户决定**（`no_answer` / `confirmation_timeout` / `no_answerer`）：自动通道不会静默停摆，巡检与收尾复核均会挂出带去重的用户可见失败提示行（`outcome=failed`）；独立复核通道则强制终止为 `not_confirmed` / `timeout`，绝不静默外发。
 - **预算与并发范围**：预算闸门（含已真实派发的失败计数与已知 token）及并发预占为**单进程范围**，多进程或多客户端并发共享上限尚未实现；`/probe` 探测路由独立设单进程并发占位与每日请求上限并接入预算检查。
 - **本地 HTTP 路由来源校验**：当宿主提供 `requestRejection` 时优先以宿主为准；回退校验路径同步要求对端地址为本机回环（`127.0.0.0/8`、`::1`、`::ffff:127.*`，写端点取不到对端地址时失败关闭）、强制存在有效回环 `Host` 头，并收窄应用内 `Origin` 白名单（仅认受信任应用 scheme）。本地校验不依赖“宿主恒回环绑定”的未证实假设。
+- **会话级作用域与全局硬刹车**：会话级覆盖（`/advisor session ...`、`/advisor <provider>/<model>`、`/advisor reset`）仅作用于启停偏好、策略与顾问模型 pin，**不改变**脱敏、凭据策略、隐私档位、图片上限、确认闸门或路由契约；全局总开关 `enabled=false` 作为硬刹车，任何单会话偏好在全局关闭时一律零外发。会话投影严格按 `dsh-commands` 生命周期配对折叠：仅采信带 `source.kind='user'` 与有效 `commandId` 且匹配到 `command/done(kind='success')` 的命令，未完成或失败命令不改变投影；与宿主的其余同进程 Cordis 插件共享同一进程信任边界。
 
 ### 显式独立复核通道的外发边界
 

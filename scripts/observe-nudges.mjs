@@ -90,13 +90,17 @@ export function summarizeObservation(records, options = {}) {
   const t0 = Number.isFinite(options.t0) ? options.t0 : T0_MS
   const prefixes = Array.isArray(options.prefixes) ? options.prefixes : EXCLUDED_SESSION_PREFIXES
   const list = Array.isArray(records) ? records : []
-  const excluded = r => prefixes.some(p => typeof r?.sessionId === 'string' && r.sessionId.startsWith(p))
+  const prefixExcluded = r => prefixes.some(p => typeof r?.sessionId === 'string' && r.sessionId.startsWith(p))
+  // 会话级覆盖（含关闭回合与开/策略/model pin）不属于冻结的全局观察队列；
+  // 主队列宁可少算也不把改变后暴露概率的轮次混进预注册分母。
+  const scopeExcluded = r => r?.sessionScope === true
+  const excluded = r => prefixExcluded(r) || scopeExcluded(r)
 
   const excludedSessions = new Map() // sessionId -> { records, kinds, firstTs, lastTs, prefix }
   const excludedKinds = emptyKindCounts()
   let excludedRecords = 0
   for (const r of list) {
-    if (!excluded(r)) continue
+    if (!prefixExcluded(r)) continue
     excludedRecords += 1
     countKind(excludedKinds, r.kind)
     const sid = String(r.sessionId)
@@ -118,7 +122,8 @@ export function summarizeObservation(records, options = {}) {
   const excludedTimes = [...excludedSessions.values()].flatMap(e => [e.firstTs, e.lastTs]).filter(Number.isFinite)
 
   const sinceT0All = list.filter(r => Number.isFinite(r?.ts) && r.ts >= t0)
-  const excludedSinceT0 = sinceT0All.filter(excluded)
+  const excludedSinceT0 = sinceT0All.filter(prefixExcluded)
+  const scopeExcludedSinceT0 = sinceT0All.filter(scopeExcluded)
   const kept = sinceT0All.filter(r => !excluded(r))
   const keptKinds = emptyKindCounts()
   for (const r of kept) countKind(keptKinds, r.kind)
@@ -179,6 +184,7 @@ export function summarizeObservation(records, options = {}) {
       records: excludedRecords,
       kinds: excludedKinds,
       byPrefix: excludedByPrefix,
+      sessionScopeRecords: list.filter(scopeExcluded).length,
       firstTs: excludedTimes.length > 0 ? Math.min(...excludedTimes) : null,
       lastTs: excludedTimes.length > 0 ? Math.max(...excludedTimes) : null,
       firstLocal: excludedTimes.length > 0 ? formatLocal(Math.min(...excludedTimes)) : '',
@@ -187,6 +193,7 @@ export function summarizeObservation(records, options = {}) {
     sinceT0: {
       recordsBeforeExclusion: sinceT0All.length,
       excludedByList: excludedSinceT0.length,
+      excludedBySessionScope: scopeExcludedSinceT0.length,
       records: kept.length,
       kinds: keptKinds,
       turns: turns.length,
@@ -237,7 +244,7 @@ export function renderObservationText(summary, logPath) {
     `excluded sessions: ${e.sessions} sessions / ${e.records} records (${e.firstLocal} -> ${e.lastLocal})`,
     `  by prefix: ${e.prefixes.map(p => `${p}* ${e.byPrefix[p].sessions} sessions/${e.byPrefix[p].records} records`).join(' · ')}`,
     `  kinds: turn=${e.kinds.turn} decision=${e.kinds.decision} response=${e.kinds.response} delivery=${e.kinds.delivery} other=${e.kinds.other}`,
-    `since T0: ${s.recordsBeforeExclusion} records raw, ${s.excludedByList} excluded by session list, ${s.records} kept (turn=${s.kinds.turn} decision=${s.kinds.decision} response=${s.kinds.response})`,
+    `since T0: ${s.recordsBeforeExclusion} records raw, ${s.excludedByList} excluded by session list, ${s.excludedBySessionScope} excluded by session scope, ${s.records} kept (turn=${s.kinds.turn} decision=${s.kinds.decision} response=${s.kinds.response})`,
     `turns kept: ${s.turns}`,
     `independent reminder events: ${r.independentReminderEvents}`,
     `followed events: ${r.followedEvents} (follow rate ${r.followRate === null ? 'n/a' : (r.followRate * 100).toFixed(1) + '%'})`,

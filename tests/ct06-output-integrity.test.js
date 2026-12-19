@@ -420,7 +420,6 @@ test('CT-06 P1-4: 宿主修剪后保留恢复引用且不被二次修剪，runti
     route: 'custom-claude/claude-opus-5-5',
     durationMs: 3000,
     decisionId: 'd-test-prune-1',
-    refinement: '跟进建议：' + '补充验证步骤。'.repeat(300),
   })
   const fullRendered = renderResult({}, val)[0].text
   assert.ok(Array.from(fullRendered).length > 8192, '测试构造应超过 DSH 默认 8192 码点修剪阈值')

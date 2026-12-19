@@ -1129,7 +1129,7 @@ export function createRuntime(options = {}) {
     /**
      * 回合结束时写入一条回合分母摘要（含零调用回合），只落枚举与数字。
      * @param {object} session 会话对象。
-     * @param {{strategy?: string, skipReason?: string}} [meta] 补充元数据。
+     * @param {{strategy?: string, skipReason?: string, sessionScope?: boolean}} [meta] 补充元数据。
      * @returns {boolean} 是否写盘。
      */
     flushTurnSummary(session, meta = {}) {
@@ -1155,6 +1155,7 @@ export function createRuntime(options = {}) {
         turn: current.turn,
         humanGeneration: current.humanGeneration ?? 0,
         strategy,
+        ...(meta.sessionScope === true ? { sessionScope: true } : {}),
         strategyEpoch: current.strategyEpoch ?? 0,
         calls: counters.calls,
         dispatched: counters.dispatched,
@@ -1628,8 +1629,6 @@ export function createRuntime(options = {}) {
     promptedTurns: new Map(),
     /** 每轮用户明确拒绝确认的次数（turnKey → 次数）。 */
     declinedTurns: new Map(),
-    /** 每轮已用的改进轮次（turnKey → 次数）。 */
-    refinements: new Map(),
 
     requestCountOf(turnKey) {
       return runtime.requestedTurns.get(turnKey) ?? 0
@@ -1661,23 +1660,6 @@ export function createRuntime(options = {}) {
 
     noteDeclined(turnKey) {
       runtime.declinedTurns.set(turnKey, runtime.declinedCountOf(turnKey) + 1)
-    },
-
-    /**
-     * 读某轮已用的改进次数。
-     * @param {string} turnKey 轮次键。
-     * @returns {number} 次数。
-     */
-    refinementsOf(turnKey) {
-      return runtime.refinements.get(turnKey) ?? 0
-    },
-
-    /**
-     * 记一次改进轮次。
-     * @param {string} turnKey 轮次键。
-     */
-    noteRefinement(turnKey) {
-      runtime.refinements.set(turnKey, runtime.refinementsOf(turnKey) + 1)
     },
 
     beginAdvisorActivity,
@@ -1854,7 +1836,6 @@ export function createRuntime(options = {}) {
       runtime.succeededTurns.clear()
       runtime.promptedTurns.clear()
       runtime.declinedTurns.clear()
-      runtime.refinements.clear()
       sessionStats.clear()
       sessionById.clear()
       globalStat = emptyStats()

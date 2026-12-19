@@ -10,14 +10,13 @@
 
 import { randomUUID } from 'node:crypto'
 
-import { advisorRouteBlockReason, requestAdvisor } from './advisor-client.js'
+import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateTokens } from './budget.js'
-import { resolveEffectiveMaxOutputTokensWithMeta, resolveRouteCapacity } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
-import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { writeDiag } from './diag.js'
 import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
@@ -133,6 +132,7 @@ export function createProactivePreStep(deps) {
 
     const { agent, step, signal, modelSelection } = payload ?? {}
     if (!agent || !agent.session || signal?.aborted) return decision
+    const sessionId = agent.session.id
 
     // B6：pre-step 领取到的消息**还没提交进会话**（宿主在 waterfall 返回之后才追加），
     // 其中只要有人工消息，本步输入就带上了新任务——旧基线上的巡检结论不能塞进这一步，
@@ -142,7 +142,7 @@ export function createProactivePreStep(deps) {
     const claimed = Array.isArray(payload?.messages) ? payload.messages : []
     if (claimed.some(message => message?.source?.kind === 'user')) return decision
 
-    const config = readConfig()
+    const config = readConfig(sessionId)
     runtime.syncStrategy?.(agent.session, config.strategy)
     if (config.strategy !== 'proactive') return decision
     if (!activeForStep(agent, modelSelection)) return decision
@@ -168,7 +168,6 @@ export function createProactivePreStep(deps) {
     const activityDelta = runtime.proactiveActivityDeltaOf?.(agent.session) ?? 0
     if (activityDelta <= 0) return decision
 
-    const sessionId = agent.session.id
     if (typeof sessionId === 'string' && inFlightSessions.has(sessionId)) return decision
     if (runtime.inFlight >= config.maxConcurrentPerProfile) return decision
 
@@ -188,7 +187,7 @@ export function createProactivePreStep(deps) {
       runtime,
       agent,
       session: agent.session,
-      readConfig,
+      readConfig: () => readConfig(sessionId),
       readRoute: () => routeOf(sessionId),
       signals: signal === undefined ? [] : [signal],
     })
@@ -224,16 +223,7 @@ export function createProactivePreStep(deps) {
         },
         ...snapshot.turn === undefined ? {} : { turn: snapshot.turn },
       }
-      const lookupModelCapacity = async targetRoute => {
-        let modelInfo
-        try {
-          modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, guard.signal)
-        } catch {
-          modelInfo = undefined
-        }
-        return resolveRouteCapacity({ modelInfo, config })
-      }
-      const primaryCapacity = await lookupModelCapacity(routeInfo)
+      const primaryCapacity = await lookupRouteCapacity(ctx, routeInfo, config, guard.signal)
       const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
         routeCapacity,
@@ -340,7 +330,7 @@ export function createProactivePreStep(deps) {
       }
 
       const replanForRoute = createRouteReplanner({
-        lookupCapacity: lookupModelCapacity,
+        lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
         config,
         channel: 'proactive',
         primaryOutbound: outbound,
@@ -351,7 +341,7 @@ export function createProactivePreStep(deps) {
       })
 
       const prepared = await prepareDispatch(ctx, {
-        agent, config, readConfig, route: routeInfo, readRoute: () => routeOf(sessionId),
+        agent, config, readConfig: () => readConfig(sessionId), route: routeInfo, readRoute: () => routeOf(sessionId),
         mainModel: modelSelection, outbound, maxOutputTokens: effectiveMaxOutputTokens, signal: guard.signal, versionCheck: guard.check,
         replanForRoute,
         // 巡检确认窗设通道上限：不超过 proactiveTimeoutMs，避免 pre-step 无限阻塞主循环。
@@ -366,8 +356,8 @@ export function createProactivePreStep(deps) {
             sessionId,
             bytes: payload?.bytes,
             maxTokens: payload?.maxTokens,
-            maxConcurrent: readConfig().maxConcurrentPerProfile,
-            ttlMs: (readConfig().proactiveTimeoutMs ?? readConfig().requestTimeoutMs ?? 120000) + 60_000,
+            maxConcurrent: readConfig(sessionId).maxConcurrentPerProfile,
+            ttlMs: (readConfig(sessionId).proactiveTimeoutMs ?? readConfig(sessionId).requestTimeoutMs ?? 120000) + 60_000,
           })
           : { ok: true }),
         renewReservation: handle => { runtime.renewDispatch?.(handle) },

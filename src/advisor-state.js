@@ -1,9 +1,9 @@
 /**
- * 会话级顾问覆盖（`/advisor <provider>/<model>` 写入）。
+ * 会话级顾问覆盖（`/advisor session ...` 与旧 `/advisor <provider>/<model>` 写入）。
  *
- * 对齐 MiniMax：全局开关只有一份（设置页 / `/advisor` 共用），但顾问模型可以
- * 按对话单独指定——MiniMax 的输入框模型菜单里就写着「已有对话的输入框只影响
- * 当前对话」。本表只存覆盖，不存开关：开关永远读全局配置。
+ * 覆盖字段只有 enabled / strategy / provider / model；缺省字段继承全局。
+ * Map 是本次运行的即时视图，持久化由会话命令事件 + 只读投影负责；
+ * 投影可用时启动/恢复会调用 replace() 回灌，纯内存宿主则退化为本次运行有效。
  */
 
 /**
@@ -11,14 +11,16 @@
  * @returns {object} 覆盖表。
  */
 export function createAdvisorState() {
-  /** @type {Map<string, {provider?: string, model?: string}>} */
+  /** @type {Map<string, {enabled?: boolean, strategy?: string, provider?: string, model?: string}>} */
   const perSession = new Map()
+  /** @type {Map<string, number>} 单调版本：每次覆盖或清空 +1，供确认/派发指纹作废旧卡。 */
+  const revisions = new Map()
 
   return {
     /**
      * 读某会话的覆盖。
      * @param {string|undefined} sessionId 会话 id。
-     * @returns {{provider?: string, model?: string}} 覆盖（可能为空对象）。
+     * @returns {{enabled?: boolean, strategy?: string, provider?: string, model?: string}} 覆盖（可能为空对象）。
      */
     get(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return {}
@@ -28,14 +30,49 @@ export function createAdvisorState() {
     /**
      * 覆盖某会话的顾问模型。
      * @param {string|undefined} sessionId 会话 id。
-     * @param {{provider?: string, model?: string}} patch 要改的字段。
-     * @returns {{provider?: string, model?: string}} 新覆盖。
+     * 显式传入 `undefined` 表示清除该覆盖字段、回到继承全局。
+     * @param {{enabled?: boolean|undefined, strategy?: string|undefined, provider?: string|undefined, model?: string|undefined}} patch 要改的字段。
+     * @returns {{enabled?: boolean, strategy?: string, provider?: string, model?: string}} 新覆盖。
      */
     set(sessionId, patch) {
       const current = this.get(sessionId)
-      const next = { ...current, ...patch }
-      if (typeof sessionId === 'string' && sessionId !== '') perSession.set(sessionId, next)
+      const next = { ...current }
+      for (const [key, value] of Object.entries(patch ?? {})) {
+        if (value === undefined) delete next[key]
+        else next[key] = value
+      }
+      if (typeof sessionId === 'string' && sessionId !== '') {
+        perSession.set(sessionId, next)
+        revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1)
+      }
       return next
+    },
+
+    /**
+     * 用投影回灌的完整覆盖替换内存值（启动/恢复/事件同步用）。
+     * 与旧值完全相同则不改版本，避免宿主重复同步把确认卡误作废。
+     * @param {string|undefined} sessionId 会话 id。
+     * @param {{enabled?: boolean, strategy?: string, provider?: string, model?: string}} next 完整覆盖。
+     */
+    replace(sessionId, next) {
+      if (typeof sessionId !== 'string' || sessionId === '') return {}
+      const normalized = {}
+      for (const key of ['enabled', 'strategy', 'provider', 'model']) {
+        if (next?.[key] !== undefined) normalized[key] = next[key]
+      }
+      const current = this.get(sessionId)
+      const same = Object.keys(normalized).length === Object.keys(current).length
+        && Object.entries(normalized).every(([key, value]) => current[key] === value)
+      if (same) return current
+      if (Object.keys(normalized).length === 0) perSession.delete(sessionId)
+      else perSession.set(sessionId, normalized)
+      revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1)
+      return normalized
+    },
+
+    /** 该会话覆盖的单调版本；无覆盖为 0。 */
+    revisionOf(sessionId) {
+      return typeof sessionId === 'string' ? (revisions.get(sessionId) ?? 0) : 0
     },
 
     /**
@@ -44,7 +81,10 @@ export function createAdvisorState() {
      * @returns {{}} 空覆盖。
      */
     reset(sessionId) {
-      if (typeof sessionId === 'string') perSession.delete(sessionId)
+      if (typeof sessionId === 'string') {
+        perSession.delete(sessionId)
+        revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1)
+      }
       return {}
     },
 
@@ -55,6 +95,7 @@ export function createAdvisorState() {
 
     dispose() {
       perSession.clear()
+      revisions.clear()
     },
   }
 }

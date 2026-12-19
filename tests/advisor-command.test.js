@@ -42,8 +42,10 @@ test('解析 /advisor 的各种参数', () => {
   assert.deepEqual(parseAdvisorCommand('custom-claude/claude-sonnet-5-5'), {
     action: 'set', provider: 'custom-claude', model: 'claude-sonnet-5-5',
   })
-  assert.deepEqual(parseAdvisorCommand('gemini-4-neon'), { action: 'set', model: 'gemini-4-neon' })
-  assert.equal(parseAdvisorCommand('a/b/c').action, 'set')
+  // 裸模型名一律拒绝，必须写完整 provider/model，避免内存覆盖与会话投影分叉。
+  assert.deepEqual(parseAdvisorCommand('gemini-4-neon'), { action: 'bad', text: 'gemini-4-neon' })
+  assert.deepEqual(parseAdvisorCommand('a/b c'), { action: 'bad', text: 'a/b c' })
+  assert.deepEqual(parseAdvisorCommand('a/b/c'), { action: 'set', provider: 'a', model: 'b/c' })
   assert.equal(parseAdvisorCommand('这是中文乱写').action, 'bad')
 })
 
@@ -85,13 +87,23 @@ test('/advisor 不带参数 = 打开开关（与设置页同一个开关）', as
   assert.ok(shown.text.includes('from settings'))
 })
 
-test('/advisor provider/model 给本会话换模型并自动开启', async () => {
-  const { command, state, global } = harness({ ...GLOBAL, enabled: false })
+test('/advisor provider/model 给本会话换模型并只记会话偏好，不污染全局且受全局硬刹车约束', async () => {
+  const { command, state, global, writes } = harness({ ...GLOBAL, enabled: false })
   const result = await command.handler({ ...session('s1'), rawInput: ' custom-claude/claude-sonnet-5-5' })
   assert.equal(result.kind, 'success')
   assert.ok(result.text.includes('custom-claude/claude-sonnet-5-5'))
-  assert.deepEqual(state.get('s1'), { provider: 'custom-claude', model: 'claude-sonnet-5-5' })
-  assert.equal(global.enabled, true, '选模型会同时打开全局开关')
+  assert.match(result.text, /blocked by global/)
+  assert.deepEqual(state.get('s1'), { provider: 'custom-claude', model: 'claude-sonnet-5-5', enabled: true })
+  assert.equal(global.enabled, false, '本会话开/换模型不得改写全局开关')
+  assert.deepEqual(writes, [])
+
+  // 全局打开后本会话固定模型立即生效；随后全局关闭作为硬刹车再次阻断。
+  await command.handler({ ...session('s1'), rawInput: ' on' })
+  const active = await command.handler({ ...session('s1'), rawInput: ' status' })
+  assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this session\)/)
+  const braked = await command.handler({ ...session('s1'), rawInput: ' off' })
+  assert.match(braked.text, /Advisor: off \(blocked by global switch/)
+  assert.match(braked.text, /enabled=off \(blocked by global; session=on\)/)
 })
 
 test('/advisor status 只读，不改任何状态', async () => {
