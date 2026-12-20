@@ -70,11 +70,10 @@
       "versions": [
         {
           "version": "0.14.0",
-          "publishTimestamp": 1797768905,
+          "publishTimestamp": 1797770102,
           "source": {
-            "type": "git",
-            "url": "https://github.com/raj601822-debug/dsh-consult-advisor.git",
-            "commit": "f6b8accab96d12f83c9d9cbfad4b86dfc32b7a31"
+            "type": "npm",
+            "registry": "https://registry.npmjs.org/"
           },
           "engines": {
             "dsh": ">=0.3.0-rc.1 <0.4.0-0"
