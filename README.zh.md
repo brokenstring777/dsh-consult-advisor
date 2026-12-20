@@ -114,7 +114,7 @@ https://raj601822-debug.github.io/dsh-consult-advisor/index.json
 - **配置**：`auditPolicy`（仅显式标记 `explicit` / 关闭 `off`，默认 `explicit`）与 `auditFamilyPolicy`（尽量不同 `prefer_different` / 必须核实不同 `require_verified_different`，默认 `prefer_different`）可在设置页默认折叠的「高级选项 → 独立复核」中修改；选择 `require_verified_different` 且本机无法核实谱系时不外发，终态 `family_unverified`。`auditDepth`（首版固定 `blind`）、`auditTemplate`（首版固定 `general`）、`auditTimeoutMs`（默认 `100000`）与 `auditMarkTtlMs`（默认 `1800000`）仍只靠默认值或 profile patch 生效。
 - **首版不做**：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
-状态：0.13.0（当前版本，引入会话级覆盖与配置面收口；已在隔离环境实测 DSH 0.3.0-rc.3，DSH 0.2.x 用户请留在 0.11.4）。
+状态：0.14.0（当前版本，含可用性修复、胶囊双 Tab、单字段 enabled inherit 与全局关闭守卫；已在隔离环境实测 DSH 0.3.0-rc.3，DSH 0.2.x 用户请留在 0.11.4）。
 
 ## 三档协作模式
 

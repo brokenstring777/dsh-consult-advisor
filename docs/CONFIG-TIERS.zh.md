@@ -1,6 +1,6 @@
 > 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
 
-# 配置分档（0.13.0）
+# 配置分档（0.14.0）
 
 > 本文件记录观察期配置分档：**只标不删，不新增配置项，不改默认策略与 finalReview 默认**。0.13.0 起 D7 已删除 improvement/refinement 功能，对应三键仅保留兼容读取。
 > 71 项 = `src/config.js` 中 `DEFAULTS` 的全部键；机器可读来源见 [config-tiers.json](config-tiers.json)。
