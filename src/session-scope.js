@@ -54,6 +54,13 @@ export function parseSessionScopeCommand(text) {
   }
   if (verb === 'on' || verb === 'enable') return arg === '' ? { kind: 'enabled', value: true } : { kind: 'bad', error: 'on takes no extra argument' }
   if (verb === 'off' || verb === 'disable') return arg === '' ? { kind: 'enabled', value: false } : { kind: 'bad', error: 'off takes no extra argument' }
+  if (verb === 'enabled') {
+    const lowerArg = arg.toLowerCase()
+    if (lowerArg === 'inherit' || lowerArg === 'default' || lowerArg === 'clear') return { kind: 'enabled', value: undefined }
+    if (lowerArg === 'on' || lowerArg === 'enable' || lowerArg === 'true') return { kind: 'enabled', value: true }
+    if (lowerArg === 'off' || lowerArg === 'disable' || lowerArg === 'false') return { kind: 'enabled', value: false }
+    return { kind: 'bad', error: 'enabled must be on, off, or inherit' }
+  }
   if (verb === 'strategy') {
     if (arg === 'inherit' || arg === 'default') return { kind: 'strategy', value: undefined }
     if (!STRATEGIES.includes(arg)) return { kind: 'bad', error: `strategy must be one of ${STRATEGIES.join(', ')}, or inherit` }

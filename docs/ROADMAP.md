@@ -2,7 +2,7 @@
 
 > Chinese documentation is authoritative (D3). See [路线图（中文）](ROADMAP.zh.md) and [配置分档](CONFIG-TIERS.zh.md).
 
-Current slimming and usability round (0.13.0 baseline) follows the maintainer-approved decisions:
+Current slimming and usability round (0.13.0 baseline; usability and capsule follow-ups in 0.14.0) follows the maintainer-approved decisions:
 
 1. **Phase 1 — zero behavior change**: remove/archive dead or manual verification scripts, extract duplicated pure helpers such as route capacity lookup.
 2. **Phase 2 — O6 configuration surface**: 71 compatibility keys retained in `DEFAULTS`, 28 active public keys (16 main + 9 Advanced + 3 deployment-only); settings grouped for ordinary users; defaults and model-visible copy unchanged.

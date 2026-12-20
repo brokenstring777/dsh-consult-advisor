@@ -20,6 +20,8 @@ function createCatalogBrowserHelpers(h) {
     var isSelected = opts.isSelected
     var onSelect = opts.onSelect
     var onEscapeClose = opts.onEscapeClose
+    var onRetry = opts.onRetry
+    var warnModelKey = typeof opts.warnModelKey === 'string' ? opts.warnModelKey : ''
 
     var sticky = []
     if (alwaysShowSearch || models.length > 4) {
@@ -135,14 +137,27 @@ function createCatalogBrowserHelpers(h) {
     }
 
     var listItems = []
+    function pushCatalogStatus(key, message, hint) {
+      listItems.push(h('div', { key: '__status_' + key, className: 'ca-menuItemProvider ca-catalogStatus', style: { padding: '6px 10px' } }, message))
+      if (hint !== '') listItems.push(h('div', { key: '__hint_' + key, className: 'ca-hint ca-catalogHelp' }, hint))
+      if (typeof onRetry === 'function') {
+        listItems.push(h('button', {
+          key: '__retry_' + key,
+          type: 'button',
+          className: 'ca-btn ca-btnPrimary ca-catalogRetry',
+          'data-action': 'catalog-retry',
+          onClick: onRetry,
+        }, t.catalogRetry))
+      }
+    }
     if (catalog.status === 'loading' || (!remoteReady && catalog.status === 'idle')) {
       listItems.push(h('div', { key: '__loading__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.loading))
     } else if (catalog.status === 'error' && catalog.error === 'no_remote') {
-      listItems.push(h('div', { key: '__not_ready__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuNotReady || t.menuEmpty))
+      pushCatalogStatus('not_ready', t.menuNotReady || t.menuEmpty, t.catalogNotReadyHint || '')
     } else if (catalog.status === 'error') {
-      listItems.push(h('div', { key: '__failed__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuFailed))
+      pushCatalogStatus('failed', t.menuFailed, t.catalogFailedHint || '')
     } else if (catalog.status === 'ready' && models.length === 0) {
-      listItems.push(h('div', { key: '__empty__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuEmpty))
+      pushCatalogStatus('empty', t.menuEmpty, t.catalogEmptyHint || '')
     } else {
       var needle = query.trim().toLowerCase()
       var visibleGroups = needle !== '' || activeTab === '__all__'
@@ -169,6 +184,7 @@ function createCatalogBrowserHelpers(h) {
         for (var fi = 0; fi < filtered.length; fi += 1) {
           var entry = filtered[fi]
           var selected = isSelected(entry)
+          var warnSame = warnModelKey !== '' && normalizeKey(entry.provider, entry.id) === warnModelKey
           renderedCount += 1
           listItems.push(h('button', {
             key: entry.provider + '/' + entry.id,
@@ -178,6 +194,7 @@ function createCatalogBrowserHelpers(h) {
             onClick: function (target) { return function () { onSelect(target) } }(entry),
           },
           h('span', { className: 'ca-menuItemName' }, entry.name),
+          warnSame ? h('span', { className: 'ca-menuWarnTag' }, t.sameModelOptionTag) : null,
           selected
             ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' },
               h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' },

@@ -127,11 +127,12 @@ test('设置页「生效触发组合」区显示只读 audit 提示，无按钮�
   assert.ok(lineNode, '生效触发组合区应有 audit 只读入口一行')
   const text = collectText(trigger).join(' ')
   assert.match(text, /显式独立复核：可用/)
-  assert.match(text, /auditPolicy=explicit/)
-  assert.match(text, /路由=antigravity\/claude-opus-5-5/)
-  assert.match(text, /谱系策略=prefer_different/)
+  assert.match(text, /通道：仅显式标记/)
+  assert.match(text, /路由：antigravity\/claude-opus-5-5/)
+  assert.match(text, /模型谱系：尽量不同/)
   assert.match(text, /用法：\/advisor audit 作用于下一条消息/)
-  assert.match(text, /当前登记状态：当前无登记/)
+  assert.match(text, /登记状态：当前无登记/)
+  assert.doesNotMatch(text, /auditPolicy=|prefer_different|require_verified_different/, '设置页只读行不得直接暴露内部枚举键')
   assert.equal(findNodes(lineNode, n => n.type === 'button' || n.type === 'input' || n.type === 'select').length, 0, 'audit 入口不得带任何按钮/输入控件')
 
   // 统计接口报告有 1 条 pending 登记时，只读展示为已登记（不提供登记控件）
@@ -142,7 +143,7 @@ test('设置页「生效触发组合」区显示只读 audit 提示，无按钮�
   tree = harness.rerender()
   const trigger2 = findNodes(tree, n => n.props?.['data-section'] === 'triggers')[0]
   const text2 = collectText(trigger2).join(' ')
-  assert.match(text2, /当前登记状态：已登记 1 条（待用 1 · 已认领 0 · 在途 0 · 已交付待回执 0）/)
+  assert.match(text2, /登记状态：已登记 1 条（待用 1 · 待收尾 0 · 复核中 0 · 待回应 0）/)
 
   // 谱系策略改为强制不同且未验证时，显示受限
   formState.auditFamilyPolicy = 'require_verified_different'
@@ -153,7 +154,8 @@ test('设置页「生效触发组合」区显示只读 audit 提示，无按钮�
   const trigger3 = findNodes(tree, n => n.props?.['data-section'] === 'triggers')[0]
   const text3 = collectText(trigger3).join(' ')
   assert.match(text3, /显式独立复核：受限（谱系无法核实，不外发）/)
-  assert.match(text3, /谱系策略=require_verified_different/)
+  assert.match(text3, /模型谱系：必须核实不同/)
+  assert.doesNotMatch(text3, /require_verified_different/, '受限原因也应使用人话而非内部枚举')
   harness.unmount()
   ctx.dispose()
 })

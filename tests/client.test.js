@@ -98,13 +98,20 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
   tree = harness.rerender()
 
   assert.equal(tree.props['data-advisor-open'], 'true')
-  const pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
+  let pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
   assert.ok(pop, 'should render advisor control popover')
+  // 方案 B（2B/5A）：默认落本对话 Tab，切到「全局默认」并展开「更多全局选项」校验全局开关与收尾复核。
+  findNodes(pop, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+  tree = harness.rerender()
+  pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
+  findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-global-more')[0].props.onClick()
+  tree = harness.rerender()
+  pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
   const switchBtns = findNodes(pop, n => n.type === 'button' && n.props?.role === 'switch')
-  const headerSwitch = switchBtns.filter(n => n.props?.['aria-label'] === '关闭顾问' || n.props?.['aria-label'] === '开启顾问')
-  assert.equal(headerSwitch.length, 1, 'open popover should expose a single header switch')
+  const globalSwitch = switchBtns.filter(n => n.props?.['aria-label'] === '关闭顾问' || n.props?.['aria-label'] === '开启顾问')
+  assert.equal(globalSwitch.length, 1, 'global tab should expose a single global switch')
   const finalReviewSwitch = switchBtns.filter(n => n.props?.['data-final-review'] !== undefined)
-  assert.equal(finalReviewSwitch.length, 1, 'popover should expose the 交付前审阅 switch')
+  assert.equal(finalReviewSwitch.length, 1, 'more global options should expose the 交付前审阅 switch')
   assert.equal(finalReviewSwitch[0].props['data-final-review'], 'true', 'final review defaults to on')
   assert.equal(finalReviewSwitch[0].props.disabled, false, 'switch is usable while advisor is on')
 
@@ -115,7 +122,7 @@ test('scope.effect 不会把刚拿到的 form/remote/locale 句柄立即清成 n
   tree = harness.rerender()
 
   const panelTexts = collectText(tree)
-  assert.ok(panelTexts.includes('选择顾问模型'))
+  assert.ok(panelTexts.includes('选择默认顾问模型'))
   assert.ok(panelTexts.includes('Gemini 4 Hydrogen'), `expected default provider model in panel, got ${JSON.stringify(panelTexts)}`)
   assert.ok(!panelTexts.includes('DeepSeek V4.1'), 'other provider models stay hidden until tab switched or searched')
   assert.ok(!panelTexts.includes('没有可用的模型目录。'), 'should not show empty catalog message when catalog has models')
@@ -875,8 +882,13 @@ test('胶囊面板支持按提供方分组、搜索过滤、思考深度、策�
   await flush()
   menuTree = harness.rerender()
 
-  // 首页展示「顾问设置」、思考深度胶囊只列出 Hy4 flash 支持的默认/Low/High。
-  assert.ok(collectText(menuTree).includes('顾问设置'))
+  // 切到「全局默认」Tab 并展开「更多全局选项」，思考深度胶囊只列出 Hy4 flash 支持的默认/Low/High。
+  assert.ok(collectText(menuTree).includes('本对话'))
+  assert.ok(collectText(menuTree).includes('全局默认'))
+  findNodes(menuTree, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+  menuTree = harness.rerender()
+  findNodes(menuTree, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-global-more')[0].props.onClick()
+  menuTree = harness.rerender()
   const effortPills = findNodes(menuTree, n => n.type === 'button' && n.props?.className === 'ca-menuEffortPill' && !n.props?.['data-step-preset'])
   assert.deepEqual(effortPills.map(p => collectText(p)[0]), ['默认', 'Low', 'High'])
   effortPills[1].props.onClick()
@@ -978,6 +990,209 @@ test('胶囊面板支持按提供方分组、搜索过滤、思考深度、策�
 
   harness.unmount()
   ctx.dispose()
+})
+
+test('胶囊全局关闭时推理强度全禁用且点击不写配置，全局开启时选强度行为不变', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const mutates = []
+  const formState = {
+    enabled: false,
+    provider: 'workbuddy',
+    model: 'hy4flash-free',
+    reasoningEffort: 'high',
+    strategy: 'minimax',
+    scope: 'all',
+    finalReview: true,
+    mainModels: [],
+  }
+  const listeners = new Set()
+  ctx.provide('configForms', {
+    get: () => ({
+      getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }),
+      subscribe: fn => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      async mutate(ops) {
+        mutates.push(JSON.parse(JSON.stringify(ops)))
+        for (const op of ops) formState[op.path[0]] = op.value
+        listeners.forEach(fn => fn())
+        return true
+      },
+    }),
+  })
+  const modelsNamespace = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [{
+            id: 'workbuddy',
+            name: 'WorkBuddy Global',
+            models: [{
+              id: 'hy4flash-free',
+              name: 'Hy4 flash',
+              reasoning: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, name: id })) },
+            }],
+          }],
+        },
+      }
+    },
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => {
+      registrations.push({ meta, component })
+      return () => {}
+    },
+  })
+  mod.apply(ctx)
+
+  try {
+  const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+  let tree = harness.render(capsuleReg.component, { locked: false, sessionId: 'sess-b1' })
+  await flush()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+  tree = harness.rerender()
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-global-more')[0].props.onClick()
+  tree = harness.rerender()
+  const effortButton = name => findNodes(tree, n => n.type === 'button'
+    && n.props?.className === 'ca-menuEffortPill'
+    && !n.props?.['data-step-preset']
+    && collectText(n)[0] === name)[0]
+  const effortPills = ['默认', 'low', 'medium', 'high', 'xhigh', 'max'].map(effortButton)
+  assert.ok(effortPills.every(Boolean), '应渲染默认/Low/Medium/High/Xhigh/Max 六个强度按钮')
+  assert.ok(effortPills.every(p => p.props.disabled === true), '全局关闭时推理强度按钮必须全部禁用')
+
+  // 绕过 DOM 禁用直接调用处理函数，逻辑守卫也必须拒绝写入。
+  effortPills[2].props.onClick()
+  await flush()
+  tree = harness.rerender()
+  assert.equal(mutates.length, 0)
+  assert.equal(formState.enabled, false)
+  assert.equal(formState.reasoningEffort, 'high')
+
+  // 全局开启时同一入口行为不变：只写强度，不改开关。
+  formState.enabled = true
+  listeners.forEach(fn => fn())
+  tree = harness.rerender()
+  const enabledPills = ['默认', 'low', 'medium', 'high', 'xhigh', 'max'].map(effortButton)
+  assert.ok(enabledPills.every(p => p.props.disabled === false), '全局开启时推理强度按钮应可用')
+  enabledPills[2].props.onClick()
+  await flush()
+  assert.deepEqual(mutates, [[{ op: 'set', path: ['reasoningEffort'], value: 'medium' }]])
+  assert.equal(formState.enabled, true)
+  assert.equal(formState.reasoningEffort, 'medium')
+  } finally {
+    harness.unmount()
+    ctx.dispose()
+  }
+})
+
+test('胶囊全局关闭时更换已有模型不自动启用，首次选模型仍自动启用', async () => {
+  const harness = createReactHarness()
+  const mod = loadClientModule(harness.react)
+  const ctx = createCordisLikeCtx()
+  const registrations = []
+  const mutates = []
+  const formState = {
+    enabled: false,
+    provider: 'workbuddy',
+    model: 'model-a',
+    route: 'workbuddy/model-a',
+    reasoningEffort: '',
+    strategy: 'minimax',
+    scope: 'all',
+    finalReview: true,
+    mainModels: [],
+  }
+  const listeners = new Set()
+  ctx.provide('configForms', {
+    get: () => ({
+      getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }),
+      subscribe: fn => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+      async mutate(ops) {
+        mutates.push(JSON.parse(JSON.stringify(ops)))
+        for (const op of ops) formState[op.path[0]] = op.value
+        listeners.forEach(fn => fn())
+        return true
+      },
+    }),
+  })
+  const modelsNamespace = {
+    async catalog() {
+      return {
+        ok: true,
+        value: {
+          groups: [{
+            id: 'workbuddy',
+            name: 'WorkBuddy Global',
+            models: [{ id: 'model-a', name: 'Model A' }, { id: 'model-b', name: 'Model B' }],
+          }],
+        },
+      }
+    },
+  }
+  ctx.provide('remote', { models: modelsNamespace })
+  ctx.provide('remote.models', modelsNamespace)
+  ctx.provide('slots', {
+    inject: (_name, fn) => fn(),
+    register: (meta, component) => {
+      registrations.push({ meta, component })
+      return () => {}
+    },
+  })
+  mod.apply(ctx)
+
+  try {
+    const capsuleReg = registrations.find(r => r.meta.name === 'conversation.input.right')
+    let tree = harness.render(capsuleReg.component, { locked: false, sessionId: 'sess-b1-model' })
+    await flush()
+    tree = harness.rerender()
+    findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+    tree = harness.rerender()
+    findNodes(tree, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+    tree = harness.rerender()
+    findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
+    tree = harness.rerender()
+    findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuItem' && collectText(n).includes('Model B'))[0].props.onClick()
+    await flush()
+    assert.equal(formState.model, 'model-b')
+    assert.equal(formState.enabled, false, '全局关闭时更换已有模型不得顺带开启全局')
+    assert.ok(mutates.length === 1 && mutates[0].every(op => op.path[0] !== 'enabled'), '更换已有模型不得写 enabled')
+
+    // 清空模型后首次选模型：保留已验收的自动启用行为。
+    formState.provider = ''
+    formState.model = ''
+    formState.route = ''
+    formState.enabled = false
+    listeners.forEach(fn => fn())
+    tree = harness.rerender()
+    findNodes(tree, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+    tree = harness.rerender()
+    findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model-btn')[0].props.onClick()
+    tree = harness.rerender()
+    mutates.length = 0
+    findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuItem' && collectText(n).includes('Model A'))[0].props.onClick()
+    await flush()
+    assert.equal(formState.model, 'model-a')
+    assert.equal(formState.enabled, true, '未选模型时首次选模型应自动开启全局')
+    assert.ok(mutates.length === 1 && mutates[0].some(op => op.path[0] === 'enabled' && op.value === true))
+  } finally {
+    harness.unmount()
+    ctx.dispose()
+  }
 })
 
 test('设置页支持测活按钮、三档策略切换与指定主模型多选', async () => {
@@ -1225,13 +1440,21 @@ test('设置页本次运行统计面板支持按需加载、刷新与降级，�
   assert.ok(gridText.includes('3'))
   assert.ok(gridText.includes('15.0s'))
   assert.ok(gridText.includes('4200 / 680'))
+  assert.ok(gridText.includes('输入 / 输出'))
+  assert.ok(gridText.includes('合计 4880'))
+  assert.ok(gridText.includes('正常'))
+  assert.ok(gridText.includes('发现需处理的问题'))
+  assert.ok(!gridText.includes('issues_found'), '统计卡不得直接显示内部 verdict 枚举')
+  assert.ok(!gridText.includes('total 4880'), '统计卡不得混用未本地化的 total')
   assert.ok(gridText.includes('custom-gpt/gpt-6.2-sol'))
   assert.ok(gridText.includes('收尾复核'))
   assert.ok(gridText.includes('1 有建议'))
   const triggerNode = findNodes(tree, n => n.props?.['data-section'] === 'triggers')[0]
   assert.ok(triggerNode)
   const triggerText = collectText(triggerNode).join(' ')
-  assert.match(triggerText, /注入 7 次 · 跟随 2 次 · 成功 1 次 · 咨询调用 3 次/)
+  assert.match(triggerText, /提醒注入 7 次 · 提醒后调用顾问 2 次 · 成功取得建议 1 次 · 顾问调用共 3 次/)
+  assert.match(triggerText, /跟随：提醒后主模型在本回合调用了顾问，不代表采纳建议/)
+  assert.match(triggerText, /误报：提醒其实没有必要，需人工判断；现有日志不自动统计误报/)
 
   // 端点 404 时温和降级
   nextStats = { status: 404, body: {} }
@@ -1360,7 +1583,9 @@ test('胶囊浮层支持就地测活（含 AUX_DISABLED 提示）、主模型白
   assert.ok(footer)
   assert.ok(collectText(footer).join(' ').includes('本会话 2 次'))
 
-  // 就地点击「测活」触发 AUX_DISABLED 并展示明确引导文案。
+  // 切到「全局默认」Tab 后点击「测活」触发 AUX_DISABLED 并展示明确引导文案。
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+  tree = harness.rerender()
   findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-test')[0].props.onClick()
   await flush()
   tree = harness.rerender()
@@ -1369,7 +1594,9 @@ test('胶囊浮层支持就地测活（含 AUX_DISABLED 提示）、主模型白
   assert.ok(collectText(probeEl).join(' ').includes('AUX_DISABLED'))
   assert.ok(collectText(probeEl).join(' ').includes('allowAuxiliary'))
 
-  // 切到「仅指定」，自动进入主模型多选面板并勾选 DeepSeek V4.1。
+  // 展开「更多全局选项」后切到「仅指定」，自动进入主模型多选面板并勾选 DeepSeek V4.1。
+  findNodes(tree, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-global-more')[0].props.onClick()
+  tree = harness.rerender()
   findNodes(tree, n => n.type === 'button' && n.props?.['data-capsule-scope'] === 'selected')[0].props.onClick()
   await flush()
   tree = harness.rerender()
@@ -1766,8 +1993,14 @@ test('桌面端胶囊：交付前审阅开关可切换并写入 finalReview=fals
   await flush()
   tree = harness.rerender()
 
-  const pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
+  let pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
   assert.ok(pop, 'should render advisor control popover')
+  findNodes(pop, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
+  tree = harness.rerender()
+  pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
+  findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-global-more')[0].props.onClick()
+  tree = harness.rerender()
+  pop = findNodes(tree, n => n.props?.['data-advisor-popover'] === 'true')[0]
   assert.ok(collectText(pop).join(' ').includes('收尾复核'), 'popover should label the 收尾复核 switch')
 
   const sw = findNodes(pop, n => n.type === 'button' && n.props?.['data-final-review'] !== undefined)[0]
@@ -2109,6 +2342,12 @@ test('安全审查回归 #14 & #5：设置页 confirmBeforeSend=false 静默外�
     assert.ok(bannerText.includes(expectedSilent), `${locale} 状态行应含 ${expectedSilent}，实际：${bannerText}`)
     assert.ok(bannerText.includes(expectedFallback), `${locale} 状态行应明说备用路由重发，实际：${bannerText}`)
     assert.ok(bannerText.includes(expectedAudit), `${locale} 状态行应说明仅 audit 仍保留确认，实际：${bannerText}`)
+    assert.ok(bannerText.includes(locale === 'zh-CN' ? '多批' : 'multi-batch'), `${locale} 状态行不得漏掉多批计划仍确认，实际：${bannerText}`)
+    assert.ok(!/仅 \/advisor audit|only \/advisor audit/i.test(bannerText), `${locale} 不得声称只有 audit 仍确认`)
+    const enableNotice = findNodes(tree, n => n.props?.['data-enable-send-mode'] !== undefined)[0]
+    assert.ok(enableNotice, `${locale} 启用决策点必须展示当前外发模式`)
+    assert.equal(enableNotice.props['data-enable-send-mode'], 'silent')
+    assert.ok(collectText(enableNotice).join(' ').includes(expectedSilent))
 
     // 点击开关切换回 confirmBeforeSend=true 后状态行消失
     const toggleBtn = findNodes(tree, n => n.props?.['data-confirm-before-send'] !== undefined)[0]

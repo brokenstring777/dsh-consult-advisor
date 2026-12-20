@@ -8,7 +8,7 @@
 
 ## 已在做的
 
-- 三条入口（设置页 / 模型菜单 / `/advisor`）写同一份活配置，改完立即生效。
+- 设置页与 `/advisor on|off` 写同一份全局活配置；胶囊的「本对话」只覆盖当前会话，未覆盖字段继承全局。
 - 三档协作模式：节点把关、疑难会诊、定时巡检。
 - **收尾复核（初答可能已显示）**（对应上游 0.8.5）：回合收尾时宿主确定性地请顾问复核一次，有建议就交回主模型补充或改写回复；无必改硬伤（`NO_CONCERNS`）时默认静默。
 - **审阅专用提示词族**：审阅与工具询问分成两套提示词；中途审阅与收尾复核共用同一段逐字不变的 system prompt，阶段说明写在转录之后（保住 provider 前缀缓存）。
@@ -31,7 +31,7 @@
 
 ## 宿主版本支持策略（DSH 0.3.x / 0.2.x）
 
-- **`0.12.x`（`main` 分支，npm `latest`）**：面向 DeepSeek Harness `0.3.x`（`>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.3` 验证），适配局部 `AgentToolRegistry`、`remote.models.catalog()`、Cordis `AggregateError` 事件语义与 `sessionProjections.getProjections()`；`0.12.0` 为该线首个正式版。
+- **`0.12.x` / `0.13.x` / `0.14.x`（`main` 分支，当前 npm `latest` 为 `0.14.0`）**：面向 DeepSeek Harness `0.3.x`（`>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.3` 验证），适配局部 `AgentToolRegistry`、`remote.models.catalog()`、Cordis `AggregateError` 事件语义与 `sessionProjections.getProjections()`；`0.12.0` 为该线首个正式版，`0.13.0` 引入会话级覆盖与配置面收口，`0.14.0` 引入可用性修复、胶囊双 Tab 与全局关闭守卫。
 - **`0.11.x`（DSH `0.2.x` 维护线）**：继续服务 DeepSeek Harness `0.2.x`（`>=0.2.2-rc.1 <0.3.0-0`）现役用户，承接必要稳定性、安全与观测修复；`0.11.4` 为最后一个兼容 0.2.x 的版本。`0.12.x` 不支持 DSH 0.2.x。
 - **旧线维护期复核**：待 DSH `0.3.0` 正式稳定版发布后 30 天复核 `0.11.x` 维护窗口与归档节奏。
 

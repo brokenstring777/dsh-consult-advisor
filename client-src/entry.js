@@ -19,7 +19,7 @@ function register(ctx) {
   // handles.catalogState：该命名空间的来源状态（pending / ready / absent）。
   // handles.remoteVersion：远端状态的变化计数，供 useRemoteReady 当作
   // 「快照」使用——命名空间晚到时计数会变，依赖它的效果因此重跑并重拉目录。
-  var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, catalogState: 'pending', remoteVersion: 0 }
+  var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, pluginNavigation: null, catalogState: 'pending', remoteVersion: 0 }
   var localeListeners = new Set()
   var formListeners = new Set()
   var remoteListeners = new Set()
@@ -200,6 +200,13 @@ function register(ctx) {
       return function () { handles.commandsNamespace = null }
     }, 'consult-advisor: commands namespace handle')
   })
+  ctx.inject(['pluginNavigation'], function (scope) {
+    var nav = safeProp(scope, 'pluginNavigation')
+    handles.pluginNavigation = nav && typeof nav.openBundle === 'function' ? nav : null
+    scope.effect(function () {
+      return function () { handles.pluginNavigation = null }
+    }, 'consult-advisor: plugin navigation handle')
+  })
   if (handles.catalogState === 'pending' && typeof setTimeout === 'function') {
     modelsWaitTimer = setTimeout(function () {
       modelsWaitTimer = null
@@ -304,6 +311,20 @@ function register(ctx) {
       return mutateOps(form, [{ op: 'set', path: [field], value: value }])
     }
 
+    function canOpenFullSettings() {
+      return Boolean(handles.pluginNavigation && typeof handles.pluginNavigation.openBundle === 'function')
+    }
+
+    function openFullSettings() {
+      if (!canOpenFullSettings()) return false
+      try {
+        handles.pluginNavigation.openBundle('dsh-consult-advisor')
+        return true
+      } catch (_error) {
+        return false
+      }
+    }
+
     var browserHelpers = createCatalogBrowserHelpers(h)
     var sharedDeps = {
       h: h,
@@ -318,6 +339,8 @@ function register(ctx) {
       loadCatalog: loadCatalog,
       fetchStats: fetchStats,
       executeAdvisorCommand: executeAdvisorCommand,
+      canOpenFullSettings: canOpenFullSettings,
+      openFullSettings: openFullSettings,
       valueOf: valueOf,
       mutateOps: mutateOps,
       write: write,

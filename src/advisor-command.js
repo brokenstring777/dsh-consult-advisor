@@ -412,7 +412,7 @@ export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'on | off | status | test | reset | audit [off|status] | provider/model | session on|off|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status' },
+    input: { hint: 'on | off | status | test | reset | audit [off|status] | provider/model | session on|off|enabled <on|off|inherit>|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
@@ -503,7 +503,7 @@ export function createAdvisorCommand(io) {
         const spec = parsed.session
         if (spec.kind === 'status') return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
         if (spec.kind === 'bad') {
-          return { kind: 'error', text: `Advisor session: ${spec.error}. Use session on|off|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status.` }
+          return { kind: 'error', text: `Advisor session: ${spec.error}. Use session on|off|enabled <on|off|inherit>|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status.` }
         }
         if (typeof sessionId !== 'string' || sessionId === '') {
           return { kind: 'error', text: 'Advisor session: no current session to scope this to.' }
@@ -544,7 +544,9 @@ export function createAdvisorCommand(io) {
             route: nextRoutePinned ? 'session' : 'global',
           },
         }
-        return { kind: 'success', text: renderAdvisorStatus(updated, false) }
+        const nextIsDefault = !next.provider && !next.model
+          && typeof next.enabled !== 'boolean' && typeof next.strategy !== 'string'
+        return { kind: 'success', text: renderAdvisorStatus(updated, nextIsDefault) }
       }
       if (parsed.action === 'test') {
         if (current.provider === '' || current.model === '') {
