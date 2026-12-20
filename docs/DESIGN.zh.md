@@ -202,7 +202,7 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 
 ### 配置与首版范围
 
-`auditPolicy`（off|explicit，默认 explicit）、`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）。**这些都还没暴露到设置页**：只能靠默认值与 profile patch 生效。
+`auditPolicy`（off|explicit，默认 explicit）与 `auditFamilyPolicy`（require_verified_different|prefer_different，默认 prefer_different；require_verified_different 在本机无法核实谱系时不外发，终态 family_unverified）已在设置页默认折叠的「高级选项 → 独立复核」中提供；`auditDepth`（首版固定 blind）、`auditTemplate`（首版固定 general）、`auditTimeoutMs`（默认 100000）、`auditMarkTtlMs`（默认 1800000）仍只靠默认值与 profile patch 生效。
 
 首版不做：A2 核对请求、跨谱系约束、领域模板、按风险自动排队。
 
@@ -215,7 +215,7 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 
 - **状态形状**：每会话稀疏覆盖 `{ enabled?, strategy?, provider?, model? }`；缺省字段继承全局。只有主模型自选？否——仅影响顾问；不影响主模型选择。
 - **写入路径**：`/advisor session ...` 由 `src/session-scope.js` 解析；命令生命周期 `command/run` 记录原文入会话事件，无需新旁路数据库或 HTTP 写路由。`createAdvisorState` 保存本次运行即时 Map 与单调 revision；投影可用时回灌。
-- **持久化与可见**：注册只读投影 `consultAdvisorSession`（`stateVersion:1`，纯函数折叠 `command/run`）。客户端通过 `useProjection` 读取；经宿主 `remote.commands.execute(sessionId,line,[])` 写入。旧宿主缺失投影/命令通道时只本次运行有效，界面不声称已持久保存。
+- **持久化与可见**：注册只读投影 `consultAdvisorSession`（`stateVersion:2`，纯函数折叠 `command/run`）。客户端通过 `useProjection` 读取；经宿主 `remote.commands.execute(sessionId,line,[])` 写入。旧宿主缺失投影/命令通道时只本次运行有效，界面不声称已持久保存。
 - **生效**：`effectiveConfig(sessionId)` 逐字段合并；`routeOf`、`live`、工具显隐、tool/proactive/finalReview/audit、提示词与策略 epoch 均读取同一有效值。`sessionScopeRevision` 纳入 `DISPATCH_SCOPE_KEYS`：确认后改/清会话覆盖、切换启停或策略 ⇒ 旧卡 stale、零派发零送达；已花额度不回退。强制 audit/多批确认下限不变。
 - **日志与观察**：决策日志默认字段不改；回合摘要新增可选 `sessionScope:true`（仅会话覆盖回合）。`observe-nudges` 主队列排除这些回合（含关闭期零提醒回合）并单列 `excludedBySessionScope`，不进入冻结观察分母；无覆盖旧样本按全局解释。`recordAdvisorCall` 可继续沿用现有策略/路由字段记录实际生效值。
 - **升级风险面**：依赖 `conversation.input.right` 会话插槽、`remote.commands`、`sessionProjections.register` 与 `useProjection`；宿主 0.3.0-rc.4 源码证实这些接口，旧 rc 版本需矩阵验证，失败仅降级为本次运行有效。

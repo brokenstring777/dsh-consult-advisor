@@ -13,13 +13,13 @@
 ## Quick use
 
 1. Install the plugin in DSH Desktop or DSH Go.
-2. Open Settings → 顾问, enable the advisor and choose an advisor model.
-3. The main model may call `consult_advisor`; in the chat input capsule you can also set **This chat only** overrides for enabled/disabled state, strategy and pinned advisor model. Session overrides inherit global settings by default and do not modify global configuration.
+2. Open Settings → 顾问 and choose an advisor model different from the main model. Choosing a model turns the global advisor on; until a model is chosen the switch stays off and explains why. The same route as the main model is skipped and shows an immediate warning.
+3. Settings and `/advisor on|off` write the global defaults. The chat input capsule also has **This chat only** overrides for enabled/disabled state, strategy and a pinned advisor model; they never write back to global defaults. Unoverridden fields inherit global values.
 4. `/advisor status` shows effective values and whether each field comes from the session or global configuration.
 
 ## Safety boundary
 
-Outbound context goes through one shared pipeline: secret/identifier redaction, privacy tier, image controls, preview confirmation when enabled, size budgets, visible failures and metadata-only decision logs. Explicit audit always requires confirmation and is isolated from ordinary turn-end review. The project does **not** claim absolute security and does **not** claim token or money savings.
+Outbound context goes through one shared pipeline: secret/identifier redaction, privacy tier, image controls, preview confirmation, size budgets, visible failures and metadata-only decision logs. Fresh installs use the patch default `confirmBeforeSend=false` (silent send for ordinary single-payload requests); the enabling decision point and privacy section show the active mode. Explicit audit and feasible multi-batch plans always require confirmation, and explicit audit is isolated from ordinary turn-end review. The project does **not** claim absolute security and does **not** claim token or money savings.
 
 ## Configuration
 

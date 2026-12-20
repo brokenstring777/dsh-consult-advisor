@@ -16,11 +16,12 @@ window.__ModuleLoader__.load({
       zh: {
         nav: '顾问',
         title: '顾问',
-        description: '把任意两个模型组成「主力 + 顾问」搭档。支持节点把关、疑难会诊与定时巡检三种模式；顾问只给建议，不改文件、不跑命令。',
+        description: '把两个不同的模型组成「主力 + 顾问」搭档。支持节点把关、疑难会诊与定时巡检三种模式；顾问只给建议，不改文件、不跑命令。',
         enabled: '启用顾问',
         enabledHint: '关闭后暂停顾问，上次选择的顾问模型与推理强度会自动保留，重新打开即恢复。',
+        enabledHintNeedModel: '尚未选择顾问模型。请先点下方「选择模型」；选好后会自动开启顾问。',
         model: '顾问模型',
-        modelHint: '不设默认模型，由你自由选择（可弱+强省额度，也可强+强跨厂商破局），记住上次选择。',
+        modelHint: '不设默认模型，请选择与主模型不同的模型；同一路由会自动跳过、不调用顾问。选择会被记住。',
         pickModel: '选择模型',
         changeModel: '更换模型',
         collapsePicker: '收起列表',
@@ -52,19 +53,22 @@ window.__ModuleLoader__.load({
         finalReviewHint: '回合收尾时由运行时请顾问复核一次（初答可能已显示）；有建议就让主模型补充或改写回复。顾问判断无必改硬伤时保持沉默。',
         finalReviewOn: '已开启',
         finalReviewOff: '已关闭',
-        triggersTitle: '生效触发组合',
+        triggersTitle: '当前生效的触发方式',
         triggersStrategy: '策略',
         triggersFinalReview: '收尾复核',
         triggersProactive: '定时巡检',
         triggersProactiveOn: '开启',
         triggersProactiveOff: '关闭（仅策略为定时巡检时启用）',
-        triggersStuckNudge: '卡住提醒',
+        triggersStuckNudge: '卡住提醒（反复出错时提示主模型）',
+        triggersOn: '已启用',
+        triggersOff: '未启用',
         triggerNoFallbackWarn: '当前为「疑难会诊 + 收尾复核关闭」：主模型不调用 consult_advisor 时没有任何自动兜底（提醒本身不会外发）。如需兜底，请开启收尾复核或改用定时巡检。',
-        recentTurnsTitle: '近 {n} 回合提醒响应',
-        recentTurnsEmpty: '近 N 回合暂无回合记录（决策日志关闭或尚无完成的回合），提醒注入/跟随计数为 0。',
-        recentTurnsLine: '注入 {injected} 次 · 跟随 {followed} 次 · 成功 {succeeded} 次 · 咨询调用 {calls} 次',
-        recentTurnsLoading: '正在读取近 20 回合提醒计数…',
-        recentTurnsUnavailable: '近 20 回合提醒计数暂不可用（可点击下方刷新重试）',
+        recentTurnsTitle: '最近 {n} 个回合的卡住提醒',
+        recentTurnsEmpty: '近 N 回合暂无记录（决策日志关闭或尚无已完成回合），提醒计数为 0。',
+        recentTurnsLine: '提醒注入 {injected} 次 · 提醒后调用顾问 {followed} 次 · 成功取得建议 {succeeded} 次 · 顾问调用共 {calls} 次',
+        recentTurnsTerms: '卡住提醒：疑难会诊时，连续工具失败或自测失败达到阈值后给主模型的提示，提醒本身不外发。跟随：提醒后主模型在本回合调用了顾问，不代表采纳建议。误报：提醒其实没有必要，需人工判断；现有日志不自动统计误报。',
+        recentTurnsLoading: '正在读取近 20 回合的提醒计数…',
+        recentTurnsUnavailable: '近 20 回合的提醒计数暂不可用（可点击下方刷新重试）',
         routeConflictWarn: '配置冲突：route「{route}」与 provider/model 不一致，route 已被忽略；实际生效路由为 {effective}。请移除旧 route 字段或与 provider/model 对齐。',
         effectiveRouteLabel: '实际生效路由：{route}',
         auditEntryLabel: '显式独立复核',
@@ -73,13 +77,13 @@ window.__ModuleLoader__.load({
         auditEntryBlocked: '受限（谱系无法核实，不外发）',
         auditEntryUsage: '用法：/advisor audit 作用于下一条消息',
         auditEntryReasonAdvisorOff: '顾问总开关已关闭',
-        auditEntryReasonPolicyOff: 'auditPolicy=off',
+        auditEntryReasonPolicyOff: '独立复核通道已关闭',
         auditEntryReasonNoRoute: '未配置顾问路由',
         auditEntryRegNone: '当前无登记',
-        auditEntryRegActive: '已登记 {active} 条（待用 {pending} · 已认领 {armed} · 在途 {inFlight} · 已交付待回执 {delivered}）',
+        auditEntryRegActive: '已登记 {active} 条（待用 {pending} · 待收尾 {armed} · 复核中 {inFlight} · 待回应 {delivered}）',
         auditEntryRegLoading: '读取中…',
         auditEntryRegUnavailable: '不可用（统计接口未返回）',
-        auditEntryLine: '显式独立复核：{state}{reason} · auditPolicy={policy} · 路由={route} · 谱系策略={lineage} · {usage} · 当前登记状态：{registration}',
+        auditEntryLine: '显式独立复核：{state}{reason} · 通道：{policy} · 路由：{route} · 模型谱系：{lineage} · {usage} · 登记状态：{registration}',
         reviewRowTitle: '顾问审阅建议',
         reviewRowPartialTitle: '顾问审阅建议（审阅不完整）',
         reviewRowFailedTitle: '顾问本轮未给出意见',
@@ -169,8 +173,12 @@ window.__ModuleLoader__.load({
         menuOnItem: '开启顾问',
         menuPick: '选择顾问模型',
         menuEmpty: '没有可用的模型目录。',
-        menuNotReady: '模型目录服务尚未就绪。',
         menuFailed: '读取模型目录失败。',
+        menuNotReady: '模型目录服务尚未就绪。',
+        catalogEmptyHint: '下一步：请先在宿主或对应模型插件中配置并启用至少一个模型提供方，然后重试。',
+        catalogFailedHint: '下一步：检查模型提供方的配置与连接后重试；也可在对话中运行 /advisor models 查看宿主当前目录。',
+        catalogNotReadyHint: '下一步：请稍候重试；若持续出现，请检查当前 DSH 版本及模型目录服务是否可用。',
+        catalogRetry: '重新加载模型目录',
         menuNotice: '开启后每次咨询将把对话上下文（含工具参数、工具结果与图片）发给所选顾问模型。',
         searchClear: '清空搜索',
         capsuleLabel: '顾问',
@@ -191,6 +199,47 @@ window.__ModuleLoader__.load({
         sessionReset: '全部恢复跟随全局',
         sessionUnavailable: '当前未识别到会话，无法设置本对话覆盖。',
         capsuleGlobalHint: '以下为全局默认；本对话的覆盖见上方「本对话」，已覆盖的字段不会被这里的改动改变。',
+        capsuleSessionPausedShort: '本对话已关',
+        capsuleStatusOn: '已开启',
+        capsuleStatusSessionOff: '本对话已关',
+        capsuleStatusGlobalOff: '全局已关闭',
+        capsuleStatusNoModel: '未选模型',
+        capsuleTabSession: '本对话',
+        capsuleTabGlobal: '全局默认',
+        sessionEffectiveAllDefault: '当前生效 · 使用全局默认',
+        sessionEffectiveCustomCount: '当前生效 · {n} 项仅本对话',
+        sessionEffectivePausedTitle: '已暂停 · 仅本对话',
+        sessionEnableToggleLabel: '本对话启用',
+        sessionPausedOnlyHint: '仅暂停本对话，其他对话不受影响',
+        sessionCustomizeToggle: '单独调整本对话策略或模型',
+        sessionSourceDefaultTag: '默认',
+        sessionSourceLocalTag: '仅本对话',
+        sessionResetItem: '恢复默认',
+        sessionResetAll: '全部恢复默认',
+        sessionHardBrakeTitle: '全局总开关已关闭',
+        sessionHardBrakeBody: '所有对话（含本对话）均不会向顾问外发。',
+        sessionHardBrakeCta: '去「全局默认」开启 →',
+        sessionRetainedOverrides: '已保留本对话自定义（全局开启后生效）：{summary}',
+        sessionClearRetained: '清除自定义',
+        sessionNoChatHint: '当前未识别到对话，请切换到「全局默认」调整。',
+        sessionGoGlobalBtn: '去「全局默认」→',
+        globalScopeIntro: '修改此处将作为默认，作用于所有未单独设置的对话。',
+        globalSwitchLabel: '全局总开关',
+        globalModelLabel: '默认顾问模型',
+        globalStrategyLabel: '默认协作模式',
+        globalCrossScopeModelHint: '本对话已单独设为「{value}」，修改此处不会影响本对话。',
+        globalCrossScopeStrategyHint: '本对话已单独设为「{value}」，修改此处不会影响本对话。',
+        globalMoreToggle: '更多全局选项',
+        globalMoreSummary: '推理强度 · 生效范围 · 收尾复核',
+        globalOpenFullSettings: '打开完整设置（隐私、脱敏、预算）↗',
+        globalFullSettingsFallback: '隐私、脱敏与预算请在左侧「设置 → 顾问」中调整。',
+        globalPickModelTitle: '选择默认顾问模型',
+        sessionPickModelTitle: '选择本对话顾问模型',
+        capsuleOverrideDotAria: '本对话有自定义覆盖',
+        sessionRetainedEnabledOn: '启停=开',
+        sessionRetainedEnabledOff: '启停=关',
+        sessionRetainedStrategy: '策略={value}',
+        sessionRetainedModel: '模型={value}',
         capsuleAriaOn: '顾问已开启，点击打开设置面板',
         capsuleAriaOff: '顾问未开启，点击打开设置面板',
         capsuleAriaNoModel: '顾问已开启但未选择模型，点击选择模型',
@@ -215,20 +264,29 @@ window.__ModuleLoader__.load({
         heroPausedSuffix: '）',
         heroNoModel: '已开启 · 请先选择顾问模型',
         heroOff: '未开启 · 可随时点右侧开关启用',
+        heroNeedModel: '先选择顾问模型，再开启',
         strategyMinimaxBrief: '关键节点主动复核',
         strategyBreakthroughBrief: '遇难题或卡壳时会诊',
         strategyProactiveBrief: '每隔固定步数自动巡检',
-        auxDisabledHint: '目标路由关闭了 allowAuxiliary，请在对应模型插件里放行，或改选其他顾问模型。',
+        auxDisabledHint: '该顾问模型的路由关闭了辅助调用（allowAuxiliary）。请到对应模型插件的配置中放行，或改选其他顾问模型。',
+        capsuleNeedModelHint: '请先选择一个顾问模型；选好后会自动开启顾问。',
+        sameModelWarn: '当前顾问与主模型使用同一路由（{route}），该对话会自动跳过、不调用顾问。请为顾问改选其他模型。',
+        sameModelListWarn: '当前顾问模型也在「仅指定主模型」清单中：这些对话会自动跳过、不调用顾问。请更换顾问模型或调整清单。',
+        sameModelOptionTag: '与主模型相同，会被跳过',
+        enableSilentNotice: '当前为静默外发：常规工具、定时巡检与收尾复核会直接发送对话，不再逐次确认；显式独立复核与可行的多批计划仍强制确认。',
+        enableConfirmNotice: '外发前确认已开启：每次常规外发都会先展示预览卡；显式独立复核与可行的多批计划仍强制确认。',
+        capsuleSilentNotice: '当前为静默外发：常规请求不再逐次确认；独立复核与可行多批计划仍强制确认。',
+        capsuleConfirmNotice: '当前为外发前确认：常规请求先展示预览卡；独立复核与可行多批计划仍强制确认。',
         budget: '预算上限',
-        budgetHint: '限制顾问的调用总量：会话内与每日各一个次数上限（0 表示不限）。越线后顾问停发并在状态面板提示。',
+        budgetHint: '限制顾问调用次数：会话内与每日各一个上限，留空或 0 表示不限。额度只在单个 DSH 进程内协调，多个窗口或客户端不共享；越线后停发并在状态面板提示。',
         budgetSession: '会话内次数',
         budgetDay: '每日次数',
         budgetTokens: 'Token 预算',
         budgetTokensSession: '会话内 Token',
         budgetTokensDay: '每日 Token',
-        budgetTokensHint: '按顾问累计 Token 设上限（0 表示不限）；放在高级里，普通用户只需要设置次数。',
+        budgetTokensHint: '按顾问累计 Token 设上限，留空或 0 表示不限；同样只在单个 DSH 进程内协调。普通用户通常只需设置调用次数。',
         advancedTitle: '高级选项（通常无需修改）',
-        advancedHint: '独立复核、备用路由、上下文覆盖、图片上限与 Token 预算。默认值适用于绝大多数使用；改动会立即影响全局配置。',
+        advancedHint: '独立复核、备用路由、上下文覆盖、图片上限与 Token 预算。默认值适合多数使用；改动写入全局默认，本对话已单独覆盖的字段仍以本对话为准。',
         contextStrategy: '上下文覆盖策略',
         contextStrategyHint: '智能档按模型窗口自适应；经济档收紧证据；完整档更积极保留长证据。',
         contextStrategyEconomy: '经济',
@@ -248,6 +306,8 @@ window.__ModuleLoader__.load({
         auditFamilyPrefer: '尽量不同',
         auditFamilyVerified: '必须核实不同',
         advancedImagesTitle: '图片数量与单图体积',
+        advancedImagesHint: '下面两项分别限制每次最多发送几张图片、单张图片最大多大；仅在「外发图片」开启时生效。',
+        imageCountUnit: '张',
         budgetUnit: '次',
         budgetUnlimited: '不限',
         decisionLog: '决策日志',
@@ -260,27 +320,58 @@ window.__ModuleLoader__.load({
         privacyTierSummaryBrief: '只发对话文字',
         privacyTierSummaryWarn: '摘要档下顾问看不到工具结果、工具参数与图片，收尾复核可能漏判或误打回；只在你确认对话文字已足够说明问题时使用。',
         confirmBeforeSend: '外发前确认',
-        confirmBeforeSendHint: '开启时每次外发都会先弹出预览确认卡；关闭后普通单次外发静默进行。独立复核与可行的多批计划仍强制确认，脱敏与凭据策略保持生效。代码默认开启，安装补丁的新装默认关闭——这是安全与摩擦的取舍，可随时在这里改。',
+        confirmBeforeSendHint: '开启时每次常规外发都会先展示预览卡；关闭后普通单包外发静默进行（新装默认关闭，可随时在这里改）。无论此开关如何，显式独立复核与可行的多批工具计划仍强制确认；脱敏与凭据策略保持生效。',
         confirmBeforeSendOn: '已开启逐次确认',
         confirmBeforeSendOff: '静默外发中',
-        silentSendStatus: '静默外发已开启（不再逐次确认）：工具、巡检与收尾复核会自动把对话发给顾问，含已配置备用路由时的整包重发；仅 /advisor audit 仍保留逐包确认。',
+        silentSendStatus: '静默外发已开启：常规工具、定时巡检与收尾复核会直接发送对话，不再逐次确认；配置备用路由时也会整包重试。仍强制确认：显式独立复核（/advisor audit），以及可行的多批工具计划（整份计划确认一次）。',
         outboundImagesMutedHint: '摘要档不外发图片，这里的设置暂不生效。',
         redaction: '脱敏与凭据',
-        redactionHint: '脱敏会把路径、邮箱等机器标识打码；凭据处理决定正文命中密钥时是打码继续还是整包拦截。',
+        redactionHint: '这是两项独立设置：先决定是否给机器标识打码，再决定发现高置信凭据时怎么处理。',
         redactBeforeSend: '外发前脱敏',
         redactBeforeSendHint: '把路径、邮箱、长数字等机器标识在发送前打码。',
         secretPolicy: '凭据处理',
+        secretPolicyHint: '发现高置信凭据时：打码后继续发送，或整包拦截、不外发。',
         secretPolicyMask: '打码继续',
         secretPolicyBlock: '整包拦截',
         outboundImages: '外发图片',
-        outboundImagesHint: '关掉就完全不把图片发给顾问；开着也受张数与单图体积上限约束。',
+        outboundImagesHint: '开启后可在限额内随对话发送图片；关闭后图片一律不外发（正文里的图片占位保留）。',
         outboundImagesEnabled: '允许外发图片',
         outboundImagesEnabledHint: '关掉后图片一律不外发（正文里的图片占位仍在）。',
-        maxOutboundImages: '图片张数上限',
+        outboundImagesOn: '允许外发',
+        outboundImagesOff: '禁止外发',
+        maxOutboundImages: '每次最多几张',
         maxOutboundImagesHint: '一次外发最多带几张图片，0 表示不限。',
-        maxOutboundImageBytes: '单图体积上限',
+        maxOutboundImageBytes: '单张图片最大体积',
         maxOutboundImageBytesHint: '超过这个字节数的图片不外发（默认 1 MB）。',
         bytesUnit: '字节',
+        statsTokensValue: '输入 / 输出',
+        statsTotal: '合计 {total}',
+        statsUsageIn: '输入 {n}',
+        statsUsageOut: '输出 {n}',
+        statsUsageCache: '缓存命中 {n}',
+        statsStatusOk: '正常',
+        statsStatusFailed: '失败',
+        statsStatusUnavailable: '暂不可用',
+        statsStatusInvalidOutput: '顾问输出无法解析',
+        statsStatusBlocked: '内容被拦截',
+        statsStatusTimeout: '超时',
+        statsStatusCancelled: '已取消',
+        statsStatusTruncated: '输出被截断',
+        statsStatusNotApplicable: '不适用',
+        statsStatusHandoffFailed: '交回主模型失败',
+        statsStatusStale: '已过期',
+        statsStatusProviderError: '模型服务出错',
+        statsStatusSuperseded: '已被新请求取代',
+        statsVerdictIssues: '发现需处理的问题',
+        statsVerdictAdvice: '有建议',
+        statsVerdictPartial: '审阅不完整',
+        statsVerdictNoConcerns: '无需修改',
+        statsVerdictInsufficient: '证据不足',
+        statsVerdictGated: '仅低优先级建议',
+        channelTool: '工具复核',
+        channelProactive: '定时巡检',
+        channelFinalReview: '收尾复核',
+        channelAudit: '独立复核',
         save: '保存',
         saving: '保存中…',
         saved: '已保存',
@@ -289,11 +380,12 @@ window.__ModuleLoader__.load({
       en: {
         nav: 'Advisor',
         title: 'Advisor',
-        description: 'Pair any main model with any advisor model — lightweight + strong or cross-vendor dual strong models. The advisor only advises; it never edits files or runs commands.',
+        description: 'Pair a main model with a different advisor model — lightweight + strong or cross-vendor dual strong models. The advisor only advises; it never edits files or runs commands.',
         enabled: 'Enable advisor',
         enabledHint: 'Turning this off pauses consultations while remembering your last advisor model and effort.',
+        enabledHintNeedModel: 'No advisor model selected yet. Pick one below first; choosing a model turns the advisor on.',
         model: 'Advisor model',
-        modelHint: 'No built-in default — pick any model you want; your last selection is remembered.',
+        modelHint: 'No built-in default. Choose a model different from the main model; the same route is skipped without consulting the advisor. Your choice is remembered.',
         pickModel: 'Pick model',
         changeModel: 'Change',
         collapsePicker: 'Close',
@@ -325,17 +417,20 @@ window.__ModuleLoader__.load({
         finalReviewHint: 'At turn end (initial reply may already be visible) the runtime asks the advisor once; if there is advice the main model follows up or rewrites its reply. The advisor stays silent when there is nothing to fix.',
         finalReviewOn: 'On',
         finalReviewOff: 'Off',
-        triggersTitle: 'Active trigger combination',
+        triggersTitle: 'Currently active triggers',
         triggersStrategy: 'Strategy',
         triggersFinalReview: 'Turn-end review',
         triggersProactive: 'Proactive patrol',
         triggersProactiveOn: 'On',
         triggersProactiveOff: 'Off (only active when strategy is proactive)',
-        triggersStuckNudge: 'Stuck reminder',
+        triggersStuckNudge: 'Stuck reminder (prompts the main model after repeated failures)',
+        triggersOn: 'On',
+        triggersOff: 'Off',
         triggerNoFallbackWarn: 'Breakthrough + turn-end review OFF: there is NO automatic fallback if the main model does not call consult_advisor (the reminder itself sends nothing). Turn on turn-end review or switch to proactive patrol for a fallback.',
-        recentTurnsTitle: 'Reminder response in the last {n} turns',
-        recentTurnsEmpty: 'No completed turns recorded in the recent window (decision log off or no turn finished yet); reminder injection/follow counts are 0.',
-        recentTurnsLine: 'Injected {injected} · followed {followed} · succeeded {succeeded} · consult calls {calls}',
+        recentTurnsTitle: 'Stuck reminders in the last {n} turns',
+        recentTurnsEmpty: 'No records in the recent window (decision log off or no completed turns yet); reminder counts are 0.',
+        recentTurnsLine: 'Reminder injections {injected} · advisor called after reminder {followed} · advice received {succeeded} · all advisor calls {calls}',
+        recentTurnsTerms: 'Stuck reminder: in Hard-Case Consult, a prompt injected into the main model after consecutive tool or self-test failures reach the threshold; the reminder itself sends nothing. Followed: the main model called the advisor later in the same turn; this does not mean it adopted the advice. False positive: human judgment that the reminder was unnecessary; existing logs do not count these automatically.',
         recentTurnsLoading: 'Loading reminder counts for the last 20 turns…',
         recentTurnsUnavailable: 'Reminder counts for the last 20 turns are unavailable (refresh below to retry)',
         routeConflictWarn: 'Config conflict: route "{route}" disagrees with provider/model, so route is ignored; the effective route is {effective}. Remove the stale route field or align it with provider/model.',
@@ -346,13 +441,13 @@ window.__ModuleLoader__.load({
         auditEntryBlocked: 'blocked (lineage cannot be verified; nothing is sent)',
         auditEntryUsage: 'usage: /advisor audit applies to the next message',
         auditEntryReasonAdvisorOff: 'advisor master switch is off',
-        auditEntryReasonPolicyOff: 'auditPolicy=off',
+        auditEntryReasonPolicyOff: 'independent audit channel is off',
         auditEntryReasonNoRoute: 'no advisor route configured',
         auditEntryRegNone: 'no current registration',
-        auditEntryRegActive: '{active} registered (pending {pending} · claimed {armed} · in flight {inFlight} · delivered awaiting receipts {delivered})',
+        auditEntryRegActive: '{active} registered (waiting {pending} · awaiting turn end {armed} · reviewing {inFlight} · delivered awaiting response {delivered})',
         auditEntryRegLoading: 'loading…',
         auditEntryRegUnavailable: 'unavailable (stats endpoint did not return it)',
-        auditEntryLine: 'Explicit independent audit: {state}{reason} · auditPolicy={policy} · route={route} · lineage policy={lineage} · {usage} · current registration: {registration}',
+        auditEntryLine: 'Explicit independent audit: {state}{reason} · channel: {policy} · route: {route} · model lineage: {lineage} · {usage} · registration: {registration}',
         reviewRowTitle: 'Advisor review',
         reviewRowPartialTitle: 'Advisor review (incomplete)',
         reviewRowFailedTitle: 'Advisor gave no advice this turn',
@@ -442,8 +537,12 @@ window.__ModuleLoader__.load({
         menuOnItem: 'Turn the advisor on',
         menuPick: 'Select advisor model',
         menuEmpty: 'No model catalog is available.',
-        menuNotReady: 'Model catalog service is not ready yet.',
         menuFailed: 'Could not read the model catalog.',
+        menuNotReady: 'Model catalog service is not ready yet.',
+        catalogEmptyHint: 'Next: configure and enable at least one model provider in DSH or its model plugin, then retry.',
+        catalogFailedHint: 'Next: check the model provider configuration and connection, then retry; you can also run /advisor models in chat to inspect the host catalog.',
+        catalogNotReadyHint: 'Next: wait a moment and retry; if this persists, check the DSH version and whether the model catalog service is available.',
+        catalogRetry: 'Reload model catalog',
         menuNotice: 'While on, consultations send conversation context (tool arguments, tool results, and images included) to the chosen model.',
         searchClear: 'Clear search',
         capsuleLabel: 'Advisor',
@@ -464,6 +563,47 @@ window.__ModuleLoader__.load({
         sessionReset: 'Reset all to global',
         sessionUnavailable: 'No current session is available for per-chat overrides.',
         capsuleGlobalHint: 'Below are the global defaults. Per-chat overrides live under "This chat" above; changing a global default does not change a field already overridden here.',
+        capsuleSessionPausedShort: 'off here',
+        capsuleStatusOn: 'On',
+        capsuleStatusSessionOff: 'Off here',
+        capsuleStatusGlobalOff: 'Global off',
+        capsuleStatusNoModel: 'No model',
+        capsuleTabSession: 'This chat',
+        capsuleTabGlobal: 'Global defaults',
+        sessionEffectiveAllDefault: 'Active · Using global defaults',
+        sessionEffectiveCustomCount: 'Active · {n} custom here',
+        sessionEffectivePausedTitle: 'Paused · This chat only',
+        sessionEnableToggleLabel: 'Enable in this chat',
+        sessionPausedOnlyHint: 'Paused for this chat only; other chats stay on',
+        sessionCustomizeToggle: 'Customize strategy or model for this chat',
+        sessionSourceDefaultTag: 'Default',
+        sessionSourceLocalTag: 'Here',
+        sessionResetItem: 'Reset',
+        sessionResetAll: 'Reset all to defaults',
+        sessionHardBrakeTitle: 'Global switch is off',
+        sessionHardBrakeBody: 'No chat (including this one) will send anything to the advisor.',
+        sessionHardBrakeCta: 'Open Global defaults →',
+        sessionRetainedOverrides: 'Saved chat overrides (active when global is on): {summary}',
+        sessionClearRetained: 'Clear overrides',
+        sessionNoChatHint: 'No active chat detected; edit under Global defaults.',
+        sessionGoGlobalBtn: 'Go to Global defaults →',
+        globalScopeIntro: 'Applies by default to all chats without overrides.',
+        globalSwitchLabel: 'Global switch',
+        globalModelLabel: 'Default advisor model',
+        globalStrategyLabel: 'Default collaboration mode',
+        globalCrossScopeModelHint: 'This chat uses "{value}"; changing this will not affect it.',
+        globalCrossScopeStrategyHint: 'This chat uses "{value}"; changing this will not affect it.',
+        globalMoreToggle: 'More global options',
+        globalMoreSummary: 'Effort · Scope · Turn-end review',
+        globalOpenFullSettings: 'Open full settings (privacy, redaction, budget) ↗',
+        globalFullSettingsFallback: 'Adjust privacy, redaction, and budgets in Settings → Advisor.',
+        globalPickModelTitle: 'Select default advisor model',
+        sessionPickModelTitle: 'Select advisor model for this chat',
+        capsuleOverrideDotAria: 'Custom overrides active in this chat',
+        sessionRetainedEnabledOn: 'switch=on',
+        sessionRetainedEnabledOff: 'switch=off',
+        sessionRetainedStrategy: 'mode={value}',
+        sessionRetainedModel: 'model={value}',
         capsuleAriaOn: 'Advisor is on, click to open controls',
         capsuleAriaOff: 'Advisor is off, click to open controls',
         capsuleAriaNoModel: 'Advisor is on with no model selected, click to pick a model',
@@ -488,20 +628,29 @@ window.__ModuleLoader__.load({
         heroPausedSuffix: ')',
         heroNoModel: 'Enabled · pick an advisor model',
         heroOff: 'Off · toggle on anytime',
+        heroNeedModel: 'Choose an advisor model first',
         strategyMinimaxBrief: 'Reviews at key checkpoints',
         strategyBreakthroughBrief: 'Consults on hard problems',
         strategyProactiveBrief: 'Auto-reviews every N steps',
-        auxDisabledHint: 'Target route has allowAuxiliary disabled; enable it in that provider or choose another advisor model.',
+        auxDisabledHint: 'This advisor route has auxiliary calls disabled (allowAuxiliary). Enable it in that model plugin configuration, or choose another advisor model.',
+        capsuleNeedModelHint: 'Pick an advisor model first; choosing one turns the advisor on.',
+        sameModelWarn: 'The advisor and main model use the same route ({route}). This chat skips consultation automatically; choose a different advisor model.',
+        sameModelListWarn: 'The advisor model is also in the "selected main models" list: those chats skip consultation automatically. Choose another advisor model or adjust the list.',
+        sameModelOptionTag: 'Same as main — skipped',
+        enableSilentNotice: 'Silent send is currently active: regular tool, patrol, and turn-end reviews send context directly without per-send confirmation. Explicit audit and feasible multi-batch plans still require confirmation.',
+        enableConfirmNotice: 'Confirm before sending is on: every regular outbound request shows a preview first. Explicit audit and feasible multi-batch plans still require confirmation.',
+        capsuleSilentNotice: 'Silent send is on: regular requests skip per-send confirmation; explicit audit and feasible multi-batch plans still confirm.',
+        capsuleConfirmNotice: 'Confirm before sending is on: regular requests show a preview first; explicit audit and feasible multi-batch plans still confirm.',
         budget: 'Budget caps',
-        budgetHint: 'Cap how often the advisor may be consulted: one limit per session and one per day (0 means unlimited). Once a cap is hit the advisor stops and the status panel says so.',
+        budgetHint: 'Cap advisor calls with one limit per session and one per day; blank or 0 means unlimited. Limits are coordinated inside one DSH process only and are not shared across windows or clients. Once a cap is hit the advisor stops and the status panel says so.',
         budgetSession: 'Per session',
         budgetDay: 'Per day',
         budgetTokens: 'Token budget',
         budgetTokensSession: 'Session tokens',
         budgetTokensDay: 'Daily tokens',
-        budgetTokensHint: 'Cap accumulated advisor tokens (0 means unlimited); kept under Advanced because most people only need call counts.',
+        budgetTokensHint: 'Cap accumulated advisor tokens; blank or 0 means unlimited. Limits are coordinated inside one DSH process only. Most people only need call counts.',
         advancedTitle: 'Advanced (usually unchanged)',
-        advancedHint: 'Explicit audit, fallback route, context coverage, image caps and token budgets. Defaults suit most uses; changes apply to global configuration immediately.',
+        advancedHint: 'Explicit audit, fallback route, context coverage, image caps and token budgets. Defaults suit most uses. Changes update global defaults; a field overridden for this chat still uses the chat value.',
         contextStrategy: 'Context coverage',
         contextStrategyHint: 'Smart adapts to the model window; Economy trims evidence; Complete keeps long evidence more aggressively.',
         contextStrategyEconomy: 'Economy',
@@ -521,6 +670,8 @@ window.__ModuleLoader__.load({
         auditFamilyPrefer: 'Prefer different',
         auditFamilyVerified: 'Require verified different',
         advancedImagesTitle: 'Image count and size',
+        advancedImagesHint: 'These two limits control how many images one request may send and how large each image may be. They apply only while Images is on.',
+        imageCountUnit: 'images',
         budgetUnit: 'calls',
         budgetUnlimited: 'unlimited',
         decisionLog: 'Decision log',
@@ -533,27 +684,58 @@ window.__ModuleLoader__.load({
         privacyTierSummaryBrief: 'Conversation text only',
         privacyTierSummaryWarn: 'In the summary tier the advisor cannot see tool results, tool arguments or images, so the turn-end review may miss real problems or push back on the wrong ones. Use it only when the conversation text already says enough.',
         confirmBeforeSend: 'Confirm before sending',
-        confirmBeforeSendHint: 'When on, every outbound request shows a preview card first; turning it off makes ordinary single-payload sends silent. Explicit audit and feasible multi-batch plans still confirm, and redaction and secret policies remain active. The code default is on, while the fresh-install patch defaults it off — a safety-versus-friction trade-off you can change here.',
+        confirmBeforeSendHint: 'When on, every regular outbound request shows a preview card first; when off, ordinary single-payload sends are silent (fresh installs default off; change it here anytime). Either way, explicit audit and feasible multi-batch tool plans still require confirmation; redaction and secret policies remain active.',
         confirmBeforeSendOn: 'Confirm each send',
         confirmBeforeSendOff: 'Silent send',
-        silentSendStatus: 'Silent send is active (no per-send confirmation): tool, patrol, and turn-end reviews automatically send conversation context to the advisor, including full-payload retries on a configured fallback route; only /advisor audit still prompts per pack.',
+        silentSendStatus: 'Silent send is active: regular tool, patrol, and turn-end reviews send context directly without per-send confirmation; a configured fallback route also retries the whole pack. Confirmation is still mandatory for explicit audit (/advisor audit) and feasible multi-batch tool plans (one whole-plan confirmation).',
         outboundImagesMutedHint: 'The summary tier never sends images, so these settings do not apply.',
         redaction: 'Redaction and secrets',
-        redactionHint: 'Redaction masks machine identifiers such as paths and emails; the secret policy decides whether detected credentials are masked or the whole request is blocked.',
+        redactionHint: 'These are two independent settings: first choose whether to mask machine identifiers, then choose what happens when high-confidence credentials are detected.',
         redactBeforeSend: 'Redact before sending',
         redactBeforeSendHint: 'Mask paths, emails and long numbers before sending.',
         secretPolicy: 'Secret handling',
+        secretPolicyHint: 'When high-confidence credentials are detected: mask them and continue, or block the whole request.',
         secretPolicyMask: 'Mask and continue',
         secretPolicyBlock: 'Block everything',
         outboundImages: 'Images',
-        outboundImagesHint: 'Turning this off never sends images to the advisor; leaving it on still respects the count and per-image size caps.',
+        outboundImagesHint: 'When on, images may be sent within the caps; when off, no images are sent (image placeholders remain in the text).',
         outboundImagesEnabled: 'Allow sending images',
         outboundImagesEnabledHint: 'When off, images are never sent (their placeholders stay in the text).',
-        maxOutboundImages: 'Image count cap',
+        outboundImagesOn: 'Allowed',
+        outboundImagesOff: 'Blocked',
+        maxOutboundImages: 'Max images per request',
         maxOutboundImagesHint: 'How many images one request may carry; 0 means no limit.',
-        maxOutboundImageBytes: 'Per-image size cap',
+        maxOutboundImageBytes: 'Max size per image',
         maxOutboundImageBytesHint: 'Images larger than this are not sent (default 1 MB).',
         bytesUnit: 'bytes',
+        statsTokensValue: 'Input / Output',
+        statsTotal: 'Total {total}',
+        statsUsageIn: 'input {n}',
+        statsUsageOut: 'output {n}',
+        statsUsageCache: 'cache hits {n}',
+        statsStatusOk: 'OK',
+        statsStatusFailed: 'Failed',
+        statsStatusUnavailable: 'Unavailable',
+        statsStatusInvalidOutput: 'Unreadable advisor output',
+        statsStatusBlocked: 'Content blocked',
+        statsStatusTimeout: 'Timed out',
+        statsStatusCancelled: 'Cancelled',
+        statsStatusTruncated: 'Output truncated',
+        statsStatusNotApplicable: 'Not applicable',
+        statsStatusHandoffFailed: 'Handoff to main model failed',
+        statsStatusStale: 'Stale',
+        statsStatusProviderError: 'Model service error',
+        statsStatusSuperseded: 'Superseded by a newer request',
+        statsVerdictIssues: 'Issues requiring action',
+        statsVerdictAdvice: 'Advice provided',
+        statsVerdictPartial: 'Incomplete review',
+        statsVerdictNoConcerns: 'No changes needed',
+        statsVerdictInsufficient: 'Insufficient evidence',
+        statsVerdictGated: 'Low-priority suggestions only',
+        channelTool: 'Tool review',
+        channelProactive: 'Periodic patrol',
+        channelFinalReview: 'Turn-end review',
+        channelAudit: 'Independent audit',
         save: 'Save',
         saving: 'Saving…',
         saved: 'Saved',
@@ -586,8 +768,23 @@ window.__ModuleLoader__.load({
       '.ca-advanced>summary{cursor:pointer;list-style-position:inside}',
       '.ca-advanced[open]>summary{margin-bottom:4px}',
       '.ca-sessionScope{padding:8px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.06))}',
-      '.ca-capsule[data-session-override="true"]{outline:1.5px solid color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 55%,transparent)}',
+      '.ca-capsuleOverrideDot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#4c78ff)}',
       '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:600px}',
+      '.ca-enableNotice{margin-top:6px;padding:6px 8px;border-radius:var(--dsw-radius-sm,8px);font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary,#555);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.06))}',
+      '.ca-enableNoticeWarn{color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:rgba(245,158,11,.1);border:.5px solid rgba(245,158,11,.28)}',
+      '.ca-warnBanner{padding:7px 10px;border-radius:var(--dsw-radius-sm,8px);font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:rgba(245,158,11,.1);border:.5px solid rgba(245,158,11,.28)}',
+      '.ca-settingBlock{display:flex;flex-direction:column;gap:8px}',
+      '.ca-settingSubgroup{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:14px;padding:10px 12px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.24));background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.03))}',
+      '.ca-inlineSwitch{display:inline-flex;align-items:center;gap:8px;flex:none}',
+      '.ca-switchState{font-size:12px;line-height:18px;font-weight:500;color:var(--dsw-alias-state-business-primary,#4c78ff);white-space:nowrap}',
+      '.ca-switchState[data-on="false"]{color:var(--dsw-alias-label-tertiary,#777)}',
+      '.ca-presetRows{display:flex;flex-direction:column;gap:10px}',
+      '.ca-presetRow{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}',
+      '.ca-presetLabel{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#555);font-weight:500}',
+      '.ca-catalogHelp{padding:0 10px 4px;max-width:none}',
+      '.ca-catalogRetry{margin:4px 10px 8px;align-self:flex-start}',
+      '.ca-capsuleNotice{margin:4px 2px 2px;padding:6px 8px;font-size:11.5px;line-height:17px}',
+      '.ca-capsuleSendMode{margin:4px 2px 2px;font-size:11.5px;line-height:17px}',
       '.ca-notice{color:var(--dsw-alias-label-tertiary,#888);font-size:12px;line-height:18px;border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.25));padding-top:12px}',
       '.ca-switch{position:relative;display:inline-flex;flex:none;width:36px;height:20px;border-radius:999px;border:0;padding:0;cursor:pointer;background:var(--dsw-alias-border-l3,rgba(127,127,127,.35));transition:background .15s}',
       '.ca-switch[data-on="true"]{background:var(--dsw-alias-state-business-primary,#4c78ff)}',
@@ -670,6 +867,34 @@ window.__ModuleLoader__.load({
       '.ca-popBadge[data-state="on"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-state-business-primary,#4c78ff)}',
       '.ca-popBadge[data-state="warn"]{background:var(--dsw-alias-state-warn-tertiary,rgba(245,158,11,.14));color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#d97706))}',
       '.ca-popHeaderRight{flex:none;display:inline-flex;align-items:center;gap:6px}',
+      '.ca-popTabs{flex:none;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;margin:6px 4px 2px;padding:2px;border-radius:8px;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.09))}',
+      '.ca-popTab{display:inline-flex;align-items:center;justify-content:center;gap:5px;border:0;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;font-size:12px;line-height:18px;font-weight:500;padding:4px 8px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .12s,color .12s}',
+      '.ca-popTab:hover{color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
+      '.ca-popTab[data-active="true"]{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-state-business-primary,#4c78ff);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}',
+      '.ca-popTabCount{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;padding:0 4px;border-radius:999px;font-size:10.5px;line-height:15px;font-weight:600;background:rgba(76,120,255,.14);color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-summaryCard{display:flex;flex-direction:column;gap:4px;margin:2px 2px 0;padding:8px 10px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.22));background:var(--dsw-alias-bg-layer-2,rgba(127,127,127,.05))}',
+      '.ca-summaryCard[data-paused="true"]{border-color:var(--dsw-alias-border-l2,rgba(127,127,127,.26));opacity:.92}',
+      '.ca-summaryHead{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#6b7280);font-weight:600}',
+      '.ca-summaryBody{display:flex;flex-wrap:wrap;align-items:center;gap:5px;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary,inherit);font-weight:500}',
+      '.ca-summarySep{color:var(--dsw-alias-label-tertiary,#9ca3af)}',
+      '.ca-inlineTag{display:inline-flex;align-items:center;padding:0 5px;border-radius:999px;font-size:10.5px;line-height:15px;font-weight:500;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.12));color:var(--dsw-alias-label-secondary,#6b7280);white-space:nowrap}',
+      '.ca-inlineTag[data-local="true"]{background:rgba(76,120,255,.12);color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-toggleRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 6px 4px}',
+      '.ca-toggleRowMain{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}',
+      '.ca-toggleRowTitle{font-size:12.5px;line-height:18px;font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-toggleRowSub{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#6b7280)}',
+      '.ca-foldBtn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 6px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px;line-height:17px;font-weight:500;text-align:left;cursor:pointer;transition:background .12s}',
+      '.ca-foldBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
+      '.ca-foldBtnLeft{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}',
+      '.ca-foldSub{font-size:11px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#6b7280)}',
+      '.ca-foldArrow{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,#6b7280);transition:transform .12s}',
+      '.ca-foldArrow[data-open="true"]{transform:rotate(90deg)}',
+      '.ca-foldBody{display:flex;flex-direction:column;gap:8px;padding:4px 6px 4px}',
+      '.ca-brakeCard{display:flex;flex-direction:column;gap:6px;margin:2px;padding:10px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid rgba(245,158,11,.32);background:rgba(245,158,11,.08)}',
+      '.ca-brakeTitle{font-size:12.5px;line-height:18px;font-weight:600;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e))}',
+      '.ca-brakeBody{font-size:11.5px;line-height:16px;color:var(--dsw-alias-label-secondary,#4b5563)}',
+      '.ca-crossScopeHint{margin-top:3px;padding:5px 8px;border-radius:6px;font-size:11px;line-height:16px;color:var(--dsw-alias-state-business-primary,#4c78ff);background:rgba(76,120,255,.08)}',
+      '.ca-fullWidthBtn{width:100%;justify-content:center;padding:5px 10px}',
       '.ca-popBody{flex:1 1 auto;min-height:0;overflow-y:auto;padding:4px 0 2px;display:flex;flex-direction:column;gap:4px}',
       '.ca-pillOptionRow{display:flex;align-items:center;gap:4px;border-radius:8px}',
       '.ca-pillOption{display:flex;flex:1;min-width:0;align-items:center;gap:9px;padding:7px 8px;border:0;border-radius:8px;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer;transition:background .12s}',
@@ -729,6 +954,7 @@ window.__ModuleLoader__.load({
       '.ca-menuItem[data-selected="true"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-label-primary,inherit);font-weight:500}',
       '.ca-menuItemProvider{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px}',
       '.ca-menuItemName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-menuWarnTag{flex:none;font-size:10.5px;line-height:16px;padding:1px 6px;border-radius:999px;white-space:nowrap;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:rgba(245,158,11,.12)}',
       '.ca-menuCheck{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-state-business-primary,#4c78ff)}',
       '.ca-menuNotice{flex:none;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11px;line-height:15px;padding:4px 6px}',
       '.ca-reviewRow{min-width:0;margin:2px 0}',
@@ -1173,6 +1399,8 @@ window.__ModuleLoader__.load({
         var isSelected = opts.isSelected
         var onSelect = opts.onSelect
         var onEscapeClose = opts.onEscapeClose
+        var onRetry = opts.onRetry
+        var warnModelKey = typeof opts.warnModelKey === 'string' ? opts.warnModelKey : ''
 
         var sticky = []
         if (alwaysShowSearch || models.length > 4) {
@@ -1288,14 +1516,27 @@ window.__ModuleLoader__.load({
         }
 
         var listItems = []
+        function pushCatalogStatus(key, message, hint) {
+          listItems.push(h('div', { key: '__status_' + key, className: 'ca-menuItemProvider ca-catalogStatus', style: { padding: '6px 10px' } }, message))
+          if (hint !== '') listItems.push(h('div', { key: '__hint_' + key, className: 'ca-hint ca-catalogHelp' }, hint))
+          if (typeof onRetry === 'function') {
+            listItems.push(h('button', {
+              key: '__retry_' + key,
+              type: 'button',
+              className: 'ca-btn ca-btnPrimary ca-catalogRetry',
+              'data-action': 'catalog-retry',
+              onClick: onRetry,
+            }, t.catalogRetry))
+          }
+        }
         if (catalog.status === 'loading' || (!remoteReady && catalog.status === 'idle')) {
           listItems.push(h('div', { key: '__loading__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.loading))
         } else if (catalog.status === 'error' && catalog.error === 'no_remote') {
-          listItems.push(h('div', { key: '__not_ready__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuNotReady || t.menuEmpty))
+          pushCatalogStatus('not_ready', t.menuNotReady || t.menuEmpty, t.catalogNotReadyHint || '')
         } else if (catalog.status === 'error') {
-          listItems.push(h('div', { key: '__failed__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuFailed))
+          pushCatalogStatus('failed', t.menuFailed, t.catalogFailedHint || '')
         } else if (catalog.status === 'ready' && models.length === 0) {
-          listItems.push(h('div', { key: '__empty__', className: 'ca-menuItemProvider', style: { padding: '6px 10px' } }, t.menuEmpty))
+          pushCatalogStatus('empty', t.menuEmpty, t.catalogEmptyHint || '')
         } else {
           var needle = query.trim().toLowerCase()
           var visibleGroups = needle !== '' || activeTab === '__all__'
@@ -1322,6 +1563,7 @@ window.__ModuleLoader__.load({
             for (var fi = 0; fi < filtered.length; fi += 1) {
               var entry = filtered[fi]
               var selected = isSelected(entry)
+              var warnSame = warnModelKey !== '' && normalizeKey(entry.provider, entry.id) === warnModelKey
               renderedCount += 1
               listItems.push(h('button', {
                 key: entry.provider + '/' + entry.id,
@@ -1331,6 +1573,7 @@ window.__ModuleLoader__.load({
                 onClick: function (target) { return function () { onSelect(target) } }(entry),
               },
               h('span', { className: 'ca-menuItemName' }, entry.name),
+              warnSame ? h('span', { className: 'ca-menuWarnTag' }, t.sameModelOptionTag) : null,
               selected
                 ? h('span', { className: 'ca-menuCheck', 'aria-hidden': 'true' },
                   h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round' },
@@ -1392,6 +1635,47 @@ window.__ModuleLoader__.load({
     // ---- client-src/settings-section.js ----
     // consult-advisor 设置页「顾问」小节（由 scripts/build-client.mjs 拼入 client.js）。
 
+    function explainStatStatus(t, value) {
+      var labels = {
+        ok: t.statsStatusOk,
+        failed: t.statsStatusFailed,
+        unavailable: t.statsStatusUnavailable,
+        invalid_output: t.statsStatusInvalidOutput,
+        blocked_content: t.statsStatusBlocked,
+        timeout: t.statsStatusTimeout,
+        cancelled: t.statsStatusCancelled,
+        truncated: t.statsStatusTruncated,
+        not_applicable: t.statsStatusNotApplicable,
+        handoff_failed: t.statsStatusHandoffFailed,
+        stale: t.statsStatusStale,
+        provider_error: t.statsStatusProviderError,
+        superseded: t.statsStatusSuperseded,
+      }
+      return labels[value] || value || '—'
+    }
+
+    function explainStatVerdict(t, value) {
+      var labels = {
+        issues_found: t.statsVerdictIssues,
+        advice: t.statsVerdictAdvice,
+        partial: t.statsVerdictPartial,
+        no_concerns: t.statsVerdictNoConcerns,
+        insufficient_evidence: t.statsVerdictInsufficient,
+        gated: t.statsVerdictGated,
+      }
+      return labels[value] || value || ''
+    }
+
+    function explainStatChannel(t, value) {
+      var labels = {
+        tool: t.channelTool,
+        proactive: t.channelProactive,
+        finalReview: t.channelFinalReview,
+        audit: t.channelAudit,
+      }
+      return labels[value] || value || ''
+    }
+
     function createAdvisorSection(deps) {
       var h = deps.h
       var useState = deps.useState
@@ -1427,7 +1711,7 @@ window.__ModuleLoader__.load({
           return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
             h('span', { className: 'ca-activityPhase' }, phaseLabel),
             h('span', { className: 'ca-activityState' }, activityLabel),
-            h('span', { className: 'ca-activityMeta' }, item.channel + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
+            h('span', { className: 'ca-activityMeta' }, explainStatChannel(t, item.channel) + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
             timeoutLabel ? h('span', { className: 'ca-activityTimeout' }, timeoutLabel) : null)
         })
         var budgetExceeded = Boolean(g && g.budget && g.budget.exceeded === true)
@@ -1461,13 +1745,14 @@ window.__ModuleLoader__.load({
         if (g.sessionCount > 0) callSubParts.push(g.sessionCount + ' ' + t.statsSessionsLabel)
         var tokenValue = g.hasUsage ? (String(g.inputTokens || 0) + ' / ' + String(g.outputTokens || 0)) : '—'
         var tokenSubParts = []
-        if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push('total ' + g.totalTokens)
+        if (g.hasUsage) tokenSubParts.push(t.statsTokensValue)
+        if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push(t.statsTotal.replace('{total}', String(g.totalTokens)))
         if (typeof g.usageUnknownCalls === 'number' && g.usageUnknownCalls > 0) {
           tokenSubParts.push(String(g.usageUnknownCalls) + ' ' + t.statsUnknownUsageLabel)
         }
         var tokenSub = tokenSubParts.join(' · ')
-        var lastParts = [g.lastStatus || '—']
-        if (g.lastVerdict) lastParts.push(g.lastVerdict)
+        var lastParts = [g.lastStatus ? explainStatStatus(t, g.lastStatus) : '—']
+        if (g.lastVerdict) lastParts.push(explainStatVerdict(t, g.lastVerdict))
         var lastSubParts = []
         if (g.lastRoute) lastSubParts.push(g.lastRoute)
         if (typeof g.lastDurationMs === 'number') lastSubParts.push(formatDurationMs(g.lastDurationMs))
@@ -1476,9 +1761,9 @@ window.__ModuleLoader__.load({
         var mainValue = g.hasMainUsage ? String(g.mainTotalTokens || 0) : '—'
         var mainSubParts = []
         if (g.hasMainUsage) {
-          mainSubParts.push('in ' + (g.mainBilledInputTokens || 0))
-          mainSubParts.push('out ' + (g.mainOutputTokens || 0))
-          if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push('cache ' + g.mainCacheReadTokens)
+          mainSubParts.push(t.statsUsageIn.replace('{n}', String(g.mainBilledInputTokens || 0)))
+          mainSubParts.push(t.statsUsageOut.replace('{n}', String(g.mainOutputTokens || 0)))
+          if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push(t.statsUsageCache.replace('{n}', String(g.mainCacheReadTokens)))
         }
 
         var finalCalls = g.finalReviewCalls || 0
@@ -1566,6 +1851,9 @@ window.__ModuleLoader__.load({
         var catalogState = useState({ status: 'loading', groups: [], error: undefined })
         var catalog = catalogState[0]
         var setCatalog = catalogState[1]
+        var catalogReloadState = useState(0)
+        var catalogReloadKey = catalogReloadState[0]
+        var setCatalogReloadKey = catalogReloadState[1]
         var busyState = useState(false)
         var busy = busyState[0]
         var setBusy = busyState[1]
@@ -1608,6 +1896,8 @@ window.__ModuleLoader__.load({
         // 显式独立复核（audit）只读可见性：只读表单/统计快照，不登记、不改变登记逻辑。
         var auditPolicy = value.auditPolicy === 'off' ? 'off' : 'explicit'
         var auditFamilyPolicy = value.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
+        var auditPolicyDisplay = auditPolicy === 'off' ? t.auditPolicyOff : t.auditPolicyExplicit
+        var auditFamilyDisplay = auditFamilyPolicy === 'require_verified_different' ? t.auditFamilyVerified : t.auditFamilyPrefer
         var auditRouteValue = (provider !== '' && model !== '') ? (provider + '/' + model) : t.auditEntryReasonNoRoute
         var auditEntryState = t.auditEntryAvailable
         var auditEntryReason = ''
@@ -1644,9 +1934,9 @@ window.__ModuleLoader__.load({
         var auditEntryLine = t.auditEntryLine
           .replace('{state}', auditEntryState)
           .replace('{reason}', auditEntryReason !== '' ? '（' + auditEntryReason + '）' : '')
-          .replace('{policy}', auditPolicy)
+          .replace('{policy}', auditPolicyDisplay)
           .replace('{route}', auditRouteValue)
-          .replace('{lineage}', auditFamilyPolicy)
+          .replace('{lineage}', auditFamilyDisplay)
           .replace('{usage}', t.auditEntryUsage)
           .replace('{registration}', auditEntryRegistration)
 
@@ -1684,6 +1974,13 @@ window.__ModuleLoader__.load({
           return function () { live = false }
         }, [remoteReady])
 
+        var retryCatalog = function () {
+          setCatalog(function (prev) {
+            return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined }
+          })
+          setCatalogReloadKey(catalogReloadKey + 1)
+        }
+
         useEffect(function () {
           if (!remoteReady) return
           var live = true
@@ -1701,7 +1998,7 @@ window.__ModuleLoader__.load({
             })
           })
           return function () { live = false }
-        }, [remoteReady])
+        }, [remoteReady, catalogReloadKey])
 
         var models = flattenCatalog(catalog.groups)
         var hasModel = provider !== '' && model !== ''
@@ -1737,7 +2034,8 @@ window.__ModuleLoader__.load({
             { op: 'set', path: ['model'], value: entry.id },
             { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
           ]
-          if (!enabled) ops.push({ op: 'set', path: ['enabled'], value: true })
+          // 仅保留「未选模型时首次选模型自动启用」；全局已关闭且已有模型时，更换模型不得顺带重开全局。
+          if (enabled || !hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
           if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
             var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
             if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
@@ -1947,6 +2245,7 @@ window.__ModuleLoader__.load({
             isSelected: function (entry) { return entry.provider === provider && entry.id === model },
             onSelect: onSelectAdvisorModel,
             onEscapeClose: function () { setPickerOpen(false) },
+            onRetry: retryCatalog,
           })
           advisorPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'advisor' },
             built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
@@ -1970,6 +2269,7 @@ window.__ModuleLoader__.load({
             isSelected: function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
             onSelect: onToggleMainModel,
             onEscapeClose: function () { setMainPickerOpen(false) },
+            onRetry: retryCatalog,
           })
           mainPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'main-models' },
             mainBuilt.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, mainBuilt.sticky) : null,
@@ -1981,10 +2281,14 @@ window.__ModuleLoader__.load({
           : currentDisplay
         var summarySub = hasModel ? (provider + '/' + model) : t.modelHint
 
-        var heroState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+        var needsModelFirst = !enabled && !hasModel
+        var heroState = needsModelFirst ? 'warn' : (!enabled ? 'off' : (hasModel ? 'on' : 'warn'))
         var heroTitle = enabled
           ? (hasModel ? (t.heroReadyPrefix + currentDisplay) : t.heroNoModel)
-          : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroOff)
+          : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroNeedModel)
+        var heroHint = unavailable ? t.unavailable : (needsModelFirst ? t.enabledHintNeedModel : t.enabledHint)
+        var sameAsAllowedMain = hasModel && scopeMode === 'selected'
+          && mainModels.indexOf(normalizeKey(provider, model)) !== -1
 
         var probeNode = null
         if (probe.status !== 'idle') {
@@ -2004,7 +2308,7 @@ window.__ModuleLoader__.load({
             t.triggersStrategy + '：' + (strategy === 'breakthrough' ? t.strategyBreakthrough : (strategy === 'proactive' ? t.strategyProactive : t.strategyMinimax))
             + ' · ' + t.triggersFinalReview + '：' + (finalReview ? t.finalReviewOn : t.finalReviewOff)
             + ' · ' + t.triggersProactive + '：' + (strategy === 'proactive' ? t.triggersProactiveOn : t.triggersProactiveOff)
-            + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? '开启' : '关闭')),
+            + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? t.triggersOn : t.triggersOff)),
           strategy === 'breakthrough' && !finalReview
             ? h('div', { className: 'ca-error', 'data-trigger-warning': 'no-fallback' }, t.triggerNoFallbackWarn)
             : null,
@@ -2025,7 +2329,8 @@ window.__ModuleLoader__.load({
                 .replace('{followed}', String(recent.nudgeFollowed || 0))
                 .replace('{succeeded}', String(recent.nudgeSucceeded || 0))
                 .replace('{calls}', String(recent.calls || 0))
-          })()))
+          })()),
+          h('div', { className: 'ca-hint', 'data-recent-turns-terms': 'true' }, t.recentTurnsTerms))
         return h('div', { className: 'ca-card' },
           // 1. 状态总览卡 + 全局开关
           h('div', { className: 'ca-heroCard', 'data-state': heroState },
@@ -2033,7 +2338,12 @@ window.__ModuleLoader__.load({
               h('span', { className: 'ca-statusDot', 'data-state': heroState, 'aria-hidden': 'true' }),
               h('div', null,
                 h('div', { className: 'ca-title' }, heroTitle),
-                h('div', { className: 'ca-hint' }, unavailable ? t.unavailable : t.enabledHint))),
+                h('div', { className: 'ca-hint' }, heroHint),
+                unavailable ? null : h('div', {
+                  className: 'ca-enableNotice' + (confirmBeforeSend ? '' : ' ca-enableNoticeWarn'),
+                  role: 'status',
+                  'data-enable-send-mode': confirmBeforeSend ? 'confirm' : 'silent',
+                }, confirmBeforeSend ? t.enableConfirmNotice : t.enableSilentNotice))),
             h('button', {
               type: 'button',
               className: 'ca-switch',
@@ -2079,6 +2389,9 @@ window.__ModuleLoader__.load({
                   }, t.clearModel)
                   : null)),
             probeNode,
+            sameAsAllowedMain
+              ? h('div', { className: 'ca-warnBanner', role: 'alert', 'data-same-model-warning': 'true' }, t.sameModelListWarn)
+              : null,
             hasModel && effortChoices.length > 1
               ? renderEffortStrip(t, effortChoices, effort, disabled || !enabled, onPickEffort)
               : null,
@@ -2263,51 +2576,70 @@ window.__ModuleLoader__.load({
                 onClick: onToggleConfirmBeforeSend,
               }, h('span', { className: 'ca-knob' }))),
             !confirmBeforeSend
-              ? h('div', { className: 'ca-probeResult ca-probeFail', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
+              ? h('div', { className: 'ca-warnBanner', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
               : null,
-            h('div', { className: 'ca-row' },
+            h('div', { className: 'ca-settingBlock', 'data-setting-group': 'redaction-secret-policy' },
               h('div', null,
                 h('div', { className: 'ca-title' }, t.redaction),
                 h('div', { className: 'ca-hint' }, t.redactionHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.redaction },
+              h('div', { className: 'ca-settingSubgroup', 'data-setting-group': 'redaction' },
+                h('div', null,
+                  h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.redactBeforeSend),
+                  h('div', { className: 'ca-hint' }, t.redactBeforeSendHint)),
                 h('button', {
                   type: 'button',
-                  className: 'ca-segBtn',
+                  className: 'ca-switch',
+                  role: 'switch',
+                  'aria-checked': redactBeforeSend,
+                  'aria-label': t.redactBeforeSend,
+                  'data-on': redactBeforeSend ? 'true' : 'false',
                   'data-redact': 'true',
-                  'data-active': redactBeforeSend ? 'true' : 'false',
                   disabled: disabled,
                   onClick: onToggleRedact,
-                }, t.redactBeforeSend),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-secret-policy': 'mask',
-                  'data-active': secretPolicy === 'mask' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickSecretPolicy('mask') },
-                }, t.secretPolicyMask),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-secret-policy': 'block',
-                  'data-active': secretPolicy === 'block' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickSecretPolicy('block') },
-                }, t.secretPolicyBlock))),
+                }, h('span', { className: 'ca-knob' }))),
+              h('div', { className: 'ca-settingSubgroup', 'data-setting-group': 'secret-policy' },
+                h('div', null,
+                  h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.secretPolicy),
+                  h('div', { className: 'ca-hint' }, t.secretPolicyHint)),
+                h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.secretPolicy },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-secret-policy': 'mask',
+                    'data-active': secretPolicy === 'mask' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickSecretPolicy('mask') },
+                  }, t.secretPolicyMask),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-segBtn',
+                    'data-secret-policy': 'block',
+                    'data-active': secretPolicy === 'block' ? 'true' : 'false',
+                    disabled: disabled,
+                    onClick: function () { onPickSecretPolicy('block') },
+                  }, t.secretPolicyBlock)))),
             h('div', { className: 'ca-row' },
               h('div', null,
                 h('div', { className: 'ca-title' }, t.outboundImages),
                 h('div', { className: 'ca-hint' }, t.outboundImagesHint),
                 imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.outboundImages },
+              h('div', { className: 'ca-inlineSwitch' },
+                h('span', {
+                  className: 'ca-switchState',
+                  'data-on': outboundImagesEnabled ? 'true' : 'false',
+                  'data-outbound-images-state': 'true',
+                }, outboundImagesEnabled ? t.outboundImagesOn : t.outboundImagesOff),
                 h('button', {
                   type: 'button',
-                  className: 'ca-segBtn',
+                  className: 'ca-switch',
+                  role: 'switch',
+                  'aria-checked': outboundImagesEnabled,
+                  'aria-label': t.outboundImagesEnabled,
+                  'data-on': outboundImagesEnabled ? 'true' : 'false',
                   'data-outbound-images': 'true',
-                  'data-active': outboundImagesEnabled ? 'true' : 'false',
                   disabled: disabled,
                   onClick: onToggleOutboundImages,
-                }, t.outboundImagesEnabled)))),
+                }, h('span', { className: 'ca-knob' }))))),
 
           // 4. 生效范围 + 指定主模型多选
           h('div', { className: 'ca-section' },
@@ -2483,24 +2815,38 @@ window.__ModuleLoader__.load({
                   disabled: disabled,
                   onClick: function () { onPickAuditFamilyPolicy('require_verified_different') },
                 }, t.auditFamilyVerified))),
-            h('div', { className: 'ca-row' },
+            h('div', { className: 'ca-presetRows', 'data-setting-group': 'image-limits' },
               h('div', null,
                 h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.advancedImagesTitle),
-                h('div', { className: 'ca-hint' }, t.outboundImagesHint),
+                h('div', { className: 'ca-hint' }, t.advancedImagesHint),
                 imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.advancedImagesTitle },
-                [0, 2, 4, 8].map(function (preset) {
-                  return h('button', {
-                    key: 'images-' + String(preset),
-                    type: 'button',
-                    className: 'ca-menuEffortPill',
-                    'data-image-count-preset': String(preset),
-                    'data-selected': maxOutboundImages === preset ? 'true' : 'false',
-                    disabled: disabled || imagesMoot,
-                    onClick: function () { onPickMaxImages(preset) },
-                  }, preset === 0 ? t.budgetUnlimited : String(preset))
-                }),
-                [262144, 1048576, 4194304].map(function (preset) {
+              h('div', { className: 'ca-presetRow' },
+                h('span', { className: 'ca-presetLabel' }, t.maxOutboundImages),
+                h('div', {
+                  className: 'ca-segGroup',
+                  role: 'group',
+                  'aria-label': t.maxOutboundImages,
+                  'data-image-count-preset-group': 'true',
+                },
+                  [0, 2, 4, 8].map(function (preset) {
+                    return h('button', {
+                      key: 'images-' + String(preset),
+                      type: 'button',
+                      className: 'ca-menuEffortPill',
+                      'data-image-count-preset': String(preset),
+                      'data-selected': maxOutboundImages === preset ? 'true' : 'false',
+                      disabled: disabled || imagesMoot,
+                      onClick: function () { onPickMaxImages(preset) },
+                    }, preset === 0 ? t.budgetUnlimited : preset + ' ' + t.imageCountUnit)
+                  }))),
+              h('div', { className: 'ca-presetRow' },
+                h('span', { className: 'ca-presetLabel' }, t.maxOutboundImageBytes),
+                h('div', {
+                  className: 'ca-segGroup',
+                  role: 'group',
+                  'aria-label': t.maxOutboundImageBytes,
+                  'data-image-bytes-preset-group': 'true',
+                }, [262144, 1048576, 4194304].map(function (preset) {
                   return h('button', {
                     key: 'bytes-' + String(preset),
                     type: 'button',
@@ -2510,7 +2856,7 @@ window.__ModuleLoader__.load({
                     disabled: disabled || imagesMoot,
                     onClick: function () { onPickMaxImageBytes(preset) },
                   }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
-                })))),
+                }))))),
 
           // 5. 本次运行轻量统计（按需拉取，纯元数据）
           h('div', { className: 'ca-section', 'data-section': 'stats' },
@@ -2556,6 +2902,8 @@ window.__ModuleLoader__.load({
       var renderCatalogBrowser = deps.renderCatalogBrowser
       var renderEffortStrip = deps.renderEffortStrip
       var executeAdvisorCommand = deps.executeAdvisorCommand
+      var canOpenFullSettings = deps.canOpenFullSettings
+      var openFullSettings = deps.openFullSettings
 
       function renderBotIcon() {
         return h('svg', {
@@ -2601,6 +2949,13 @@ window.__ModuleLoader__.load({
             if (projected && typeof projected === 'object') sessionProjection = projected
           } catch (_error) {}
         }
+        var mainModelProjection = null
+        if (props !== undefined && props !== null && typeof props.useProjection === 'function') {
+          try {
+            var projectedMain = props.useProjection('modelSelection')
+            if (projectedMain && typeof projectedMain === 'object') mainModelProjection = projectedMain
+          } catch (_error) {}
+        }
 
         var t = useLang()
         var snapshot = useForm()
@@ -2640,6 +2995,7 @@ window.__ModuleLoader__.load({
         var mainModels = normalizeStringList(value.mainModels)
         // 交付前收尾审阅开关（与设置页同一个 finalReview 字段，默认开启）。
         var finalReview = value.finalReview !== false
+        var confirmBeforeSend = value.confirmBeforeSend !== false
 
         var openState = useState(false)
         var open = openState[0]
@@ -2647,6 +3003,15 @@ window.__ModuleLoader__.load({
         var paneState = useState('home')
         var pane = paneState[0]
         var setPane = paneState[1]
+        var scopeTabState = useState('session')
+        var scopeTab = scopeTabState[0]
+        var setScopeTab = scopeTabState[1]
+        var sessionCustomOpenState = useState(false)
+        var sessionCustomOpen = sessionCustomOpenState[0]
+        var setSessionCustomOpen = sessionCustomOpenState[1]
+        var globalMoreOpenState = useState(false)
+        var globalMoreOpen = globalMoreOpenState[0]
+        var setGlobalMoreOpen = globalMoreOpenState[1]
         var queryState = useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
@@ -2656,6 +3021,9 @@ window.__ModuleLoader__.load({
         var catalogState = useState({ status: 'idle', groups: [], error: undefined })
         var catalog = catalogState[0]
         var setCatalog = catalogState[1]
+        var catalogRetryState = useState(0)
+        var catalogRetryKey = catalogRetryState[0]
+        var setCatalogRetryKey = catalogRetryState[1]
         var probeState = useState({ status: 'idle', message: '', code: '' })
         var probe = probeState[0]
         var setProbe = probeState[1]
@@ -2668,7 +3036,14 @@ window.__ModuleLoader__.load({
         var sessionBusyState = useState(false)
         var sessionBusy = sessionBusyState[0]
         var setSessionBusy = sessionBusyState[1]
-        var sessionOverrideActive = sessionEnabledValue !== undefined || sessionStrategyValue !== undefined || sessionRoutePinned
+        var sessionPaused = sessionEnabledValue === false
+        var sessionHasCustomStrategy = sessionStrategyValue !== undefined
+        var sessionHasCustomModel = sessionRoutePinned
+        var sessionOverrideCount = (sessionEnabledValue !== undefined ? 1 : 0)
+          + (sessionHasCustomStrategy ? 1 : 0)
+          + (sessionHasCustomModel ? 1 : 0)
+        var sessionOverrideActive = sessionOverrideCount > 0
+        var sessionActiveOverrideDot = effectiveEnabled && (sessionHasCustomStrategy || sessionHasCustomModel)
         var sessionControlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || sessionBusy
         var posState = useState(null)
         var popPos = posState[0]
@@ -2695,7 +3070,14 @@ window.__ModuleLoader__.load({
             })
           })
           return function () { live = false }
-        }, [remoteReady, open])
+        }, [remoteReady, open, catalogRetryKey])
+
+        var retryCatalog = function () {
+          setCatalog(function (prev) {
+            return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined }
+          })
+          setCatalogRetryKey(catalogRetryKey + 1)
+        }
 
         useEffect(function () {
           if (!open || typeof fetchStats !== 'function') return
@@ -2816,7 +3198,7 @@ window.__ModuleLoader__.load({
               window.removeEventListener('resize', place)
             }
           }
-        }, [open, pane, catalog.status, strategy, probe.status, scopeMode, provider, model])
+        }, [open, pane, scopeTab, sessionCustomOpen, globalMoreOpen, sessionOverrideCount, catalog.status, strategy, probe.status, scopeMode, provider, model])
 
         if (isSubagent) return null
 
@@ -2828,6 +3210,24 @@ window.__ModuleLoader__.load({
         var effectiveLabelInfo = hasEffectiveModel ? findModelLabel(models, effectiveProvider, effectiveModel) : { providerName: '', name: '' }
         var effectiveDisplayName = effectiveLabelInfo.name
         var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
+        var currentMain = mainModelProjection
+          ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
+          : null
+        var mainRouteKey = currentMain && typeof currentMain.provider === 'string' && typeof currentMain.model === 'string'
+          ? normalizeKey(currentMain.provider, currentMain.model)
+          : ''
+        var effectiveRouteKey = hasEffectiveModel ? normalizeKey(effectiveProvider, effectiveModel) : ''
+        var globalRouteKey = hasModel ? normalizeKey(provider, model) : ''
+        var sameModelAsMain = mainRouteKey !== '' && effectiveRouteKey !== '' && mainRouteKey === effectiveRouteKey
+        var globalSameModelAsMain = mainRouteKey !== '' && globalRouteKey !== '' && mainRouteKey === globalRouteKey
+        var sameModelWarnNode = sameModelAsMain
+          ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
+            t.sameModelWarn.replace('{route}', effectiveProvider + '/' + effectiveModel))
+          : null
+        var globalSameModelWarnNode = globalSameModelAsMain
+          ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
+            t.sameModelWarn.replace('{route}', provider + '/' + model))
+          : null
 
         var globalCapsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
         var capsuleState = !effectiveEnabled ? 'off' : (hasEffectiveModel ? 'on' : 'warn')
@@ -2836,12 +3236,14 @@ window.__ModuleLoader__.load({
           : (effectiveStrategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
 
         var capsuleAria = !effectiveEnabled
-          ? t.capsuleAriaOff
+          ? (globalEnabled && sessionPaused ? t.capsuleLabel + '：' + t.capsuleStatusSessionOff : t.capsuleAriaOff)
           : (hasEffectiveModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
         var capsuleTitle = !effectiveEnabled
-          ? (hasEffectiveModel ? t.nav + ': ' + t.menuOff + ' (' + effectiveDisplayName + ')' : t.nav + ': ' + t.menuOff)
+          ? (globalEnabled && sessionPaused
+            ? t.nav + ': ' + t.capsuleStatusSessionOff
+            : (hasEffectiveModel ? t.nav + ': ' + t.capsuleStatusGlobalOff + ' (' + effectiveDisplayName + ')' : t.nav + ': ' + t.capsuleStatusGlobalOff))
           : (hasEffectiveModel ? t.nav + ': ' + effectiveLabelInfo.providerName + ' · ' + effectiveDisplayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
-        if (sessionOverrideActive) {
+        if (sessionActiveOverrideDot) {
           capsuleAria = t.sessionOverridden + ' · ' + capsuleAria
           capsuleTitle = t.sessionOverridden + ' · ' + capsuleTitle
         }
@@ -2884,6 +3286,8 @@ window.__ModuleLoader__.load({
             setProbe({ status: 'idle', message: '', code: '' })
             setQuery('')
             setSelectedTab(null)
+            setScopeTab('session')
+            setSessionCustomOpen(true)
             setPane('home')
             runSessionCommand('/advisor session model ' + entry.provider + '/' + entry.id)
             return
@@ -2892,8 +3296,9 @@ window.__ModuleLoader__.load({
             { op: 'set', path: ['provider'], value: entry.provider },
             { op: 'set', path: ['model'], value: entry.id },
             { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
-            { op: 'set', path: ['enabled'], value: true },
           ]
+          // 仅保留「未选模型时首次选模型自动启用」；全局已关闭且已有模型时，更换模型不得顺带重开全局。
+          if (enabled || !hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
           if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
             var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
             if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
@@ -2901,14 +3306,14 @@ window.__ModuleLoader__.load({
           setProbe({ status: 'idle', message: '', code: '' })
           setQuery('')
           setSelectedTab(null)
+          setScopeTab('global')
           setPane('home')
           runMutate(ops)
         }
 
         var chooseEffort = function (nextEffort) {
-          if (locked) return
+          if (locked || !enabled) return
           var ops = [{ op: 'set', path: ['reasoningEffort'], value: nextEffort }]
-          if (!enabled && hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
           setProbe({ status: 'idle', message: '', code: '' })
           runMutate(ops)
         }
@@ -2985,20 +3390,44 @@ window.__ModuleLoader__.load({
           var next = !open
           setOpen(next)
           if (next) {
-            setPane(!hasModel && !enabled ? 'home' : 'home')
+            setPane('home')
+            // 决策 2B：平时默认落「本对话」；全局未开启或未选模型时自动落「全局默认」便于首次启用。
+            setScopeTab(!enabled || !hasModel ? 'global' : 'session')
+            setSessionCustomOpen(sessionHasCustomStrategy || sessionHasCustomModel)
+            setGlobalMoreOpen(false)
             setQuery('')
             setSelectedTab(null)
           }
+        }
+
+        var toggleSessionEnabled = function () {
+          if (sessionControlsDisabled || !enabled) return
+          if (sessionPaused) {
+            // 决策 4A：单字段清除 enabled 覆盖，恢复继承全局，不误清已固定的策略或模型。
+            runSessionCommand('/advisor session enabled inherit')
+          } else {
+            runSessionCommand('/advisor session off')
+          }
+        }
+
+        var chooseSessionStrategy = function (nextStrategy) {
+          if (sessionControlsDisabled || !enabled) return
+          if (sessionHasCustomStrategy && nextStrategy === sessionStrategyValue) return
+          if (!sessionHasCustomStrategy && nextStrategy === globalStrategy) return
+          runSessionCommand('/advisor session strategy ' + nextStrategy)
         }
 
         var popoverNode = null
         if (open) {
           var headerLeft
           var headerRight
+          var tabsNode = null
           var bodyNode
 
           if (pane === 'model' || pane === 'session-model' || pane === 'main-models') {
-            var subTitle = pane === 'model' ? t.menuPick : (pane === 'session-model' ? t.sessionPickModel : t.capsuleMainModelsTitle)
+            var subTitle = pane === 'model'
+              ? t.globalPickModelTitle
+              : (pane === 'session-model' ? t.sessionPickModelTitle : t.capsuleMainModelsTitle)
             headerLeft = h('button', {
               type: 'button',
               className: 'ca-popBackBtn',
@@ -3006,6 +3435,7 @@ window.__ModuleLoader__.load({
               onClick: function () {
                 setQuery('')
                 setSelectedTab(null)
+                setScopeTab(pane === 'session-model' ? 'session' : 'global')
                 setPane('home')
               },
             },
@@ -3020,14 +3450,17 @@ window.__ModuleLoader__.load({
                 'aria-checked': enabled,
                 'aria-label': enabled ? t.menuOffItem : t.menuOnItem,
                 'data-on': enabled ? 'true' : 'false',
+                'data-global-switch': 'true',
                 disabled: locked,
                 onClick: toggle,
               }, h('span', { className: 'ca-knob' }))
               : pane === 'session-model'
-                ? h('span', { style: { display: 'none' } })
+                ? h('span', { className: 'ca-inlineTag', 'data-local': 'true' }, t.sessionSourceLocalTag)
                 : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
                   t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
 
+            var pickerProvider = pane === 'session-model' ? effectiveProvider : provider
+            var pickerModel = pane === 'session-model' ? effectiveModel : model
             var built = renderCatalogBrowser({
               t: t,
               models: models,
@@ -3037,193 +3470,418 @@ window.__ModuleLoader__.load({
               setQuery: setQuery,
               selectedTab: selectedTab,
               setSelectedTab: setSelectedTab,
-              defaultProvider: pane === 'model' || pane === 'session-model' ? provider : '',
+              defaultProvider: pane === 'model' || pane === 'session-model' ? pickerProvider : '',
               searchPlaceholder: pane === 'model' || pane === 'session-model' ? t.searchPlaceholder : t.mainModelsSearch,
               alwaysShowSearch: true,
+              warnModelKey: pane === 'model' || pane === 'session-model' ? mainRouteKey : '',
+              onRetry: retryCatalog,
               isSelected: pane === 'model' || pane === 'session-model'
-                ? function (entry) { return entry.provider === provider && entry.id === model }
+                ? function (entry) { return entry.provider === pickerProvider && entry.id === pickerModel }
                 : function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
               onSelect: pane === 'model' || pane === 'session-model' ? chooseAdvisorModel : toggleMainModel,
               onEscapeClose: function () {
                 setQuery('')
                 setSelectedTab(null)
+                setScopeTab(pane === 'session-model' ? 'session' : 'global')
                 setPane('home')
               },
             })
 
             bodyNode = h('div', { className: 'ca-popPickerWrap', 'data-pane': pane },
+              pane === 'model' && !hasModel
+                ? h('div', { className: 'ca-enableNotice', role: 'status', 'data-need-model-hint': 'true' }, t.capsuleNeedModelHint)
+                : null,
+              pane === 'model' ? globalSameModelWarnNode : (pane === 'session-model' ? sameModelWarnNode : null),
               built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
               h('div', { className: 'ca-menuList' }, built.listItems))
           } else {
-            // 顶部开关写的是全局 enabled；徽标必须跟随全局并明确标注，
-            // 本对话的有效启停只在下方「本对话」区显示。
-            var statusText = !enabled ? t.globalOff : (hasModel ? t.globalOn : t.globalNoModel)
+            // 方案 B：顶栏只汇报当前对话的真实生效态，绝不把全局开关与本对话状态混在同一行。
+            var effectiveStatusKey = !enabled
+              ? 'global-off'
+              : (!hasEffectiveModel ? 'no-model' : (sessionPaused ? 'session-off' : 'on'))
+            var effectiveStatusText = effectiveStatusKey === 'global-off'
+              ? t.capsuleStatusGlobalOff
+              : (effectiveStatusKey === 'no-model'
+                ? t.capsuleStatusNoModel
+                : (effectiveStatusKey === 'session-off' ? t.capsuleStatusSessionOff : t.capsuleStatusOn))
+            var effectiveStatusVisual = effectiveStatusKey === 'on'
+              ? 'on'
+              : (effectiveStatusKey === 'no-model' ? 'warn' : 'off')
+
             headerLeft = h('div', { className: 'ca-popHeaderLeft' },
               h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
-              h('span', { className: 'ca-popTitle' }, t.menuPanelTitle),
-              h('span', { className: 'ca-popBadge', 'data-state': globalCapsuleState, 'data-global-status': enabled ? 'on' : 'off' }, statusText))
+              h('span', { className: 'ca-popTitle' }, t.capsuleLabel))
 
             headerRight = h('div', { className: 'ca-popHeaderRight' },
-              h('button', {
-                type: 'button',
-                className: 'ca-switch',
-                role: 'switch',
-                'aria-checked': enabled,
-                'aria-label': enabled ? t.menuOffItem : t.menuOnItem,
-                'data-on': enabled ? 'true' : 'false',
-                disabled: locked,
-                onClick: toggle,
-              }, h('span', { className: 'ca-knob' })))
+              h('span', {
+                className: 'ca-popBadge',
+                'data-state': effectiveStatusVisual,
+                'data-effective-status': effectiveStatusKey,
+              }, effectiveStatusText))
 
-            var modelTitle = hasModel ? (labelInfo.providerName + ' · ' + labelInfo.name) : t.capsuleModelPlaceholder
-            var modelSub = hasModel ? (provider + '/' + model) : t.menuNotice
-
-            var probeNode = null
-            if (probe.status !== 'idle') {
-              var probeCls = probe.status === 'ok'
-                ? 'ca-probeResult ca-probeOk'
-                : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
-              probeNode = h('div', { className: probeCls, role: 'status', 'data-probe-status': probe.status },
-                probe.message,
-                probe.code === 'AUX_DISABLED'
-                  ? h('div', { style: { marginTop: '3px', opacity: 0.9 } }, t.auxDisabledHint)
-                  : null)
-            }
-
-            var dotCls = globalCapsuleState === 'on'
-              ? 'ca-pillDot ca-pillDotOk'
-              : (globalCapsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
-
-            var sessionModelText = hasEffectiveModel ? (effectiveProvider + '/' + effectiveModel) : t.menuNone
-            var sessionBar = h('div', {
-              className: 'ca-popSection ca-sessionScope',
-              'data-session-scope': 'true',
-              'data-session-override': sessionOverrideActive ? 'true' : 'false',
+            tabsNode = h('div', {
+              className: 'ca-popTabs',
+              role: 'tablist',
+              'aria-label': t.menuPanelTitle,
+              'data-capsule-tabs': 'true',
             },
-            h('div', { className: 'ca-popSectionHead' },
-              h('span', null, t.sessionScopeTitle),
-              h('span', { className: 'ca-popBadge', 'data-state': sessionOverrideActive ? 'on' : 'off' },
-                sessionOverrideActive ? t.sessionOverridden : t.sessionInheritGlobal)),
-            h('div', { className: 'ca-hint', 'data-session-effective': 'true' },
-              (effectiveEnabled
-                ? t.sessionSummaryOn
-                : (sessionBlockedByGlobal ? t.sessionSummaryBlockedGlobal : t.sessionSummaryOff))
-              + ' · ' + strategyLabel + ' · ' + sessionModelText),
-            h('div', { className: 'ca-popSectionHead' }, h('span', null, t.sessionEnableLabel)),
-            h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.sessionEnableLabel },
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-enabled': 'on', 'data-active': sessionEnabledValue === true ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session on') },
-              }, t.sessionOn),
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-enabled': 'off', 'data-active': sessionEnabledValue === false ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session off') },
-              }, t.sessionOff),
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-enabled': 'inherit', 'data-active': sessionEnabledValue === undefined ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session inherit') },
-              }, t.sessionInherit)),
-            h('div', { className: 'ca-popSectionHead' },
-              h('span', null, t.sessionStrategyLabel),
-              h('span', null, sessionStrategyValue !== undefined ? t.sessionOverridden : t.sessionInheritGlobal)),
-            h('div', {
-              className: 'ca-popSeg ca-popSegFour',
-              style: { gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' },
-              role: 'group',
-              'aria-label': t.sessionStrategyLabel,
+            h('button', {
+              type: 'button',
+              role: 'tab',
+              'aria-selected': scopeTab === 'session',
+              className: 'ca-popTab',
+              'data-capsule-tab': 'session',
+              'data-active': scopeTab === 'session' ? 'true' : 'false',
+              onClick: function () { setScopeTab('session') },
             },
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-strategy': 'minimax', 'data-active': sessionStrategyValue === 'minimax' ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy minimax') },
-              }, t.strategyMinimax),
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-strategy': 'breakthrough', 'data-active': sessionStrategyValue === 'breakthrough' ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy breakthrough') },
-              }, t.strategyBreakthrough),
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-strategy': 'proactive', 'data-active': sessionStrategyValue === 'proactive' ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy proactive') },
-              }, t.strategyProactive),
-              h('button', {
-                type: 'button', className: 'ca-popSegBtn',
-                'data-session-strategy': 'inherit', 'data-active': sessionStrategyValue === undefined ? 'true' : 'false',
-                disabled: sessionControlsDisabled, onClick: function () { runSessionCommand('/advisor session strategy inherit') },
-              }, t.sessionInherit)),
-            h('div', { className: 'ca-popSectionHead' },
-              h('span', null, t.sessionModelLabel),
-              h('span', null, sessionRoutePinned ? t.sessionOverridden : t.sessionInheritGlobal)),
-            h('div', { className: 'ca-btnRow' },
-              h('button', {
-                type: 'button', className: 'ca-popMiniBtn',
-                'data-session-model': 'pick', disabled: sessionControlsDisabled,
-                onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
-              }, t.sessionPickModel),
-              h('button', {
-                type: 'button', className: 'ca-popMiniBtn',
-                'data-session-model': 'inherit', disabled: sessionControlsDisabled || !sessionRoutePinned,
-                onClick: function () { runSessionCommand('/advisor session model inherit') },
-              }, t.sessionInheritModel),
-              h('button', {
-                type: 'button', className: 'ca-popMiniBtn',
-                'data-action': 'session-reset', disabled: sessionControlsDisabled || !sessionOverrideActive,
-                onClick: function () { runSessionCommand('/advisor session reset') },
-              }, t.sessionReset)),
-            !sessionId ? h('div', { className: 'ca-hint' }, t.sessionUnavailable) : null)
+            h('span', null, t.capsuleTabSession),
+            sessionOverrideCount > 0
+              ? h('span', { className: 'ca-popTabCount', 'data-session-override-count': String(sessionOverrideCount) }, String(sessionOverrideCount))
+              : null),
+            h('button', {
+              type: 'button',
+              role: 'tab',
+              'aria-selected': scopeTab === 'global',
+              className: 'ca-popTab',
+              'data-capsule-tab': 'global',
+              'data-active': scopeTab === 'global' ? 'true' : 'false',
+              onClick: function () { setScopeTab('global') },
+            }, h('span', null, t.capsuleTabGlobal)))
 
-            bodyNode = h('div', { className: 'ca-popBody', 'data-pane': 'home' },
-              sessionBar,
-              h('div', { className: 'ca-hint', 'data-global-scope': 'true' }, t.capsuleGlobalHint),
-              // 当前顾问模型行（对齐 dsh-image-gen .dsh-ig-pill-option-row）+ 一键测活 + 更换
-              h('div', { className: 'ca-pillOptionRow' },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-pillOption' + (globalCapsuleState === 'on' ? ' ca-pillOptionActive' : ''),
-                  'data-action': 'capsule-pick-model',
-                  disabled: locked,
-                  onClick: function () {
-                    setQuery('')
-                    setSelectedTab(null)
-                    setPane('model')
-                  },
-                },
-                h('span', { className: dotCls, 'aria-hidden': 'true' }),
-                h('span', { className: 'ca-pillOptionText' },
-                  h('span', { className: 'ca-pillOptionName' }, modelTitle),
-                  h('span', { className: 'ca-pillOptionSub' }, modelSub))),
-                h('div', { className: 'ca-popModelActions' },
-                  hasModel
-                    ? h('button', {
+            if (scopeTab === 'session') {
+              var sessionBodyChildren = []
+              if (!sessionId) {
+                sessionBodyChildren.push(
+                  h('div', { className: 'ca-summaryCard', 'data-session-scope': 'true', 'data-session-override': 'false' },
+                    h('div', { className: 'ca-hint', style: { marginTop: 0 } }, t.sessionNoChatHint),
+                    h('button', {
                       type: 'button',
-                      className: 'ca-popMiniBtn',
-                      'data-action': 'capsule-test',
-                      disabled: probe.status === 'pending',
-                      onClick: runProbe,
-                    }, probe.status === 'pending' ? t.capsuleTestingShort : t.capsuleTestShort)
-                    : null,
+                      className: 'ca-btn ca-btnPrimary ca-fullWidthBtn',
+                      'data-action': 'goto-global-tab',
+                      onClick: function () { setScopeTab('global') },
+                    }, t.sessionGoGlobalBtn)))
+              } else if (!enabled) {
+                // 态 3：全局已关闭（硬刹车），本对话不会外发，引导切到「全局默认」开启。
+                var retainedParts = []
+                if (sessionEnabledValue === true) retainedParts.push(t.sessionRetainedEnabledOn)
+                else if (sessionEnabledValue === false) retainedParts.push(t.sessionRetainedEnabledOff)
+                if (sessionHasCustomStrategy) retainedParts.push(t.sessionRetainedStrategy.replace('{value}', strategyLabel))
+                if (sessionHasCustomModel) {
+                  retainedParts.push(t.sessionRetainedModel.replace('{value}', effectiveDisplayName || (effectiveProvider + '/' + effectiveModel)))
+                }
+                sessionBodyChildren.push(
+                  h('div', {
+                    className: 'ca-brakeCard',
+                    'data-session-scope': 'true',
+                    'data-session-override': sessionOverrideActive ? 'true' : 'false',
+                    'data-global-hard-brake': 'true',
+                    'data-session-effective': 'true',
+                  },
+                  h('div', { className: 'ca-brakeTitle' }, t.sessionHardBrakeTitle),
+                  h('div', { className: 'ca-brakeBody' }, t.sessionHardBrakeBody),
                   h('button', {
                     type: 'button',
-                    className: hasModel ? 'ca-popMiniBtn' : 'ca-popMiniBtn ca-popMiniBtnPrimary',
-                    'data-action': 'capsule-pick-model-btn',
+                    className: 'ca-btn ca-btnPrimary ca-fullWidthBtn',
+                    'data-action': 'goto-global-tab',
+                    onClick: function () { setScopeTab('global') },
+                  }, t.sessionHardBrakeCta)),
+                  h('div', { className: 'ca-toggleRow' },
+                    h('div', { className: 'ca-toggleRowMain' },
+                      h('span', { className: 'ca-toggleRowTitle' }, t.sessionEnableToggleLabel)),
+                    h('button', {
+                      type: 'button',
+                      className: 'ca-switch',
+                      role: 'switch',
+                      'aria-checked': false,
+                      'aria-label': t.sessionEnableToggleLabel,
+                      'data-on': 'false',
+                      'data-session-enable-switch': 'true',
+                      disabled: true,
+                    }, h('span', { className: 'ca-knob' }))),
+                  sessionOverrideActive
+                    ? h('div', { className: 'ca-popSection', 'data-retained-overrides': 'true' },
+                      h('div', { className: 'ca-hint', style: { marginTop: 0 } },
+                        t.sessionRetainedOverrides.replace('{summary}', retainedParts.join(' · '))),
+                      h('button', {
+                        type: 'button',
+                        className: 'ca-popMiniBtn ca-fullWidthBtn',
+                        'data-action': 'session-reset',
+                        disabled: sessionControlsDisabled,
+                        onClick: function () { runSessionCommand('/advisor session reset') },
+                      }, t.sessionClearRetained))
+                    : null)
+              } else {
+                // 态 1 & 态 2：全局开启时的本对话精简视图。
+                var summaryHeadText = sessionPaused
+                  ? t.sessionEffectivePausedTitle
+                  : (sessionOverrideCount > 0
+                    ? t.sessionEffectiveCustomCount.replace('{n}', String(sessionOverrideCount))
+                    : t.sessionEffectiveAllDefault)
+                var sessionModelTitle = hasEffectiveModel
+                  ? (effectiveLabelInfo.providerName + ' · ' + effectiveDisplayName)
+                  : t.capsuleModelPlaceholder
+                var sessionModelSub = hasEffectiveModel
+                  ? (effectiveProvider + '/' + effectiveModel)
+                  : t.menuNone
+
+                sessionBodyChildren.push(
+                  h('div', {
+                    className: 'ca-summaryCard',
+                    'data-session-scope': 'true',
+                    'data-session-override': sessionOverrideActive ? 'true' : 'false',
+                    'data-session-effective': 'true',
+                    'data-paused': sessionPaused ? 'true' : 'false',
+                  },
+                  h('div', { className: 'ca-summaryHead' }, h('span', null, summaryHeadText)),
+                  h('div', { className: 'ca-summaryBody' },
+                    h('span', null, strategyLabel),
+                    sessionHasCustomStrategy
+                      ? h('span', { className: 'ca-inlineTag', 'data-local': 'true' }, t.sessionSourceLocalTag)
+                      : null,
+                    h('span', { className: 'ca-summarySep', 'aria-hidden': 'true' }, '·'),
+                    h('span', null, hasEffectiveModel ? effectiveDisplayName : t.menuNone),
+                    sessionHasCustomModel
+                      ? h('span', { className: 'ca-inlineTag', 'data-local': 'true' }, t.sessionSourceLocalTag)
+                      : null)),
+                  effectiveEnabled ? sameModelWarnNode : null,
+                  h('div', { className: 'ca-toggleRow' },
+                    h('div', { className: 'ca-toggleRowMain' },
+                      h('span', { className: 'ca-toggleRowTitle' }, t.sessionEnableToggleLabel),
+                      sessionPaused
+                        ? h('span', { className: 'ca-toggleRowSub' }, t.sessionPausedOnlyHint)
+                        : null),
+                    sessionPaused
+                      ? h('button', {
+                        type: 'button',
+                        className: 'ca-popMiniBtn',
+                        'data-action': 'session-reset-enabled',
+                        disabled: sessionControlsDisabled,
+                        onClick: function () { runSessionCommand('/advisor session enabled inherit') },
+                      }, t.sessionResetItem)
+                      : null,
+                    h('button', {
+                      type: 'button',
+                      className: 'ca-switch',
+                      role: 'switch',
+                      'aria-checked': !sessionPaused,
+                      'aria-label': t.sessionEnableToggleLabel,
+                      'data-on': !sessionPaused ? 'true' : 'false',
+                      'data-session-enable-switch': 'true',
+                      disabled: sessionControlsDisabled,
+                      onClick: toggleSessionEnabled,
+                    }, h('span', { className: 'ca-knob' }))),
+                  h('div', { className: 'ca-popSection' },
+                    h('button', {
+                      type: 'button',
+                      className: 'ca-foldBtn',
+                      'data-action': 'toggle-session-custom',
+                      'aria-expanded': sessionCustomOpen,
+                      onClick: function () { setSessionCustomOpen(!sessionCustomOpen) },
+                    },
+                    h('span', { className: 'ca-foldBtnLeft' }, h('span', null, t.sessionCustomizeToggle)),
+                    h('span', { className: 'ca-foldArrow', 'data-open': sessionCustomOpen ? 'true' : 'false', 'aria-hidden': 'true' }, '▸')),
+                    sessionCustomOpen
+                      ? h('div', { className: 'ca-foldBody', 'data-session-custom-body': 'true' },
+                        h('div', { 'data-session-strategy-section': 'true' },
+                          h('div', { className: 'ca-popSectionHead', style: { marginBottom: '4px' } },
+                            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                              h('span', null, t.strategy),
+                              h('span', { className: 'ca-inlineTag', 'data-local': sessionHasCustomStrategy ? 'true' : 'false' },
+                                sessionHasCustomStrategy ? t.sessionSourceLocalTag : t.sessionSourceDefaultTag)),
+                            sessionHasCustomStrategy
+                              ? h('button', {
+                                type: 'button',
+                                className: 'ca-popMiniBtn',
+                                'data-session-strategy': 'inherit',
+                                disabled: sessionControlsDisabled,
+                                onClick: function () { runSessionCommand('/advisor session strategy inherit') },
+                              }, t.sessionResetItem)
+                              : null),
+                          h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.sessionStrategyLabel },
+                            h('button', {
+                              type: 'button', className: 'ca-popSegBtn',
+                              'data-session-strategy': 'minimax',
+                              'data-active': effectiveStrategy === 'minimax' ? 'true' : 'false',
+                              disabled: sessionControlsDisabled,
+                              onClick: function () { chooseSessionStrategy('minimax') },
+                            }, t.strategyMinimax),
+                            h('button', {
+                              type: 'button', className: 'ca-popSegBtn',
+                              'data-session-strategy': 'breakthrough',
+                              'data-active': effectiveStrategy === 'breakthrough' ? 'true' : 'false',
+                              disabled: sessionControlsDisabled,
+                              onClick: function () { chooseSessionStrategy('breakthrough') },
+                            }, t.strategyBreakthrough),
+                            h('button', {
+                              type: 'button', className: 'ca-popSegBtn',
+                              'data-session-strategy': 'proactive',
+                              'data-active': effectiveStrategy === 'proactive' ? 'true' : 'false',
+                              disabled: sessionControlsDisabled,
+                              onClick: function () { chooseSessionStrategy('proactive') },
+                            }, t.strategyProactive))),
+                        h('div', { 'data-session-model-section': 'true' },
+                          h('div', { className: 'ca-popSectionHead', style: { marginBottom: '4px' } },
+                            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+                              h('span', null, t.model),
+                              h('span', { className: 'ca-inlineTag', 'data-local': sessionHasCustomModel ? 'true' : 'false' },
+                                sessionHasCustomModel ? t.sessionSourceLocalTag : t.sessionSourceDefaultTag)),
+                            sessionHasCustomModel
+                              ? h('button', {
+                                type: 'button',
+                                className: 'ca-popMiniBtn',
+                                'data-session-model': 'inherit',
+                                disabled: sessionControlsDisabled,
+                                onClick: function () { runSessionCommand('/advisor session model inherit') },
+                              }, t.sessionResetItem)
+                              : null),
+                          h('div', { className: 'ca-pillOptionRow' },
+                            h('button', {
+                              type: 'button',
+                              className: 'ca-pillOption' + (sessionHasCustomModel ? ' ca-pillOptionActive' : ''),
+                              'data-session-model': 'pick',
+                              disabled: sessionControlsDisabled,
+                              onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
+                            },
+                            h('span', { className: 'ca-pillOptionText' },
+                              h('span', { className: 'ca-pillOptionName' }, sessionModelTitle),
+                              h('span', { className: 'ca-pillOptionSub' }, sessionModelSub))),
+                            h('div', { className: 'ca-popModelActions' },
+                              h('button', {
+                                type: 'button',
+                                className: 'ca-popMiniBtn',
+                                'data-session-model': 'pick-btn',
+                                disabled: sessionControlsDisabled,
+                                onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
+                              }, t.capsuleChange)))))
+                      : null),
+                  sessionOverrideActive
+                    ? h('div', { className: 'ca-popSection' },
+                      h('button', {
+                        type: 'button',
+                        className: 'ca-popMiniBtn ca-fullWidthBtn',
+                        'data-action': 'session-reset',
+                        disabled: sessionControlsDisabled,
+                        onClick: function () { runSessionCommand('/advisor session reset') },
+                      }, t.sessionResetAll))
+                    : null)
+              }
+
+              bodyNode = h('div', {
+                className: 'ca-popBody',
+                'data-pane': 'home',
+                'data-tab-panel': 'session',
+              },
+              sessionBodyChildren,
+              unavailable ? h('div', { className: 'ca-menuNotice' }, t.unavailable) : null,
+              failed ? h('div', { className: 'ca-error' }, t.failed) : null)
+            } else {
+              // Tab 2：「全局默认」页（1A 高频全局 + 6A 安全提示 + 跨层覆盖提醒 + 5A 低频折叠）。
+              var globalStatusText = !enabled ? t.globalOff : (hasModel ? t.globalOn : t.globalNoModel)
+              var modelTitle = hasModel ? (labelInfo.providerName + ' · ' + labelInfo.name) : t.capsuleModelPlaceholder
+              var modelSub = hasModel ? (provider + '/' + model) : t.menuNotice
+
+              var probeNode = null
+              if (probe.status !== 'idle') {
+                var probeCls = probe.status === 'ok'
+                  ? 'ca-probeResult ca-probeOk'
+                  : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
+                probeNode = h('div', { className: probeCls, role: 'status', 'data-probe-status': probe.status },
+                  probe.message,
+                  probe.code === 'AUX_DISABLED'
+                    ? h('div', { style: { marginTop: '3px', opacity: 0.9 } }, t.auxDisabledHint)
+                    : null)
+              }
+
+              var dotCls = globalCapsuleState === 'on'
+                ? 'ca-pillDot ca-pillDotOk'
+                : (globalCapsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
+              var hasPluginNav = typeof canOpenFullSettings === 'function' && canOpenFullSettings()
+
+              bodyNode = h('div', {
+                className: 'ca-popBody',
+                'data-pane': 'home',
+                'data-tab-panel': 'global',
+                'data-global-scope': 'true',
+              },
+              h('div', { className: 'ca-hint', style: { margin: '2px 6px 0' } }, t.globalScopeIntro),
+              h('div', { className: 'ca-toggleRow' },
+                h('div', { className: 'ca-toggleRowMain' },
+                  h('span', { className: 'ca-toggleRowTitle' }, t.globalSwitchLabel),
+                  h('span', {
+                    className: 'ca-popBadge',
+                    style: { alignSelf: 'flex-start', marginTop: '2px' },
+                    'data-state': globalCapsuleState,
+                    'data-global-status': enabled ? 'on' : 'off',
+                  }, globalStatusText)),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-switch',
+                  role: 'switch',
+                  'aria-checked': enabled,
+                  'aria-label': enabled ? t.menuOffItem : t.menuOnItem,
+                  'data-on': enabled ? 'true' : 'false',
+                  'data-global-switch': 'true',
+                  disabled: locked,
+                  onClick: toggle,
+                }, h('span', { className: 'ca-knob' }))),
+              // 决策 6A：外发模式安全提示放在全局页。
+              h('div', {
+                className: confirmBeforeSend ? 'ca-hint ca-capsuleSendMode' : 'ca-warnBanner ca-capsuleNotice',
+                role: 'status',
+                'data-capsule-send-mode': confirmBeforeSend ? 'confirm' : 'silent',
+              }, confirmBeforeSend ? t.capsuleConfirmNotice : t.capsuleSilentNotice),
+              globalSameModelWarnNode,
+
+              // 默认顾问模型卡 + 测活 + 更换 + 跨层覆盖提示
+              h('div', { className: 'ca-popSection' },
+                h('div', { className: 'ca-popSectionHead' }, h('span', null, t.globalModelLabel)),
+                h('div', { className: 'ca-pillOptionRow' },
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-pillOption' + (globalCapsuleState === 'on' ? ' ca-pillOptionActive' : ''),
+                    'data-action': 'capsule-pick-model',
                     disabled: locked,
                     onClick: function () {
                       setQuery('')
                       setSelectedTab(null)
                       setPane('model')
                     },
-                  }, hasModel ? t.capsuleChange : t.capsulePick))),
+                  },
+                  h('span', { className: dotCls, 'aria-hidden': 'true' }),
+                  h('span', { className: 'ca-pillOptionText' },
+                    h('span', { className: 'ca-pillOptionName' }, modelTitle),
+                    h('span', { className: 'ca-pillOptionSub' }, modelSub))),
+                  h('div', { className: 'ca-popModelActions' },
+                    hasModel
+                      ? h('button', {
+                        type: 'button',
+                        className: 'ca-popMiniBtn',
+                        'data-action': 'capsule-test',
+                        disabled: probe.status === 'pending',
+                        onClick: runProbe,
+                      }, probe.status === 'pending' ? t.capsuleTestingShort : t.capsuleTestShort)
+                      : null,
+                    h('button', {
+                      type: 'button',
+                      className: hasModel ? 'ca-popMiniBtn' : 'ca-popMiniBtn ca-popMiniBtnPrimary',
+                      'data-action': 'capsule-pick-model-btn',
+                      disabled: locked,
+                      onClick: function () {
+                        setQuery('')
+                        setSelectedTab(null)
+                        setPane('model')
+                      },
+                    }, hasModel ? t.capsuleChange : t.capsulePick))),
+                probeNode,
+                sessionHasCustomModel
+                  ? h('div', { className: 'ca-crossScopeHint', 'data-cross-scope-override': 'model' },
+                    t.globalCrossScopeModelHint.replace('{value}', effectiveDisplayName || (effectiveProvider + '/' + effectiveModel)))
+                  : null),
 
-              probeNode,
-
-              // 协作模式三档切换
+              // 默认协作模式三档 + 跨层覆盖提示
               h('div', { className: 'ca-popSection' },
                 h('div', { className: 'ca-popSectionHead' },
-                  h('span', null, t.strategy),
+                  h('span', null, t.globalStrategyLabel),
                   strategy === 'proactive' ? h('span', null, reviewEverySteps + ' ' + t.stepsUnit) : null),
                 h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.strategy },
                   h('button', {
@@ -3263,67 +3921,94 @@ window.__ModuleLoader__.load({
                         onClick: function () { chooseSteps(preset) },
                       }, preset + ' ' + t.stepsUnit)
                     }))
+                  : null,
+                sessionHasCustomStrategy
+                  ? h('div', { className: 'ca-crossScopeHint', 'data-cross-scope-override': 'strategy' },
+                    t.globalCrossScopeStrategyHint.replace('{value}', strategyLabel))
                   : null),
 
-              // 推理强度（所选模型支持多档时显示）
-              hasModel && effortChoices.length > 1
-                ? renderEffortStrip(t, effortChoices, effort, locked, chooseEffort)
-                : null,
-
-              // 生效范围 + 一键管理主模型
+              // 决策 5A：推理强度、生效范围、收尾复核与完整设置入口折入「更多全局选项」
               h('div', { className: 'ca-popSection' },
-                h('div', { className: 'ca-popSectionHead' },
-                  h('span', null, t.scope),
-                  scopeMode === 'selected'
-                    ? h('button', {
-                      type: 'button',
-                      className: 'ca-popMiniBtn',
-                      'data-action': 'capsule-manage-main',
-                      disabled: locked,
-                      onClick: function () {
-                        setQuery('')
-                        setSelectedTab(null)
-                        setPane('main-models')
-                      },
-                    }, t.capsuleManageMain + ' ›')
-                    : null),
-                h('div', { className: 'ca-popSegTwo', role: 'group', 'aria-label': t.scope },
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-popSegBtn',
-                    'data-capsule-scope': 'all',
-                    'data-active': scopeMode === 'all' ? 'true' : 'false',
-                    disabled: locked,
-                    onClick: function () { chooseScope('all') },
-                  }, t.capsuleAllModels),
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-popSegBtn',
-                    'data-capsule-scope': 'selected',
-                    'data-active': scopeMode === 'selected' ? 'true' : 'false',
-                    disabled: locked,
-                    onClick: function () { chooseScope('selected') },
-                  }, t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix))),
-
-              // 交付前审阅开关（与设置页同一个 finalReview 字段）
-              h('div', { className: 'ca-popSection' },
-                h('div', { className: 'ca-popSectionHead' },
-                  h('span', null, t.finalReview),
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-switch',
-                    role: 'switch',
-                    'aria-checked': finalReview,
-                    'aria-label': t.finalReview,
-                    'data-on': finalReview ? 'true' : 'false',
-                    'data-final-review': finalReview ? 'true' : 'false',
-                    title: t.finalReviewHint,
-                    disabled: locked || !enabled,
-                    onClick: toggleFinalReview,
-                  }, h('span', { className: 'ca-knob' })))),
+                h('button', {
+                  type: 'button',
+                  className: 'ca-foldBtn',
+                  'data-action': 'toggle-global-more',
+                  'aria-expanded': globalMoreOpen,
+                  onClick: function () { setGlobalMoreOpen(!globalMoreOpen) },
+                },
+                h('span', { className: 'ca-foldBtnLeft' },
+                  h('span', null, t.globalMoreToggle),
+                  h('span', { className: 'ca-foldSub' }, t.globalMoreSummary)),
+                h('span', { className: 'ca-foldArrow', 'data-open': globalMoreOpen ? 'true' : 'false', 'aria-hidden': 'true' }, '▸')),
+                globalMoreOpen
+                  ? h('div', { className: 'ca-foldBody', 'data-global-more-body': 'true' },
+                    hasModel && effortChoices.length > 1
+                      ? renderEffortStrip(t, effortChoices, effort, locked || !enabled, chooseEffort)
+                      : null,
+                    h('div', null,
+                      h('div', { className: 'ca-popSectionHead', style: { marginBottom: '4px' } },
+                        h('span', null, t.scope),
+                        scopeMode === 'selected'
+                          ? h('button', {
+                            type: 'button',
+                            className: 'ca-popMiniBtn',
+                            'data-action': 'capsule-manage-main',
+                            disabled: locked,
+                            onClick: function () {
+                              setQuery('')
+                              setSelectedTab(null)
+                              setPane('main-models')
+                            },
+                          }, t.capsuleManageMain + ' ›')
+                          : null),
+                      h('div', { className: 'ca-popSegTwo', role: 'group', 'aria-label': t.scope },
+                        h('button', {
+                          type: 'button',
+                          className: 'ca-popSegBtn',
+                          'data-capsule-scope': 'all',
+                          'data-active': scopeMode === 'all' ? 'true' : 'false',
+                          disabled: locked,
+                          onClick: function () { chooseScope('all') },
+                        }, t.capsuleAllModels),
+                        h('button', {
+                          type: 'button',
+                          className: 'ca-popSegBtn',
+                          'data-capsule-scope': 'selected',
+                          'data-active': scopeMode === 'selected' ? 'true' : 'false',
+                          disabled: locked,
+                          onClick: function () { chooseScope('selected') },
+                        }, t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix))),
+                    h('div', { className: 'ca-popSectionHead' },
+                      h('span', null, t.finalReview),
+                      h('button', {
+                        type: 'button',
+                        className: 'ca-switch',
+                        role: 'switch',
+                        'aria-checked': finalReview,
+                        'aria-label': t.finalReview,
+                        'data-on': finalReview ? 'true' : 'false',
+                        'data-final-review': finalReview ? 'true' : 'false',
+                        title: t.finalReviewHint,
+                        disabled: locked || !enabled,
+                        onClick: toggleFinalReview,
+                      }, h('span', { className: 'ca-knob' }))),
+                    hasPluginNav
+                      ? h('button', {
+                        type: 'button',
+                        className: 'ca-popMiniBtn ca-fullWidthBtn',
+                        'data-action': 'open-full-settings',
+                        onClick: function () {
+                          setOpen(false)
+                          setPane('home')
+                          openFullSettings()
+                        },
+                      }, t.globalOpenFullSettings)
+                      : h('div', { className: 'ca-hint', style: { marginTop: 0 } }, t.globalFullSettingsFallback))
+                  : null),
 
               unavailable ? h('div', { className: 'ca-menuNotice' }, t.unavailable) : null,
               failed ? h('div', { className: 'ca-error' }, t.failed) : null)
+            }
           }
 
           var footerText = ''
@@ -3375,6 +4060,7 @@ window.__ModuleLoader__.load({
             },
           },
           h('div', { className: 'ca-popHeader' }, headerLeft, headerRight),
+          tabsNode,
           bodyNode,
           activityNode,
           footerText !== '' && pane === 'home'
@@ -3414,10 +4100,19 @@ window.__ModuleLoader__.load({
         },
         h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
         h('span', { className: 'ca-capsuleProvider' },
-          h('span', { className: 'ca-capsuleLabel' }, sessionOverrideActive ? t.sessionOverridden : t.capsuleLabel),
+          h('span', { className: 'ca-capsuleLabel' }, t.capsuleLabel),
           effectiveEnabled
             ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasEffectiveModel ? effectiveDisplayName : t.menuNone))
-            : null),
+            : (globalEnabled && sessionPaused
+              ? h('span', { className: 'ca-capsuleModel' }, '· ' + t.capsuleSessionPausedShort)
+              : null)),
+        sessionActiveOverrideDot
+          ? h('span', {
+            className: 'ca-capsuleOverrideDot',
+            'data-session-override-dot': 'true',
+            'aria-label': t.capsuleOverrideDotAria,
+          })
+          : null,
         h('span', { className: 'ca-capsuleCaret' + (open ? ' ca-capsuleCaretOpen' : ''), 'aria-hidden': 'true' }, renderCaretIcon())),
         popoverNode)
       }
@@ -4082,7 +4777,7 @@ window.__ModuleLoader__.load({
       // handles.catalogState：该命名空间的来源状态（pending / ready / absent）。
       // handles.remoteVersion：远端状态的变化计数，供 useRemoteReady 当作
       // 「快照」使用——命名空间晚到时计数会变，依赖它的效果因此重跑并重拉目录。
-      var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, catalogState: 'pending', remoteVersion: 0 }
+      var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, pluginNavigation: null, catalogState: 'pending', remoteVersion: 0 }
       var localeListeners = new Set()
       var formListeners = new Set()
       var remoteListeners = new Set()
@@ -4263,6 +4958,13 @@ window.__ModuleLoader__.load({
           return function () { handles.commandsNamespace = null }
         }, 'consult-advisor: commands namespace handle')
       })
+      ctx.inject(['pluginNavigation'], function (scope) {
+        var nav = safeProp(scope, 'pluginNavigation')
+        handles.pluginNavigation = nav && typeof nav.openBundle === 'function' ? nav : null
+        scope.effect(function () {
+          return function () { handles.pluginNavigation = null }
+        }, 'consult-advisor: plugin navigation handle')
+      })
       if (handles.catalogState === 'pending' && typeof setTimeout === 'function') {
         modelsWaitTimer = setTimeout(function () {
           modelsWaitTimer = null
@@ -4367,6 +5069,20 @@ window.__ModuleLoader__.load({
           return mutateOps(form, [{ op: 'set', path: [field], value: value }])
         }
 
+        function canOpenFullSettings() {
+          return Boolean(handles.pluginNavigation && typeof handles.pluginNavigation.openBundle === 'function')
+        }
+
+        function openFullSettings() {
+          if (!canOpenFullSettings()) return false
+          try {
+            handles.pluginNavigation.openBundle('dsh-consult-advisor')
+            return true
+          } catch (_error) {
+            return false
+          }
+        }
+
         var browserHelpers = createCatalogBrowserHelpers(h)
         var sharedDeps = {
           h: h,
@@ -4381,6 +5097,8 @@ window.__ModuleLoader__.load({
           loadCatalog: loadCatalog,
           fetchStats: fetchStats,
           executeAdvisorCommand: executeAdvisorCommand,
+          canOpenFullSettings: canOpenFullSettings,
+          openFullSettings: openFullSettings,
           valueOf: valueOf,
           mutateOps: mutateOps,
           write: write,

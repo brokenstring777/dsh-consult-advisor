@@ -1,5 +1,46 @@
 // consult-advisor 设置页「顾问」小节（由 scripts/build-client.mjs 拼入 client.js）。
 
+function explainStatStatus(t, value) {
+  var labels = {
+    ok: t.statsStatusOk,
+    failed: t.statsStatusFailed,
+    unavailable: t.statsStatusUnavailable,
+    invalid_output: t.statsStatusInvalidOutput,
+    blocked_content: t.statsStatusBlocked,
+    timeout: t.statsStatusTimeout,
+    cancelled: t.statsStatusCancelled,
+    truncated: t.statsStatusTruncated,
+    not_applicable: t.statsStatusNotApplicable,
+    handoff_failed: t.statsStatusHandoffFailed,
+    stale: t.statsStatusStale,
+    provider_error: t.statsStatusProviderError,
+    superseded: t.statsStatusSuperseded,
+  }
+  return labels[value] || value || '—'
+}
+
+function explainStatVerdict(t, value) {
+  var labels = {
+    issues_found: t.statsVerdictIssues,
+    advice: t.statsVerdictAdvice,
+    partial: t.statsVerdictPartial,
+    no_concerns: t.statsVerdictNoConcerns,
+    insufficient_evidence: t.statsVerdictInsufficient,
+    gated: t.statsVerdictGated,
+  }
+  return labels[value] || value || ''
+}
+
+function explainStatChannel(t, value) {
+  var labels = {
+    tool: t.channelTool,
+    proactive: t.channelProactive,
+    finalReview: t.channelFinalReview,
+    audit: t.channelAudit,
+  }
+  return labels[value] || value || ''
+}
+
 function createAdvisorSection(deps) {
   var h = deps.h
   var useState = deps.useState
@@ -35,7 +76,7 @@ function createAdvisorSection(deps) {
       return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
         h('span', { className: 'ca-activityPhase' }, phaseLabel),
         h('span', { className: 'ca-activityState' }, activityLabel),
-        h('span', { className: 'ca-activityMeta' }, item.channel + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
+        h('span', { className: 'ca-activityMeta' }, explainStatChannel(t, item.channel) + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
         timeoutLabel ? h('span', { className: 'ca-activityTimeout' }, timeoutLabel) : null)
     })
     var budgetExceeded = Boolean(g && g.budget && g.budget.exceeded === true)
@@ -69,13 +110,14 @@ function createAdvisorSection(deps) {
     if (g.sessionCount > 0) callSubParts.push(g.sessionCount + ' ' + t.statsSessionsLabel)
     var tokenValue = g.hasUsage ? (String(g.inputTokens || 0) + ' / ' + String(g.outputTokens || 0)) : '—'
     var tokenSubParts = []
-    if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push('total ' + g.totalTokens)
+    if (g.hasUsage) tokenSubParts.push(t.statsTokensValue)
+    if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push(t.statsTotal.replace('{total}', String(g.totalTokens)))
     if (typeof g.usageUnknownCalls === 'number' && g.usageUnknownCalls > 0) {
       tokenSubParts.push(String(g.usageUnknownCalls) + ' ' + t.statsUnknownUsageLabel)
     }
     var tokenSub = tokenSubParts.join(' · ')
-    var lastParts = [g.lastStatus || '—']
-    if (g.lastVerdict) lastParts.push(g.lastVerdict)
+    var lastParts = [g.lastStatus ? explainStatStatus(t, g.lastStatus) : '—']
+    if (g.lastVerdict) lastParts.push(explainStatVerdict(t, g.lastVerdict))
     var lastSubParts = []
     if (g.lastRoute) lastSubParts.push(g.lastRoute)
     if (typeof g.lastDurationMs === 'number') lastSubParts.push(formatDurationMs(g.lastDurationMs))
@@ -84,9 +126,9 @@ function createAdvisorSection(deps) {
     var mainValue = g.hasMainUsage ? String(g.mainTotalTokens || 0) : '—'
     var mainSubParts = []
     if (g.hasMainUsage) {
-      mainSubParts.push('in ' + (g.mainBilledInputTokens || 0))
-      mainSubParts.push('out ' + (g.mainOutputTokens || 0))
-      if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push('cache ' + g.mainCacheReadTokens)
+      mainSubParts.push(t.statsUsageIn.replace('{n}', String(g.mainBilledInputTokens || 0)))
+      mainSubParts.push(t.statsUsageOut.replace('{n}', String(g.mainOutputTokens || 0)))
+      if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push(t.statsUsageCache.replace('{n}', String(g.mainCacheReadTokens)))
     }
 
     var finalCalls = g.finalReviewCalls || 0
@@ -174,6 +216,9 @@ function createAdvisorSection(deps) {
     var catalogState = useState({ status: 'loading', groups: [], error: undefined })
     var catalog = catalogState[0]
     var setCatalog = catalogState[1]
+    var catalogReloadState = useState(0)
+    var catalogReloadKey = catalogReloadState[0]
+    var setCatalogReloadKey = catalogReloadState[1]
     var busyState = useState(false)
     var busy = busyState[0]
     var setBusy = busyState[1]
@@ -216,6 +261,8 @@ function createAdvisorSection(deps) {
     // 显式独立复核（audit）只读可见性：只读表单/统计快照，不登记、不改变登记逻辑。
     var auditPolicy = value.auditPolicy === 'off' ? 'off' : 'explicit'
     var auditFamilyPolicy = value.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
+    var auditPolicyDisplay = auditPolicy === 'off' ? t.auditPolicyOff : t.auditPolicyExplicit
+    var auditFamilyDisplay = auditFamilyPolicy === 'require_verified_different' ? t.auditFamilyVerified : t.auditFamilyPrefer
     var auditRouteValue = (provider !== '' && model !== '') ? (provider + '/' + model) : t.auditEntryReasonNoRoute
     var auditEntryState = t.auditEntryAvailable
     var auditEntryReason = ''
@@ -252,9 +299,9 @@ function createAdvisorSection(deps) {
     var auditEntryLine = t.auditEntryLine
       .replace('{state}', auditEntryState)
       .replace('{reason}', auditEntryReason !== '' ? '（' + auditEntryReason + '）' : '')
-      .replace('{policy}', auditPolicy)
+      .replace('{policy}', auditPolicyDisplay)
       .replace('{route}', auditRouteValue)
-      .replace('{lineage}', auditFamilyPolicy)
+      .replace('{lineage}', auditFamilyDisplay)
       .replace('{usage}', t.auditEntryUsage)
       .replace('{registration}', auditEntryRegistration)
 
@@ -292,6 +339,13 @@ function createAdvisorSection(deps) {
       return function () { live = false }
     }, [remoteReady])
 
+    var retryCatalog = function () {
+      setCatalog(function (prev) {
+        return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined }
+      })
+      setCatalogReloadKey(catalogReloadKey + 1)
+    }
+
     useEffect(function () {
       if (!remoteReady) return
       var live = true
@@ -309,7 +363,7 @@ function createAdvisorSection(deps) {
         })
       })
       return function () { live = false }
-    }, [remoteReady])
+    }, [remoteReady, catalogReloadKey])
 
     var models = flattenCatalog(catalog.groups)
     var hasModel = provider !== '' && model !== ''
@@ -345,7 +399,8 @@ function createAdvisorSection(deps) {
         { op: 'set', path: ['model'], value: entry.id },
         { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
       ]
-      if (!enabled) ops.push({ op: 'set', path: ['enabled'], value: true })
+      // 仅保留「未选模型时首次选模型自动启用」；全局已关闭且已有模型时，更换模型不得顺带重开全局。
+      if (enabled || !hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
       if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
         var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
         if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
@@ -555,6 +610,7 @@ function createAdvisorSection(deps) {
         isSelected: function (entry) { return entry.provider === provider && entry.id === model },
         onSelect: onSelectAdvisorModel,
         onEscapeClose: function () { setPickerOpen(false) },
+        onRetry: retryCatalog,
       })
       advisorPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'advisor' },
         built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
@@ -578,6 +634,7 @@ function createAdvisorSection(deps) {
         isSelected: function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
         onSelect: onToggleMainModel,
         onEscapeClose: function () { setMainPickerOpen(false) },
+        onRetry: retryCatalog,
       })
       mainPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'main-models' },
         mainBuilt.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, mainBuilt.sticky) : null,
@@ -589,10 +646,14 @@ function createAdvisorSection(deps) {
       : currentDisplay
     var summarySub = hasModel ? (provider + '/' + model) : t.modelHint
 
-    var heroState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+    var needsModelFirst = !enabled && !hasModel
+    var heroState = needsModelFirst ? 'warn' : (!enabled ? 'off' : (hasModel ? 'on' : 'warn'))
     var heroTitle = enabled
       ? (hasModel ? (t.heroReadyPrefix + currentDisplay) : t.heroNoModel)
-      : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroOff)
+      : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroNeedModel)
+    var heroHint = unavailable ? t.unavailable : (needsModelFirst ? t.enabledHintNeedModel : t.enabledHint)
+    var sameAsAllowedMain = hasModel && scopeMode === 'selected'
+      && mainModels.indexOf(normalizeKey(provider, model)) !== -1
 
     var probeNode = null
     if (probe.status !== 'idle') {
@@ -612,7 +673,7 @@ function createAdvisorSection(deps) {
         t.triggersStrategy + '：' + (strategy === 'breakthrough' ? t.strategyBreakthrough : (strategy === 'proactive' ? t.strategyProactive : t.strategyMinimax))
         + ' · ' + t.triggersFinalReview + '：' + (finalReview ? t.finalReviewOn : t.finalReviewOff)
         + ' · ' + t.triggersProactive + '：' + (strategy === 'proactive' ? t.triggersProactiveOn : t.triggersProactiveOff)
-        + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? '开启' : '关闭')),
+        + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? t.triggersOn : t.triggersOff)),
       strategy === 'breakthrough' && !finalReview
         ? h('div', { className: 'ca-error', 'data-trigger-warning': 'no-fallback' }, t.triggerNoFallbackWarn)
         : null,
@@ -633,7 +694,8 @@ function createAdvisorSection(deps) {
             .replace('{followed}', String(recent.nudgeFollowed || 0))
             .replace('{succeeded}', String(recent.nudgeSucceeded || 0))
             .replace('{calls}', String(recent.calls || 0))
-      })()))
+      })()),
+      h('div', { className: 'ca-hint', 'data-recent-turns-terms': 'true' }, t.recentTurnsTerms))
     return h('div', { className: 'ca-card' },
       // 1. 状态总览卡 + 全局开关
       h('div', { className: 'ca-heroCard', 'data-state': heroState },
@@ -641,7 +703,12 @@ function createAdvisorSection(deps) {
           h('span', { className: 'ca-statusDot', 'data-state': heroState, 'aria-hidden': 'true' }),
           h('div', null,
             h('div', { className: 'ca-title' }, heroTitle),
-            h('div', { className: 'ca-hint' }, unavailable ? t.unavailable : t.enabledHint))),
+            h('div', { className: 'ca-hint' }, heroHint),
+            unavailable ? null : h('div', {
+              className: 'ca-enableNotice' + (confirmBeforeSend ? '' : ' ca-enableNoticeWarn'),
+              role: 'status',
+              'data-enable-send-mode': confirmBeforeSend ? 'confirm' : 'silent',
+            }, confirmBeforeSend ? t.enableConfirmNotice : t.enableSilentNotice))),
         h('button', {
           type: 'button',
           className: 'ca-switch',
@@ -687,6 +754,9 @@ function createAdvisorSection(deps) {
               }, t.clearModel)
               : null)),
         probeNode,
+        sameAsAllowedMain
+          ? h('div', { className: 'ca-warnBanner', role: 'alert', 'data-same-model-warning': 'true' }, t.sameModelListWarn)
+          : null,
         hasModel && effortChoices.length > 1
           ? renderEffortStrip(t, effortChoices, effort, disabled || !enabled, onPickEffort)
           : null,
@@ -871,51 +941,70 @@ function createAdvisorSection(deps) {
             onClick: onToggleConfirmBeforeSend,
           }, h('span', { className: 'ca-knob' }))),
         !confirmBeforeSend
-          ? h('div', { className: 'ca-probeResult ca-probeFail', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
+          ? h('div', { className: 'ca-warnBanner', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
           : null,
-        h('div', { className: 'ca-row' },
+        h('div', { className: 'ca-settingBlock', 'data-setting-group': 'redaction-secret-policy' },
           h('div', null,
             h('div', { className: 'ca-title' }, t.redaction),
             h('div', { className: 'ca-hint' }, t.redactionHint)),
-          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.redaction },
+          h('div', { className: 'ca-settingSubgroup', 'data-setting-group': 'redaction' },
+            h('div', null,
+              h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.redactBeforeSend),
+              h('div', { className: 'ca-hint' }, t.redactBeforeSendHint)),
             h('button', {
               type: 'button',
-              className: 'ca-segBtn',
+              className: 'ca-switch',
+              role: 'switch',
+              'aria-checked': redactBeforeSend,
+              'aria-label': t.redactBeforeSend,
+              'data-on': redactBeforeSend ? 'true' : 'false',
               'data-redact': 'true',
-              'data-active': redactBeforeSend ? 'true' : 'false',
               disabled: disabled,
               onClick: onToggleRedact,
-            }, t.redactBeforeSend),
-            h('button', {
-              type: 'button',
-              className: 'ca-segBtn',
-              'data-secret-policy': 'mask',
-              'data-active': secretPolicy === 'mask' ? 'true' : 'false',
-              disabled: disabled,
-              onClick: function () { onPickSecretPolicy('mask') },
-            }, t.secretPolicyMask),
-            h('button', {
-              type: 'button',
-              className: 'ca-segBtn',
-              'data-secret-policy': 'block',
-              'data-active': secretPolicy === 'block' ? 'true' : 'false',
-              disabled: disabled,
-              onClick: function () { onPickSecretPolicy('block') },
-            }, t.secretPolicyBlock))),
+            }, h('span', { className: 'ca-knob' }))),
+          h('div', { className: 'ca-settingSubgroup', 'data-setting-group': 'secret-policy' },
+            h('div', null,
+              h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.secretPolicy),
+              h('div', { className: 'ca-hint' }, t.secretPolicyHint)),
+            h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.secretPolicy },
+              h('button', {
+                type: 'button',
+                className: 'ca-segBtn',
+                'data-secret-policy': 'mask',
+                'data-active': secretPolicy === 'mask' ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPickSecretPolicy('mask') },
+              }, t.secretPolicyMask),
+              h('button', {
+                type: 'button',
+                className: 'ca-segBtn',
+                'data-secret-policy': 'block',
+                'data-active': secretPolicy === 'block' ? 'true' : 'false',
+                disabled: disabled,
+                onClick: function () { onPickSecretPolicy('block') },
+              }, t.secretPolicyBlock)))),
         h('div', { className: 'ca-row' },
           h('div', null,
             h('div', { className: 'ca-title' }, t.outboundImages),
             h('div', { className: 'ca-hint' }, t.outboundImagesHint),
             imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
-          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.outboundImages },
+          h('div', { className: 'ca-inlineSwitch' },
+            h('span', {
+              className: 'ca-switchState',
+              'data-on': outboundImagesEnabled ? 'true' : 'false',
+              'data-outbound-images-state': 'true',
+            }, outboundImagesEnabled ? t.outboundImagesOn : t.outboundImagesOff),
             h('button', {
               type: 'button',
-              className: 'ca-segBtn',
+              className: 'ca-switch',
+              role: 'switch',
+              'aria-checked': outboundImagesEnabled,
+              'aria-label': t.outboundImagesEnabled,
+              'data-on': outboundImagesEnabled ? 'true' : 'false',
               'data-outbound-images': 'true',
-              'data-active': outboundImagesEnabled ? 'true' : 'false',
               disabled: disabled,
               onClick: onToggleOutboundImages,
-            }, t.outboundImagesEnabled)))),
+            }, h('span', { className: 'ca-knob' }))))),
 
       // 4. 生效范围 + 指定主模型多选
       h('div', { className: 'ca-section' },
@@ -1091,24 +1180,38 @@ function createAdvisorSection(deps) {
               disabled: disabled,
               onClick: function () { onPickAuditFamilyPolicy('require_verified_different') },
             }, t.auditFamilyVerified))),
-        h('div', { className: 'ca-row' },
+        h('div', { className: 'ca-presetRows', 'data-setting-group': 'image-limits' },
           h('div', null,
             h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.advancedImagesTitle),
-            h('div', { className: 'ca-hint' }, t.outboundImagesHint),
+            h('div', { className: 'ca-hint' }, t.advancedImagesHint),
             imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
-          h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.advancedImagesTitle },
-            [0, 2, 4, 8].map(function (preset) {
-              return h('button', {
-                key: 'images-' + String(preset),
-                type: 'button',
-                className: 'ca-menuEffortPill',
-                'data-image-count-preset': String(preset),
-                'data-selected': maxOutboundImages === preset ? 'true' : 'false',
-                disabled: disabled || imagesMoot,
-                onClick: function () { onPickMaxImages(preset) },
-              }, preset === 0 ? t.budgetUnlimited : String(preset))
-            }),
-            [262144, 1048576, 4194304].map(function (preset) {
+          h('div', { className: 'ca-presetRow' },
+            h('span', { className: 'ca-presetLabel' }, t.maxOutboundImages),
+            h('div', {
+              className: 'ca-segGroup',
+              role: 'group',
+              'aria-label': t.maxOutboundImages,
+              'data-image-count-preset-group': 'true',
+            },
+              [0, 2, 4, 8].map(function (preset) {
+                return h('button', {
+                  key: 'images-' + String(preset),
+                  type: 'button',
+                  className: 'ca-menuEffortPill',
+                  'data-image-count-preset': String(preset),
+                  'data-selected': maxOutboundImages === preset ? 'true' : 'false',
+                  disabled: disabled || imagesMoot,
+                  onClick: function () { onPickMaxImages(preset) },
+                }, preset === 0 ? t.budgetUnlimited : preset + ' ' + t.imageCountUnit)
+              }))),
+          h('div', { className: 'ca-presetRow' },
+            h('span', { className: 'ca-presetLabel' }, t.maxOutboundImageBytes),
+            h('div', {
+              className: 'ca-segGroup',
+              role: 'group',
+              'aria-label': t.maxOutboundImageBytes,
+              'data-image-bytes-preset-group': 'true',
+            }, [262144, 1048576, 4194304].map(function (preset) {
               return h('button', {
                 key: 'bytes-' + String(preset),
                 type: 'button',
@@ -1118,7 +1221,7 @@ function createAdvisorSection(deps) {
                 disabled: disabled || imagesMoot,
                 onClick: function () { onPickMaxImageBytes(preset) },
               }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
-            })))),
+            }))))),
 
       // 5. 本次运行轻量统计（按需拉取，纯元数据）
       h('div', { className: 'ca-section', 'data-section': 'stats' },
