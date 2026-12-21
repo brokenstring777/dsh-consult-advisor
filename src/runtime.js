@@ -642,6 +642,9 @@ export function createRuntime(options = {}) {
     const events = current?.stuckNudge?.events ?? []
     for (let i = events.length - 1; i >= 0; i -= 1) {
       const event = events[i]
+      // 兜底只认与 consumeStuckNudgeFollow 同口径的「预算耗尽且未派发」事件；
+      // 已因信号消失/验证恢复/换任务/回合结束/策略切换关闭的事件不得被事后认领成派发。
+      if (event.endReason !== 'budget_exhausted') continue
       if (!event.advisorDispatched && event.turn === current.turn && event.humanGeneration === (current.humanGeneration ?? 0)) {
         markStuckEventDispatched(current, event)
         return event

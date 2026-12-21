@@ -102,6 +102,20 @@ function maybeInject(rt, session) {
   return { stuck, text: injected ? text : '', rawText: text, injected }
 }
 
+function deliverSuccessfulConsult(rt, session, path) {
+  if (path === 'noteConsultCovered') {
+    rt.noteConsultCovered(session)
+    return
+  }
+  rt.recordAdvisorCall(session.id, {
+    status: 'ok',
+    channel: 'tool',
+    phase: 'stuck',
+    protocol: 'solve',
+    dispatched: true,
+  })
+}
+
 function makeToolCtx() {
   return {
     get: () => undefined,
@@ -545,6 +559,124 @@ test('事件结束：信号消失、新人工消息、验证恢复与回合结�
     assert.equal(record.advisorDispatched, false)
   } finally {
     verifyEnv.cleanup()
+  }
+})
+
+test('归因：signal_disappeared 后无关咨询成功不认领派发/F3/E8', () => {
+  for (const path of ['noteConsultCovered', 'recordAdvisorCall']) {
+    const env = makeLoggedRuntime()
+    try {
+      const { runtime: rt } = env
+      const session = { id: `signal-gone-${path}` }
+      startTurn(rt, session)
+      consecutiveErrors(rt, session, 1, 2)
+      assert.equal(maybeInject(rt, session).injected, true)
+      stepEnd(rt, session, 1)
+      runTool(rt, session, 1, 'recover-1', 'read', { file_path: 'ok.js' }, 'ok')
+      assert.equal(rt.stuckStateOf(session), null, '连续错误被成功打断，信号消失')
+      deliverSuccessfulConsult(rt, session, path)
+      rt.flushTurnSummary(session)
+      const records = readStuckEvents(env.file)
+      assert.equal(records.length, 1)
+      const [record] = records
+      assert.equal(record.censorReason, 'signal_disappeared')
+      assert.equal(record.advisorDispatched, false)
+      assert.equal(record.f3, false)
+      assert.equal(record.e8, false)
+      assert.equal(record.lateFollow, false)
+      assert.equal(record.usableAdvice, false)
+      assert.equal(record.dispatchStep, undefined)
+    } finally {
+      env.cleanup()
+    }
+  }
+})
+
+test('归因：verification_recovered 后咨询成功不认领派发/F3/E8', () => {
+  for (const path of ['noteConsultCovered', 'recordAdvisorCall']) {
+    const env = makeLoggedRuntime()
+    try {
+      const { runtime: rt } = env
+      const session = { id: `verify-recovered-${path}` }
+      startTurn(rt, session)
+      verification(rt, session, 1, 'v1', 'npm test', '# fail 1\n[exit code: 1]')
+      verification(rt, session, 1, 'v2', 'npm test', '# fail 2\n[exit code: 1]')
+      assert.equal(maybeInject(rt, session).injected, true)
+      stepEnd(rt, session, 1)
+      verification(rt, session, 2, 'v3', 'npm test', '# pass 3\n# fail 0')
+      assert.equal(rt.stuckStateOf(session), null, '验证通过后恢复')
+      stepEnd(rt, session, 2)
+      deliverSuccessfulConsult(rt, session, path)
+      rt.flushTurnSummary(session)
+      const records = readStuckEvents(env.file)
+      assert.equal(records.length, 1)
+      const [record] = records
+      assert.equal(record.censorReason, 'verification_recovered')
+      assert.equal(record.advisorDispatched, false)
+      assert.equal(record.f3, false)
+      assert.equal(record.e8, false)
+      assert.equal(record.lateFollow, false)
+      assert.equal(record.usableAdvice, false)
+      assert.equal(record.dispatchStep, undefined)
+    } finally {
+      env.cleanup()
+    }
+  }
+})
+
+test('归因回归：活跃事件内咨询成功仍记派发与 F3', () => {
+  for (const path of ['noteConsultCovered', 'recordAdvisorCall']) {
+    const env = makeLoggedRuntime()
+    try {
+      const { runtime: rt } = env
+      const session = { id: `active-${path}` }
+      startTurn(rt, session)
+      consecutiveErrors(rt, session, 1, 2)
+      assert.equal(maybeInject(rt, session).injected, true)
+      stepEnd(rt, session, 1)
+      deliverSuccessfulConsult(rt, session, path)
+      rt.flushTurnSummary(session)
+      const [record] = readStuckEvents(env.file)
+      assert.equal(record.censorReason, 'none')
+      assert.equal(record.advisorDispatched, true)
+      assert.equal(record.dispatchStep, 1)
+      assert.equal(record.f3, true)
+      assert.equal(record.e8, true)
+      assert.equal(record.lateFollow, false)
+      assert.equal(record.usableAdvice, true)
+    } finally {
+      env.cleanup()
+    }
+  }
+})
+
+test('归因回归：L2 后 budget_exhausted 事件咨询成功仍记跟随与 E8', () => {
+  for (const path of ['noteConsultCovered', 'recordAdvisorCall']) {
+    const env = makeLoggedRuntime()
+    try {
+      const { runtime: rt } = env
+      const session = { id: `l2-follow-${path}` }
+      startTurn(rt, session)
+      consecutiveErrors(rt, session, 1, 2)
+      assert.equal(maybeInject(rt, session).injected, true)
+      for (let step = 1; step <= 4; step += 1) stepEnd(rt, session, step)
+      assert.equal(maybeInject(rt, session).injected, true, 'L0 后 4 步升级 L1')
+      for (let step = 5; step <= 8; step += 1) stepEnd(rt, session, step)
+      const l2 = maybeInject(rt, session)
+      assert.equal(l2.injected, true, '累计 8 步升级 L2 并耗尽本事件预算')
+      deliverSuccessfulConsult(rt, session, path)
+      rt.flushTurnSummary(session)
+      const [record] = readStuckEvents(env.file)
+      assert.equal(record.censorReason, 'budget_exhausted')
+      assert.equal(record.advisorDispatched, true)
+      assert.equal(record.dispatchStep, 8)
+      assert.equal(record.f3, false)
+      assert.equal(record.e8, true)
+      assert.equal(record.lateFollow, false)
+      assert.equal(record.usableAdvice, true)
+    } finally {
+      env.cleanup()
+    }
   }
 })
 
