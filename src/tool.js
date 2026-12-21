@@ -187,6 +187,10 @@ export function createTool(
       // 每次调用现读配置：设置页关掉顾问后，下一步就该被拦下。
       const readSessionConfig = () => read(sessionId)
       const config = readSessionConfig()
+      const noteLocalValidationAttempt = reason => {
+        if (config.strategy !== 'breakthrough') return
+        runtime.noteStuckNudgeAttempt?.(agent?.session, { strategy: config.strategy, reason })
+      }
 
       // 会话级覆盖优先（`/advisor <provider>/<model>`）。
       const session = advisorState?.get(sessionId)
@@ -199,6 +203,7 @@ export function createTool(
 
       const rawPhase = args?.phase
       if (rawPhase !== undefined && (typeof rawPhase !== 'string' || !PHASES.includes(rawPhase))) {
+        noteLocalValidationAttempt('invalid_phase')
         return buildResult('not_applicable', {
           reason: 'invalid_phase',
           failureText: `phase 必须是以下之一：${PHASES.join(', ')}。未发送给顾问，本轮没有给出意见。`,
@@ -206,6 +211,7 @@ export function createTool(
         })
       }
       if (args?.focus !== undefined && typeof args.focus !== 'string') {
+        noteLocalValidationAttempt('invalid_focus')
         return buildResult('not_applicable', {
           reason: 'invalid_focus',
           failureText: 'focus 必须是字符串。未发送给顾问，本轮没有给出意见。',
@@ -220,6 +226,7 @@ export function createTool(
       const missingFocus = focusRequired && focusText === ''
       if (config.strictPhaseContract === true) {
         if (missingPhase) {
+          noteLocalValidationAttempt('missing_phase')
           return buildResult('not_applicable', {
             reason: 'missing_phase',
             failureText: `当前契约要求显式传入 phase（${PHASES.join(', ')}）。未发送给顾问，本轮没有给出意见。`,
@@ -227,6 +234,7 @@ export function createTool(
           })
         }
         if (missingFocus) {
+          noteLocalValidationAttempt('missing_focus')
           return buildResult('not_applicable', {
             reason: 'missing_focus',
             failureText: `当前阶段（${phase}）要求提供非空 focus。未发送给顾问，本轮没有给出意见。`,
@@ -309,6 +317,7 @@ export function createTool(
               }),
             })
           }
+          if (agent?.session) noteLocalValidationAttempt('focus_too_long')
           return buildResult('not_applicable', {
             reason: 'focus_too_long',
             focusLimit,
@@ -318,6 +327,7 @@ export function createTool(
         }
       }
       if (config.secretPolicy === 'block' && focusText.length > 0 && scanHighConfidenceSecrets(focusText).length > 0) {
+        noteLocalValidationAttempt('focus_contains_sensitive_content')
         return buildResult('blocked_content', { reason: 'focus_contains_sensitive_content', route })
       }
       if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
@@ -691,7 +701,7 @@ export function createTool(
           if (dispatchTracked) return
           dispatchTracked = true
           if (protocol === 'solve') runtime.noteSolveDispatch?.(agent.session)
-          if (injectedNudge) nudgeFollowed = runtime.consumeStuckNudgeFollow?.(agent.session) === true
+          if (config.strategy === 'breakthrough') nudgeFollowed = runtime.consumeStuckNudgeFollow?.(agent.session) === true
         }
 
         const startedAt = Date.now()

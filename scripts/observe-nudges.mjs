@@ -29,6 +29,9 @@
  *   node scripts/observe-nudges.mjs                      # 读默认全局日志
  *   node scripts/observe-nudges.mjs --log <path>          # 读指定日志（只读）
  *   node scripts/observe-nudges.mjs --json out.json       # 额外写 JSON 摘要
+ *
+ * v2 断点：带 stuckNudgeVersion=stuck-nudge-v2 的回合与 stuck-event 记录不进入本脚本的
+ * 旧观察队列，避免旧口径与新机制数据混合统计。
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -94,7 +97,8 @@ export function summarizeObservation(records, options = {}) {
   // 会话级覆盖（含关闭回合与开/策略/model pin）不属于冻结的全局观察队列；
   // 主队列宁可少算也不把改变后暴露概率的轮次混进预注册分母。
   const scopeExcluded = r => r?.sessionScope === true
-  const excluded = r => prefixExcluded(r) || scopeExcluded(r)
+  const versionExcluded = r => r?.stuckNudgeVersion === 'stuck-nudge-v2' || r?.mechanismVersion === 'stuck-nudge-v2'
+  const excluded = r => prefixExcluded(r) || scopeExcluded(r) || versionExcluded(r)
 
   const excludedSessions = new Map() // sessionId -> { records, kinds, firstTs, lastTs, prefix }
   const excludedKinds = emptyKindCounts()
@@ -124,6 +128,7 @@ export function summarizeObservation(records, options = {}) {
   const sinceT0All = list.filter(r => Number.isFinite(r?.ts) && r.ts >= t0)
   const excludedSinceT0 = sinceT0All.filter(prefixExcluded)
   const scopeExcludedSinceT0 = sinceT0All.filter(scopeExcluded)
+  const versionExcludedSinceT0 = sinceT0All.filter(versionExcluded)
   const kept = sinceT0All.filter(r => !excluded(r))
   const keptKinds = emptyKindCounts()
   for (const r of kept) countKind(keptKinds, r.kind)
@@ -194,6 +199,7 @@ export function summarizeObservation(records, options = {}) {
       recordsBeforeExclusion: sinceT0All.length,
       excludedByList: excludedSinceT0.length,
       excludedBySessionScope: scopeExcludedSinceT0.length,
+      excludedByVersion: versionExcludedSinceT0.length,
       records: kept.length,
       kinds: keptKinds,
       turns: turns.length,

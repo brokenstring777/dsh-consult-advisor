@@ -19,73 +19,38 @@ function start(rt, session, turn) {
   rt.recordSessionEvent(session, { type: 'turn/start', data: { turn } }, 100)
 }
 
-test('触发修复：提醒文案恢复直接行动指引，且同签名未响应时冷却 4 步后允许再次提醒', () => {
+test('L0 文案与阶梯：4/8 步升级，重复求值幂等，L2 后不再提醒', () => {
   const failure = stuckNudge({ reasons: [{ kind: 'consecutive_errors', count: 3 }] })
-  assert.match(failure, /Repeating the same failing action is unlikely to resolve this/)
-  assert.match(failure, /strongly recommend calling `consult_advisor` now/)
-  assert.match(failure, /non-binding/)
+  assert.match(failure, /The last 3 tool calls failed in a row\./)
+  assert.match(failure, /I recommend calling `consult_advisor` now/)
+  assert.match(failure, /This reminder does not call the tool; the next step is yours\./)
+  assert.doesNotMatch(failure, /\bmust\b|\brequired\b/i)
   assert.match(mainModelSection('breakthrough'), /treat it as a direct cue/)
 
   const rt = createRuntime()
-  const session = { id: 'repeat-cooldown' }
-  const candidate = Object.freeze({ reasons: [{ kind: 'consecutive_errors', count: 2 }] })
-  start(rt, session, 1)
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), true)
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, '同一步重复渲染不得重复计数')
-  const step = () => rt.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
-  for (let i = 0; i < 3; i += 1) {
-    step()
-    assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, `冷却第 ${i + 1} 步仍应静默`)
-  }
-  step()
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), true, '4 步仍未响应应重发提醒')
-  assert.equal(rt.consumeStuckNudgeFollow(session), true)
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, '已跟随后的同签名不得再次提醒')
-  assert.equal(rt.sessionStatusOf('repeat-cooldown').nudgeInjected, 2)
-})
-
-test('提醒上限：同签名最多 2 次（首次+一次重提醒），第 3 次即使冷却到期也不再发', () => {
-  const rt = createRuntime()
-  const session = { id: 'cap-same-signature' }
+  const session = { id: 'ladder-cooldown' }
   const candidate = Object.freeze({ reasons: [{ kind: 'consecutive_errors', count: 2 }] })
   start(rt, session, 1)
   const step = () => rt.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
   assert.equal(rt.noteStuckNudgeInjected(session, candidate), true)
+  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, '同一事件同一级只实注一次')
   for (let i = 0; i < 4; i += 1) step()
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), true, '4 步冷却后允许唯一一次重提醒')
+  assert.equal(rt.noteStuckNudgeInjected(session, candidate), true, 'L0 后 4 步升级 L1')
+  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, 'L1 同一步重复求值不得重注')
   for (let i = 0; i < 4; i += 1) step()
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, '同签名最多 2 次，不因再次冷却到期而重发')
+  assert.equal(rt.noteStuckNudgeInjected(session, candidate), true, 'L0 后累计 8 步升级 L2')
   for (let i = 0; i < 8; i += 1) step()
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false)
-  assert.equal(rt.sessionStatusOf('cap-same-signature').nudgeInjected, 2)
+  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, 'L2 后本事件不再提醒')
+  assert.equal(rt.sessionStatusOf('ladder-cooldown').nudgeInjected, 3)
 })
 
-test('提醒上限：单回合所有签名合计最多 3 次，签名变化/切回不能绕过', () => {
+test('回合上限：同一回合所有事件合计最多 3 条，新回合再重置', () => {
   const rt = createRuntime()
   const session = { id: 'cap-turn-total' }
-  const a = Object.freeze({ reasons: [{ kind: 'consecutive_errors', count: 2 }] })
-  const b = Object.freeze({ reasons: [{ kind: 'test_failures', count: 2 }] })
-  const c = Object.freeze({ reasons: [{ kind: 'consecutive_errors', count: 4 }, { kind: 'test_failures', count: 2 }] })
   start(rt, session, 1)
-  const step = () => rt.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
-  assert.equal(rt.noteStuckNudgeInjected(session, a), true)
-  assert.equal(rt.noteStuckNudgeInjected(session, b), true, '不同签名可各计一次')
-  for (let i = 0; i < 4; i += 1) step()
-  assert.equal(rt.noteStuckNudgeInjected(session, a), true, '切回 A 且满足 A 的 4 步冷却，允许 A 的第 2 次')
-  assert.equal(rt.noteStuckNudgeInjected(session, c), false, '单回合合计已达 3 次，任意新签名必须拒绝')
-  for (let i = 0; i < 8; i += 1) step()
-  assert.equal(rt.noteStuckNudgeInjected(session, b), false, 'B 即使冷却到期也受总上限 3 次约束')
-  assert.equal(rt.sessionStatusOf('cap-turn-total').nudgeInjected, 3)
-  start(rt, session, 2)
-  assert.equal(rt.noteStuckNudgeInjected(session, a), true, '新回合重置单回合预算')
-})
-
-test('恢复停止：失败信号恢复后冷却到期也不重发；重新出现卡住条件才可再次提醒', () => {
-  const rt = createRuntime()
-  const session = { id: 'recovery-stop' }
   const emit = (type, data) => rt.recordSessionEvent(session, { type, data }, 100)
-  const call = (i, name = 'read') => emit('tool/call', { turn: 1, step: i, callId: `c${i}`, name, arguments: JSON.stringify({ file_path: `f${i}.js` }) })
-  const result = (i, isError) => emit('tool/result', {
+  const call = (i, isError = true) => emit('tool/call', { turn: 1, step: i, callId: `c${i}`, name: 'read', arguments: JSON.stringify({ file_path: `f${i}.js` }) })
+  const result = (i, isError = true) => emit('tool/result', {
     turn: 1,
     step: i,
     message: {
@@ -97,37 +62,23 @@ test('恢复停止：失败信号恢复后冷却到期也不重发；重新出�
   })
   const maybeInject = () => {
     const stuck = rt.stuckStateOf(session)
-    return stuck !== null && stuck !== undefined ? rt.noteStuckNudgeInjected(session, stuck) : false
+    if (!stuck) return false
+    return rt.noteStuckNudgeInjected(session, stuck) === true && stuckNudge(stuck) !== ''
   }
-  start(rt, session, 1)
-  for (let i = 1; i <= 2; i += 1) { call(i); result(i, true) }
-  assert.ok(rt.stuckStateOf(session), '连续错误应触发卡住候选')
-  assert.equal(maybeInject(), true)
-  // 先推进 3 步（冷却未到），恢复成功后再走到第 4 步：到期但卡住条件不成立，不得重发
-  for (let i = 0; i < 3; i += 1) emit('step/end', { turn: 1, step: i })
-  call(3); result(3, false)
-  assert.equal(rt.stuckStateOf(session), null, '成功后失败信号恢复')
-  emit('step/end', { turn: 1, step: 3 })
-  assert.equal(maybeInject(), false, '冷却到期但卡住条件已不成立，不得到期必发')
-  // 同回合再次失败（仍在 4 步冷却外）才允许第二次提醒
-  for (let i = 4; i <= 5; i += 1) { call(i); result(i, true) }
-  assert.equal(maybeInject(), true)
-  emit('step/end', { turn: 1, step: 6 })
-  call(7); result(7, false)
-  assert.equal(maybeInject(), false)
-})
-
-test('follow 后锁死：已跟随签名即使恢复后同回合再失败也不重发', () => {
-  const rt = createRuntime()
-  const session = { id: 'follow-lock' }
-  const candidate = Object.freeze({ reasons: [{ kind: 'consecutive_errors', count: 2 }] })
-  start(rt, session, 1)
-  const step = () => rt.recordSessionEvent(session, { type: 'step/end', data: {} }, 100)
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), true)
-  assert.equal(rt.consumeStuckNudgeFollow(session), true)
-  for (let i = 0; i < 8; i += 1) step()
-  assert.equal(rt.noteStuckNudgeInjected(session, candidate), false, 'follow 后同签名锁死')
-  assert.equal(rt.sessionStatusOf('follow-lock').nudgeInjected, 1)
+  for (let episode = 0; episode < 4; episode += 1) {
+    const base = episode * 3
+    call(base + 1); result(base + 1, true)
+    call(base + 2); result(base + 2, true)
+    if (episode < 3) assert.equal(maybeInject(), true, `第 ${episode + 1} 个事件首次实注`)
+    else assert.equal(maybeInject(), false, '回合预算耗尽后新事件不实注')
+    call(base + 3); result(base + 3, false)
+    rt.stuckStateOf(session)
+  }
+  assert.equal(rt.sessionStatusOf('cap-turn-total').nudgeInjected, 3)
+  start(rt, session, 2)
+  call(100); result(100, true)
+  call(101); result(101, true)
+  assert.equal(maybeInject(), true, '新回合重置单回合预算')
 })
 
 test('触发可见性与配置冲突：status 显示生效组合、无兜底警告、实际路由与冲突警告、近 N 回合计数', () => {

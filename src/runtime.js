@@ -4,6 +4,7 @@
  * 这里只放"必须活过单次工具调用"的状态；会话内容一律从会话日志现取。
  */
 
+import { createHash } from 'node:crypto'
 import { MainUsageFolder } from './main-usage.js'
 import { unwrapToolCall } from './conversation.js'
 import { createSessionStuckTracker } from './stuck-detector.js'
@@ -30,21 +31,63 @@ function newTurnCounters() {
   }
 }
 
-// 一次连续失败只提示一次。计数继续增长或附带工作量变化，不是新故障。
-function failureSignal(stuck) {
-  return stuck?.reasons?.filter(r => r.count >= 2 && (r.kind === 'consecutive_errors' || r.kind === 'test_failures'))
-    .map(r => r.kind).sort().join('|') || ''
-}
+// stuck-nudge-v2：新观察断点。以下阈值均为试点初值（内部常量，不新增配置项）。
+export const STUCK_NUDGE_MECHANISM_VERSION = 'stuck-nudge-v2'
+export const STUCK_NUDGE_L1_STEPS = 4
+export const STUCK_NUDGE_L2_STEPS = 8
+export const STUCK_NUDGE_MAX_PER_EVENT = 3
+export const STUCK_NUDGE_MAX_PER_TURN = 3
+const STUCK_NUDGE_L2_AFTER_L1_STEPS = STUCK_NUDGE_L2_STEPS - STUCK_NUDGE_L1_STEPS
+const freshStuckNudgeState = () => ({
+  events: [],
+  activeId: null,
+  nextId: 1,
+  injected: 0,
+  firstEventId: null,
+  suppressed: false,
+})
+const sha256Hex = value => createHash('sha256').update(String(value)).digest('hex')
+const isHexHash = value => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)
 
-// 卡住提醒的内部强度上限（不新增配置项）：同一签名首次 + 冷却 4 步后至多重提醒一次，
-// 单回合所有签名合计至多 3 次，避免签名变化绕过单签名上限或无限催促。
-export const NUDGE_MAX_PER_SIGNATURE = 2
-export const NUDGE_MAX_PER_TURN = 3
-export const NUDGE_REPEAT_COOLDOWN_STEPS = 4
-const freshNudgeBudget = () => ({ total: 0, bySignature: {} })
-const nudgeSignatureKey = signature => (
-  typeof signature === 'string' && signature !== '' ? signature : JSON.stringify(signature ?? null)
-)
+/**
+ * 把检测器候选拆成首版只接线的 A/B 信号；tool_calls、stagnation 与读写混合 churn 一律不触发提醒。
+ * @param {object|null|undefined} stuck 检测器候选。
+ */
+function analyzeStuckNudgeSignals(stuck) {
+  const reasons = Array.isArray(stuck?.reasons) ? stuck.reasons : []
+  let consecutiveErrors = 0
+  let testFailures = 0
+  const files = []
+  const repeats = []
+  for (const reason of reasons) {
+    if (reason?.kind === 'consecutive_errors' && Number.isSafeInteger(reason.count) && reason.count >= 2) {
+      consecutiveErrors = Math.max(consecutiveErrors, reason.count)
+    } else if (reason?.kind === 'test_failures' && Number.isSafeInteger(reason.count) && reason.count >= 2) {
+      testFailures = Math.max(testFailures, reason.count)
+    } else if (reason?.kind === 'file_churn') {
+      const writes = Number.isSafeInteger(reason.writes) ? reason.writes : 0
+      const writeSteps = Number.isSafeInteger(reason.writeSteps) ? reason.writeSteps : 0
+      if (writes >= 3 && writeSteps >= 3 && typeof reason.file === 'string' && reason.file.trim() !== '') {
+        files.push(reason)
+      }
+    } else if (reason?.kind === 'repeat_call' || reason?.kind === 'repeated_call') {
+      if (Number.isSafeInteger(reason.count) && reason.count >= 3) repeats.push(reason)
+    }
+  }
+  const types = []
+  if (consecutiveErrors > 0 || testFailures > 0) types.push('A')
+  if (files.length > 0 || repeats.length > 0) types.push('B')
+  const signalKinds = []
+  if (consecutiveErrors > 0) signalKinds.push('consecutive_errors')
+  if (testFailures > 0) signalKinds.push('test_failures')
+  if (files.length > 0) signalKinds.push('file_write_churn')
+  if (repeats.length > 0) signalKinds.push('repeat_call')
+  const evidenceHashes = [
+    ...files.map(reason => reason.hash),
+    ...repeats.map(reason => reason.hash),
+  ].filter(isHexHash)
+  return { eligible: types.length > 0, types, signalKinds, evidenceHashes }
+}
 
 /**
  * 阶段超时的标记错误。用它把"超时"和"被取消"区分开。
@@ -162,10 +205,12 @@ function newSessionState(now) {
     // 按 (人工请求代次, 材料/工作版本, 候选答版本, 阶段/协议, 可见范围) 记录的完整覆盖快照。
     consultCoverage: null,
     reviewCoverage: null,
-    // 实注 nudge 观测：仅在系统上下文实际返回非空提醒文本时置 active，避免靠 stuck 信号反推。
+    // stuck-nudge-v2 事件状态机：事件只在提醒实际注入时创建；候选与重复求值不消耗预算。
+    stuckNudge: freshStuckNudgeState(),
+    // 实注 nudge 观测（旧接口保留）：仅在系统上下文实际返回非空提醒文本时置 active，避免靠 stuck 信号反推。
     nudgeState: { active: false },
-    // 单回合提醒预算：跨恢复/签名切换保留，仅在新 turn/新人工输入时清零。
-    nudgeBudget: freshNudgeBudget(),
+    // 旧 budget 字段保留为只读兼容形状；新上限由 stuckNudge 事件状态统一执行。
+    nudgeBudget: { total: 0, bySignature: {} },
     // 本轮分母计数（含零调用回合），在 turn/end 落盘后清零。
     turnCounters: newTurnCounters(),
     // 失败提示去重：同一任务、同一原因只第一次算「首次可见」，其余合并成计数。
@@ -521,6 +566,146 @@ export function createRuntime(options = {}) {
       totalTokens: stat?.totalTokens ?? 0,
     }
   }
+  const activeStuckEvent = current => {
+    const id = current?.stuckNudge?.activeId
+    if (id === null || id === undefined) return null
+    const event = current.stuckNudge.events.find(item => item.id === id)
+    if (!event || event.ended) {
+      current.stuckNudge.activeId = null
+      return null
+    }
+    return event
+  }
+  const mergeStuckEventSignals = (event, info) => {
+    if (!event || !info?.eligible) return
+    event.legacySynthetic = false
+    for (const type of info.types) {
+      if (type !== event.firstType && !event.addedTypes.includes(type)) event.addedTypes.push(type)
+    }
+    event.type = event.addedTypes.length > 0 ? 'AB' : event.firstType
+    for (const kind of info.signalKinds) {
+      if (!event.signalKinds.includes(kind)) event.signalKinds.push(kind)
+    }
+    for (const hash of info.evidenceHashes) event.evidenceHashes.add(hash)
+  }
+  const closeStuckEvent = (current, event, reason) => {
+    if (!event) return
+    if (!event.ended) {
+      event.ended = true
+      event.endReason = reason
+      event.censorReason = reason === 'consult_dispatched' ? 'none' : reason
+      if (current.stuckNudge.activeId === event.id) current.stuckNudge.activeId = null
+      current.nudgeState = { active: false }
+    }
+    if (reason === 'consult_dispatched' || reason === 'budget_exhausted') current.stuckNudge.suppressed = true
+    if (reason === 'signal_disappeared' || reason === 'verification_recovered') current.stuckNudge.suppressed = false
+  }
+  const resetStuckNudgeState = current => {
+    current.stuckNudge = freshStuckNudgeState()
+    current.nudgeState = { active: false }
+    current.nudgeBudget = { total: 0, bySignature: {} }
+  }
+  const resetStuckNudgeTaskState = current => {
+    // 同一 turn 内换任务只结束当前事件/活跃引用；回合预算与独立样本标记保留到 turn/start。
+    current.stuckNudge.events = []
+    current.stuckNudge.activeId = null
+    current.stuckNudge.suppressed = false
+    current.nudgeState = { active: false }
+    current.nudgeBudget = { total: current.stuckNudge.injected, bySignature: {} }
+  }
+  const markStuckEventDispatched = (current, event) => {
+    if (!event || event.advisorDispatched) return
+    const step = current.turnCounters?.totalSteps ?? 0
+    const elapsed = Math.max(0, step - event.firstInjectedStep)
+    event.advisorDispatched = true
+    event.dispatchStep = step
+    event.f3 = elapsed <= 3
+    event.e8 = elapsed <= 8
+    event.lateFollow = elapsed > 8
+    closeStuckEvent(current, event, 'consult_dispatched')
+  }
+  const pendingStuckDispatchEvent = current => {
+    const events = current?.stuckNudge?.events ?? []
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].advisorDispatched && events[i].usableAdvice === null) return events[i]
+    }
+    return null
+  }
+  const markStuckDispatchForCall = current => {
+    const pending = pendingStuckDispatchEvent(current)
+    if (pending) return pending
+    const active = activeStuckEvent(current)
+    if (active && active.reminderCount > 0) {
+      markStuckEventDispatched(current, active)
+      return active
+    }
+    const events = current?.stuckNudge?.events ?? []
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]
+      if (!event.advisorDispatched && event.turn === current.turn && event.humanGeneration === (current.humanGeneration ?? 0)) {
+        markStuckEventDispatched(current, event)
+        return event
+      }
+    }
+    return null
+  }
+  const closeCurrentStuckEvent = (current, reason) => {
+    const active = activeStuckEvent(current)
+    if (!active) return
+    let actual = reason
+    if (reason === 'signal_disappeared') {
+      const recovered = (current.stuck.recoveryCount?.() ?? 0) > active.recoveryEpoch
+      actual = recovered ? 'verification_recovered' : 'signal_disappeared'
+    }
+    closeStuckEvent(current, active, actual)
+  }
+  const flushStuckEventLogs = (current, sessionId) => {
+    const events = current?.stuckNudge?.events ?? []
+    const sessionHash = typeof sessionId === 'string' && sessionId !== '' ? sha256Hex(sessionId) : undefined
+    for (const event of events) {
+      if (event.logged) continue
+      const record = {
+        mechanismVersion: STUCK_NUDGE_MECHANISM_VERSION,
+        ...(sessionHash === undefined ? {} : { sessionHash }),
+        eventId: event.id,
+        ...(event.turn === undefined ? {} : { turn: event.turn }),
+        humanGeneration: event.humanGeneration,
+        strategyEpoch: event.strategyEpoch,
+        type: event.type,
+        firstType: event.firstType,
+        addedTypes: [...event.addedTypes],
+        signalKinds: [...event.signalKinds],
+        firstInjectedStep: event.firstInjectedStep,
+        reminderSteps: { ...event.reminderSteps },
+        independentSample: event.independentSample === true,
+        attempts: event.attempts,
+        advisorDispatched: event.advisorDispatched === true,
+        ...(event.dispatchStep === null ? {} : { dispatchStep: event.dispatchStep }),
+        f3: event.f3 === true,
+        e8: event.e8 === true,
+        lateFollow: event.lateFollow === true,
+        usableAdvice: event.usableAdvice === true,
+        userPrompted: 'unknown',
+        censorReason: event.censorReason ?? 'turn_ended',
+        evidenceHashes: [...event.evidenceHashes],
+      }
+      insights?.recordStuckEvent?.(record)
+      event.logged = true
+    }
+  }
+  const refreshStuckSignals = current => {
+    const active = activeStuckEvent(current)
+    const signal = current.stuck.evaluate()
+    const info = analyzeStuckNudgeSignals(signal)
+    if (active) {
+      if (info.eligible) mergeStuckEventSignals(active, info)
+      else if (active.legacySynthetic !== true) {
+        const recovered = (current.stuck.recoveryCount?.() ?? 0) > active.recoveryEpoch
+        closeStuckEvent(current, active, recovered ? 'verification_recovered' : 'signal_disappeared')
+      }
+    }
+    if (!info.eligible) current.stuckNudge.suppressed = false
+  }
   const runtime = {
     recordSessionEvent(session, event, maxEvents) {
       if (session === null || session === undefined || typeof session !== 'object') return
@@ -543,6 +728,8 @@ export function createRuntime(options = {}) {
       }
       rememberSession(sessionId, current)
       if (event.type === 'turn/start') {
+        closeCurrentStuckEvent(current, 'turn_ended')
+        flushStuckEventLogs(current, sessionId)
         if (event.data?.turn !== undefined) current.turn = event.data.turn
         // 新一轮的调度窗口从零开始：上一轮累计的巡检步数与活动基线不带进本轮首步，
         // 否则新一轮第一步就可能拿旧任务的增量去巡检（B6）。
@@ -550,8 +737,7 @@ export function createRuntime(options = {}) {
         current.stepsSinceProactive = 0
         current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
         current.turnCounters = newTurnCounters()
-        current.nudgeState = { active: false }
-        current.nudgeBudget = freshNudgeBudget()
+        resetStuckNudgeState(current)
       } else if (event.type === 'step/end') {
         current.stepsSinceProactive += 1
         current.turnCounters.totalSteps += 1
@@ -604,8 +790,9 @@ export function createRuntime(options = {}) {
           // 新任务：失败提示冷却、「用户不发」标记与实注 nudge 均归零。
           current.failureNotice = { task: '', kind: '', count: 0 }
           current.declined = { task: '', channel: '', reason: '' }
-          current.nudgeState = { active: false }
-          current.nudgeBudget = freshNudgeBudget()
+          closeCurrentStuckEvent(current, 'user_message')
+          flushStuckEventLogs(current, sessionId)
+          resetStuckNudgeTaskState(current)
         } else if (kind === 'plugin:consult-advisor') {
           // 插件注入的 notice 不是人工输入，不重置工作计数（否则防环会失效）。
           current.stepsSinceProactive = 0
@@ -723,6 +910,12 @@ export function createRuntime(options = {}) {
         }
       }
       current.stuck.observeEvent(event)
+      if (event.type === 'turn/end') {
+        closeCurrentStuckEvent(current, 'turn_ended')
+        flushStuckEventLogs(current, sessionId)
+      } else if ((event.type === 'tool/result' || event.type === 'step/end') && (current.stuckNudge.activeId !== null || current.stuckNudge.suppressed)) {
+        refreshStuckSignals(current)
+      }
       current.events.push(event)
       if (Number.isSafeInteger(maxEvents) && maxEvents > 0 && current.events.length > maxEvents) {
         current.overflow = true
@@ -797,8 +990,47 @@ export function createRuntime(options = {}) {
     stuckStateOf(session, config) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
       const signal = current?.stuck.evaluate(config) ?? null
-      if (current?.nudgeState.signature && !failureSignal(signal)) current.nudgeState = { active: false }
-      return signal
+      if (!current) return signal
+      const info = analyzeStuckNudgeSignals(signal)
+      let active = activeStuckEvent(current)
+      if (active && !info.eligible && active.legacySynthetic !== true) {
+        closeCurrentStuckEvent(current, 'signal_disappeared')
+        active = null
+      }
+      if (!info.eligible) {
+        current.stuckNudge.suppressed = false
+        return signal
+      }
+      if (active) {
+        mergeStuckEventSignals(active, info)
+      } else if (current.stuckNudge.suppressed) {
+        return { ...signal, nudge: { eligible: false, level: null, reason: 'suppressed', stepsSinceFirst: 0, eventId: null } }
+      }
+      const totalSteps = current.turnCounters?.totalSteps ?? 0
+      if (!active) {
+        if (current.stuckNudge.injected >= STUCK_NUDGE_MAX_PER_TURN) {
+          return { ...signal, nudge: { eligible: false, level: null, reason: 'turn_budget', stepsSinceFirst: 0, eventId: null } }
+        }
+        return { ...signal, nudge: { eligible: true, level: 'L0', stepsSinceFirst: 0, eventId: null } }
+      }
+      const elapsed = Math.max(0, totalSteps - active.firstInjectedStep)
+      let level = null
+      if (active.reminderCount === 1 && elapsed >= STUCK_NUDGE_L1_STEPS) {
+        level = 'L1'
+      } else if (active.reminderCount === 2
+        && elapsed >= STUCK_NUDGE_L2_STEPS
+        && totalSteps - (active.reminderSteps.L1 ?? active.firstInjectedStep) >= STUCK_NUDGE_L2_AFTER_L1_STEPS) {
+        level = 'L2'
+      }
+      if (level !== null && current.stuckNudge.injected >= STUCK_NUDGE_MAX_PER_TURN) {
+        closeStuckEvent(current, active, 'budget_exhausted')
+        return { ...signal, nudge: { eligible: false, level: null, reason: 'budget_exhausted', stepsSinceFirst: elapsed, eventId: active.id } }
+      }
+      if (level === null || active.reminderCount >= STUCK_NUDGE_MAX_PER_EVENT) {
+        const reason = active.reminderCount >= STUCK_NUDGE_MAX_PER_EVENT ? 'event_budget' : 'waiting'
+        return { ...signal, nudge: { eligible: false, level: null, reason, stepsSinceFirst: elapsed, eventId: active.id } }
+      }
+      return { ...signal, nudge: { eligible: true, level, stepsSinceFirst: elapsed, eventId: active.id } }
     },
 
     /**
@@ -974,6 +1206,8 @@ export function createRuntime(options = {}) {
         current.stepsSinceProactive = 0
         current.proactiveConsecutiveFailures = 0
         current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
+        closeCurrentStuckEvent(current, 'strategy_changed')
+        flushStuckEventLogs(current, session?.id)
         current.stuck.reset()
         current.nudgeState = { active: false }
       }
@@ -1030,8 +1264,11 @@ export function createRuntime(options = {}) {
       current.stepsSinceProactive = 0
       current.lastProactiveActivity = (current.workTotal ?? 0) + (current.assistantMessageTotal ?? 0)
       if (!meta?.noticeOnly) {
+        const acted = markStuckDispatchForCall(current)
+        if (acted && acted.usableAdvice === null) acted.usableAdvice = true
         current.stuck.reset()
         current.nudgeState = { active: false }
+        current.stuckNudge.suppressed = false
       }
       // 恢复后清冷却：顾问真的答上来了，之前的失败提示不再压着同一原因的后续失败。
       current.failureNotice = { task: '', kind: '', count: 0 }
@@ -1042,35 +1279,125 @@ export function createRuntime(options = {}) {
      * @param {object} session 会话对象。
      */
     noteStuckNudgeInjected(session, stuck = undefined) {
-      if (session === null || session === undefined || typeof session !== 'object') return
+      if (session === null || session === undefined || typeof session !== 'object') return false
       let current = sessionLogs.get(session)
       if (!current) {
         current = newSessionState(now)
         sessionLogs.set(session, current)
       }
       rememberSession(session.id, current)
-      const signature = failureSignal(stuck) || stuck
-      const signatureKey = nudgeSignatureKey(signature)
-      const emittedAtStep = current.turnCounters?.totalSteps ?? 0
-      if (!current.nudgeBudget) current.nudgeBudget = freshNudgeBudget()
-      const budget = current.nudgeBudget
-      const entry = budget.bySignature[signatureKey] ?? (budget.bySignature[signatureKey] = { count: 0, lastStep: emittedAtStep, locked: false })
-      // 单回合总上限先于任何签名分支，防止通过切换签名反复催促。
-      if (budget.total >= NUDGE_MAX_PER_TURN) return false
-      // follow 后同签名锁死（哪怕之后恢复再复发，本回合不再为该签名催促）。
-      if (entry.locked === true) return false
-      // 同签名最多首次 + 冷却后重提醒一次。
-      if (entry.count >= NUDGE_MAX_PER_SIGNATURE) return false
-      // 冷却只约束同一段活跃卡住内的重提醒；失败信号恢复后重新卡住属于新一段，
-      // 仍受同签名每回合最多 2 次与全回合最多 3 次约束。到期只是允许条件，
-      // 仍须调用方确认卡住条件成立才会走到这里。
-      const sameActiveEpisode = current.nudgeState.active === true && current.nudgeState.signature === signature
-      if (sameActiveEpisode && entry.count > 0 && emittedAtStep - entry.lastStep < NUDGE_REPEAT_COOLDOWN_STEPS) return false
-      entry.count += 1
-      entry.lastStep = emittedAtStep
-      budget.total += 1
-      current.nudgeState = { signature, active: true, emittedAtStep }
+      if (!current.turnCounters) current.turnCounters = newTurnCounters()
+      if (!current.stuckNudge) current.stuckNudge = freshStuckNudgeState()
+      const info = analyzeStuckNudgeSignals(stuck)
+      const plan = stuck?.nudge && typeof stuck.nudge === 'object' ? stuck.nudge : null
+      const legacySynthetic = plan === null && (
+        stuck === undefined || stuck === null || !Array.isArray(stuck.reasons) || stuck.reasons.length === 0
+      )
+      if (plan?.eligible === false) return false
+      const totalSteps = current.turnCounters.totalSteps ?? 0
+      let active = activeStuckEvent(current)
+      let level = typeof plan?.level === 'string' ? plan.level : ''
+      if (active) {
+        if (level === '') {
+          const elapsed = Math.max(0, totalSteps - active.firstInjectedStep)
+          if (active.reminderCount === 1 && elapsed >= STUCK_NUDGE_L1_STEPS) level = 'L1'
+          else if (active.reminderCount === 2
+            && elapsed >= STUCK_NUDGE_L2_STEPS
+            && totalSteps - (active.reminderSteps.L1 ?? active.firstInjectedStep) >= STUCK_NUDGE_L2_AFTER_L1_STEPS) level = 'L2'
+          else return false
+        }
+        if (level !== 'L1' && level !== 'L2') return false
+        if (active.reminderSteps[level] !== undefined) return false
+        const elapsed = Math.max(0, totalSteps - active.firstInjectedStep)
+        if (level === 'L1' && (active.reminderCount !== 1 || elapsed < STUCK_NUDGE_L1_STEPS)) return false
+        if (level === 'L2' && (active.reminderCount !== 2
+          || elapsed < STUCK_NUDGE_L2_STEPS
+          || totalSteps - (active.reminderSteps.L1 ?? active.firstInjectedStep) < STUCK_NUDGE_L2_AFTER_L1_STEPS)) return false
+      } else {
+        if (level === '') level = 'L0'
+        if (level !== 'L0') return false
+        if (current.stuckNudge.suppressed) return false
+        if (!info.eligible && !legacySynthetic) return false
+      }
+      if (current.stuckNudge.injected >= STUCK_NUDGE_MAX_PER_TURN) return false
+      if (!active) {
+        const firstType = info.types[0] ?? 'A'
+        const addedTypes = info.types.slice(1)
+        active = {
+          id: current.stuckNudge.nextId++,
+          turn: current.turn,
+          humanGeneration: current.humanGeneration ?? 0,
+          strategyEpoch: current.strategyEpoch ?? 0,
+          type: addedTypes.length > 0 ? 'AB' : firstType,
+          firstType,
+          addedTypes,
+          signalKinds: [...info.signalKinds],
+          evidenceHashes: new Set(info.evidenceHashes),
+          firstInjectedStep: totalSteps,
+          reminderSteps: {},
+          reminderCount: 0,
+          independentSample: current.stuckNudge.firstEventId === null,
+          attempts: 0,
+          advisorDispatched: false,
+          dispatchStep: null,
+          f3: false,
+          e8: false,
+          lateFollow: false,
+          usableAdvice: null,
+          recoveryEpoch: current.stuck.recoveryCount?.() ?? 0,
+          legacySynthetic: legacySynthetic && !info.eligible,
+          ended: false,
+          endReason: null,
+          censorReason: null,
+          logged: false,
+        }
+        current.stuckNudge.events.push(active)
+        current.stuckNudge.activeId = active.id
+        if (current.stuckNudge.firstEventId === null) current.stuckNudge.firstEventId = active.id
+      } else if (info.eligible) {
+        mergeStuckEventSignals(active, info)
+      }
+      active.reminderSteps[level] = totalSteps
+      active.reminderCount += 1
+      current.stuckNudge.injected += 1
+      current.nudgeBudget = { total: current.stuckNudge.injected, bySignature: {} }
+      current.nudgeState = { active: true, signature: level, eventId: active.id, emittedAtStep: totalSteps }
       current.turnCounters.injected += 1
+      if (level === 'L2'
+        || active.reminderCount >= STUCK_NUDGE_MAX_PER_EVENT
+        || current.stuckNudge.injected >= STUCK_NUDGE_MAX_PER_TURN) {
+        closeStuckEvent(current, active, 'budget_exhausted')
+      }
+      return true
+    },
+
+    /**
+     * 记录一次本地校验拒绝的咨询尝试：只增加 attempt，不算跟随、不推进阶梯。
+     * @param {object} session 会话对象。
+     * @param {{strategy?: string, reason?: string}} [info] 调用元数据。
+     */
+    noteStuckNudgeAttempt(session, info = {}) {
+      if (session === null || session === undefined || typeof session !== 'object') return false
+      if (typeof info?.strategy === 'string' && info.strategy !== 'breakthrough') return false
+      const current = sessionLogs.get(session)
+      if (!current?.stuckNudge) return false
+      let target = activeStuckEvent(current)
+      if (!target) {
+        const events = current.stuckNudge.events ?? []
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          const event = events[i]
+          if (event.turn === current.turn
+            && event.humanGeneration === (current.humanGeneration ?? 0)
+            && event.reminderCount > 0
+            && !event.advisorDispatched
+            && event.endReason === 'budget_exhausted') {
+            target = event
+            break
+          }
+        }
+      }
+      if (!target || target.reminderCount <= 0) return false
+      target.attempts += 1
       return true
     },
 
@@ -1081,8 +1408,18 @@ export function createRuntime(options = {}) {
      */
     wasStuckNudgeInjected(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
-      if (!current?.nudgeState) return false
-      return current.nudgeState.active === true
+      if (!current?.stuckNudge) return false
+      if (activeStuckEvent(current)) return true
+      const events = current.stuckNudge.events ?? []
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const event = events[i]
+        if (event.turn === current.turn
+          && event.humanGeneration === (current.humanGeneration ?? 0)
+          && event.reminderCount > 0
+          && !event.advisorDispatched
+          && event.endReason === 'budget_exhausted') return true
+      }
+      return false
     },
 
     /** 仅在逻辑 solve 首次实际派发时取样，流式返回期间步数可能继续前进。 */
@@ -1098,13 +1435,26 @@ export function createRuntime(options = {}) {
      */
     consumeStuckNudgeFollow(session) {
       const current = session !== undefined && session !== null ? sessionLogs.get(session) : undefined
-      if (!current?.nudgeState) return false
-      if (!current.nudgeState.active) return false
-      const signatureKey = nudgeSignatureKey(current.nudgeState.signature)
-      const entry = current.nudgeBudget?.bySignature?.[signatureKey]
-      if (entry) entry.locked = true
+      if (!current?.stuckNudge) return false
+      let target = activeStuckEvent(current)
+      if (!target) {
+        const events = current.stuckNudge.events ?? []
+        for (let i = events.length - 1; i >= 0; i -= 1) {
+          const event = events[i]
+          if (event.turn === current.turn
+            && event.humanGeneration === (current.humanGeneration ?? 0)
+            && event.reminderCount > 0
+            && !event.advisorDispatched
+            && event.endReason === 'budget_exhausted') {
+            target = event
+            break
+          }
+        }
+      }
+      if (!target) return false
+      markStuckEventDispatched(current, target)
       current.turnCounters.followed += 1
-      current.nudgeState.active = false
+      current.nudgeState = { active: false }
       return true
     },
 
@@ -1136,6 +1486,8 @@ export function createRuntime(options = {}) {
       if (session === null || session === undefined || typeof session !== 'object') return false
       const current = sessionLogs.get(session)
       if (!current) return false
+      closeCurrentStuckEvent(current, 'turn_ended')
+      flushStuckEventLogs(current, session.id)
       const counters = current.turnCounters ?? newTurnCounters()
       const strategy = meta.strategy || current.lastStrategy || undefined
       const shadow = strategy === 'breakthrough' ? current.stuck.shadowSnapshot() : undefined
@@ -1155,6 +1507,9 @@ export function createRuntime(options = {}) {
         turn: current.turn,
         humanGeneration: current.humanGeneration ?? 0,
         strategy,
+        ...(strategy === 'breakthrough' || counters.injected > 0
+          ? { stuckNudgeVersion: STUCK_NUDGE_MECHANISM_VERSION }
+          : {}),
         ...(meta.sessionScope === true ? { sessionScope: true } : {}),
         strategyEpoch: current.strategyEpoch ?? 0,
         calls: counters.calls,
@@ -1375,6 +1730,11 @@ export function createRuntime(options = {}) {
           // 多批各块只计费用，时机与提醒跟进按逻辑会诊计一次。跨轮迟到的结果不认领本轮提醒。
           const sameTurn = entry.turn === undefined || entry.turn === state.turn
           const sameTask = entry.humanGeneration === undefined || entry.humanGeneration === state.humanGeneration
+          if (!physicalOnly && sameTurn && sameTask && dispatched && effectiveChannel === 'tool'
+            && (entry.strategy === undefined || entry.strategy === 'breakthrough')) {
+            const event = pendingStuckDispatchEvent(state) ?? markStuckDispatchForCall(state)
+            if (event) event.usableAdvice = outcome === 'advice' || outcome === 'partial'
+          }
           if (!physicalOnly && sameTurn && sameTask && effectiveChannel === 'tool' && dispatched) {
             const counters = state.turnCounters
             // 兼容直接记账的调用方；工具走首发回调，返回时不重复计步。

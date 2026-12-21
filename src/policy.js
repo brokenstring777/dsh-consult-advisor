@@ -258,25 +258,91 @@ export function advisorBrevityHint(maxOutputTokens = 768, mode = 'review') {
   return `(Advisor: keep your response concise, under ${wordBudget} words, and cite only observed facts.)`
 }
 
-/**
- * 多信号「卡住」时的动态提醒（仅在难题突破模式下经 PromptContext 注入，不击穿系统提示前缀缓存）。
- * @param {{reasons?: Array<{kind: string, count?: number, file?: string, ops?: number, steps?: number, elapsedSeconds?: number, noProgressSteps?: number}>}|null|undefined} stuck 卡住状态快照。
- * @returns {string} 提醒文本；没有重复失败证据时返回空串。
- */
-export function stuckNudge(stuck) {
-  if (!Array.isArray(stuck?.reasons)) return ''
-  // 工具量、耗时和文件操作次数仅反映工作负荷，也不应让同一失败的提醒随之变化。
-  const parts = []
-  for (const reason of stuck.reasons) {
+const STUCK_NUDGE_L0_RECOMMENDATION = 'I recommend calling `consult_advisor` now (phase: "stuck", with a concise `focus` on the failure and the evidence you have so far). This reminder does not call the tool; the next step is yours.'
+const STUCK_NUDGE_L1_RECOMMENDATION = 'I recommend consulting `consult_advisor` before repeating the same pattern. You can continue without consulting.'
+
+function stuckEvidenceItems(stuck) {
+  const reasons = Array.isArray(stuck?.reasons) ? stuck.reasons : []
+  const items = []
+  let consecutiveErrors = 0
+  let testFailures = 0
+  for (const reason of reasons) {
     if (!Number.isSafeInteger(reason?.count) || reason.count < 2) continue
     if (reason.kind === 'consecutive_errors') {
-      parts.push(`The last ${reason.count} tool calls failed in a row.`)
+      consecutiveErrors = Math.max(consecutiveErrors, reason.count)
     } else if (reason.kind === 'test_failures') {
-      parts.push(`Self-tests/checks failed ${reason.count} times.`)
+      testFailures = Math.max(testFailures, reason.count)
     }
   }
-  if (parts.length === 0) return ''
-  return `[Advisor intervention: ${parts.join(' ')} Repeating the same failing action is unlikely to resolve this. We strongly recommend calling \`consult_advisor\` now (phase: "stuck" or "solve") with a short \`focus\` on the failure, what you already tried, and the exact evidence. Consultation is optional and non-binding; this reminder sends nothing by itself.]`
+  if (consecutiveErrors > 0) items.push(`The last ${consecutiveErrors} tool calls failed in a row.`)
+  if (testFailures > 0) items.push(`Self-tests/checks failed ${testFailures} times.`)
+  for (const reason of reasons) {
+    if (reason?.kind !== 'file_churn') continue
+    const writes = Number.isSafeInteger(reason.writes) ? reason.writes : 0
+    const writeSteps = Number.isSafeInteger(reason.writeSteps) ? reason.writeSteps : 0
+    const steps = writeSteps > 0 ? writeSteps : (Number.isSafeInteger(reason.steps) ? reason.steps : 0)
+    if (writes < 3 || steps < 3 || typeof reason.file !== 'string' || reason.file.trim() === '') continue
+    items.push(`File ${reason.file} has been written ${writes} times across ${steps} steps without an observed passing check.`)
+  }
+  for (const reason of reasons) {
+    const kind = reason?.kind
+    if (kind !== 'repeat_call' && kind !== 'repeated_call') continue
+    if (!Number.isSafeInteger(reason.count) || reason.count < 3) continue
+    items.push(`The same tool call with the same arguments returned the same result ${reason.count} times.`)
+  }
+  return items
+}
+
+function normalizeStuckLevel(value) {
+  if (value === 0 || value === '0' || value === 'L0') return 'L0'
+  if (value === 1 || value === '1' || value === 'L1') return 'L1'
+  if (value === 2 || value === '2' || value === 'L2') return 'L2'
+  return ''
+}
+
+/**
+ * 多信号「卡住」时的动态提醒（仅在难题突破模式下经 PromptContext 注入，不击穿系统提示前缀缓存）。
+ *
+ * L0 只认真实 A/B 信号；L1/L2 由 runtime 的活跃事件阶梯给出级别与已完成步数。
+ * 文案不判定原因质量，不阻断工具，也不替主模型调用顾问。
+ * @param {object|null|undefined} stuck 卡住候选（可带 runtime 计算的 `nudge` 计划）。
+ * @param {'L0'|'L1'|'L2'|0|1|2|{level?: string|number, steps?: number}} [levelOrOptions] 可选级别或参数。
+ * @returns {string} 提醒文本；没有相应机械证据时返回空串。
+ */
+export function stuckNudge(stuck, levelOrOptions = undefined, explicitSteps = undefined) {
+  if (!Array.isArray(stuck?.reasons)) return ''
+  const plan = stuck?.nudge && typeof stuck.nudge === 'object' ? stuck.nudge : undefined
+  if (plan?.eligible === false) return ''
+  const options = levelOrOptions && typeof levelOrOptions === 'object'
+    ? levelOrOptions
+    : { level: levelOrOptions }
+  const level = normalizeStuckLevel(
+    options.level
+      ?? options.reminderLevel
+      ?? plan?.level
+      ?? stuck?.level
+      ?? stuck?.reminderLevel
+      ?? stuck?.reminder?.level
+      ?? 'L0',
+  )
+  if (level === '') return ''
+  const items = stuckEvidenceItems(stuck)
+  if (items.length === 0) return ''
+  if (level === 'L0') {
+    return `[Advisor intervention: ${items.join(' ')} ${STUCK_NUDGE_L0_RECOMMENDATION}]`
+  }
+  const rawSteps = explicitSteps
+    ?? options.steps
+    ?? options.stepsSinceFirst
+    ?? plan?.stepsSinceFirst
+    ?? stuck?.stepsSinceFirst
+    ?? stuck?.steps
+    ?? stuck?.reminder?.stepsSinceFirst
+  const steps = Number.isSafeInteger(rawSteps) && rawSteps >= 0 ? rawSteps : (level === 'L2' ? 8 : 4)
+  if (level === 'L1') {
+    return `[Advisor intervention: Since the first reminder, ${steps} completed steps have passed. ${items.join(' ')} ${STUCK_NUDGE_L1_RECOMMENDATION}]`
+  }
+  return `[Advisor intervention: This event is still unresolved after ${steps} additional completed steps. Please choose the next step: call \`consult_advisor\` with the current evidence, or continue with one sentence naming a new observation and the next check that would distinguish the remaining hypotheses. You retain the choice; this reminder does not call a tool or block execution.]`
 }
 
 /**

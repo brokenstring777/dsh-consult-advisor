@@ -462,6 +462,7 @@ export function createInsights(deps) {
       ...entry?.turn === undefined ? {} : { turn: entry.turn },
       ...entry?.humanGeneration === undefined ? {} : { humanGeneration: entry.humanGeneration },
       ...entry?.strategy === undefined ? {} : { strategy: entry.strategy },
+      ...entry?.stuckNudgeVersion === undefined ? {} : { stuckNudgeVersion: entry.stuckNudgeVersion },
       ...(entry?.sessionScope === true ? { sessionScope: true } : {}),
       ...entry?.strategyEpoch === undefined ? {} : { strategyEpoch: entry.strategyEpoch },
       calls: entry?.calls ?? 0,
@@ -484,6 +485,22 @@ export function createInsights(deps) {
       shadowSignal: entry?.shadowSignal,
       declined: entry?.declined === true,
       skipReason: entry?.skipReason ?? 'none',
+      day: dayKey(now()),
+    })
+  }
+
+  /**
+   * 记录一个 stuck-nudge-v2 卡住事件（仅枚举、数字、布尔与哈希，正文不落盘）。
+   * @param {object} entry 事件摘要。
+   * @returns {boolean} 是否落盘。
+   */
+  const recordStuckEvent = entry => {
+    const config = readConfig() ?? {}
+    if (config.decisionLogEnabled === false) return false
+    if (entry === null || typeof entry !== 'object') return false
+    return decisionLog.writer().append({
+      ...entry,
+      kind: 'stuck-event',
       day: dayKey(now()),
     })
   }
@@ -616,6 +633,7 @@ export function createInsights(deps) {
     recordFallback,
     recordIgnore,
     recordTurnSummary,
+    recordStuckEvent,
     recentTurnStats,
     noteResponse,
     observeEvent,

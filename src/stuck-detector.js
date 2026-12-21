@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto'
 import { unwrapToolCall } from './conversation.js'
+import { classifyToolCall } from './delivery.js'
 
 const FILE_READ_TOOLS = new Set(['read', 'read_file', 'read_image'])
 const FILE_WRITE_TOOLS = new Set(['write', 'edit', 'write_file', 'edit_file', 'apply_patch'])
@@ -101,6 +102,28 @@ export function verificationOutcome(text, isError = false) {
 
 function digest(value) {
   return createHash('sha256').update(value).digest('hex')
+}
+
+// 试点初值（内部常量，不新增配置项）：B 类只接纯写入 churn 与同一非只读调用的稳定重复。
+export const STUCK_B_FILE_WRITE_COUNT = 3
+export const STUCK_B_FILE_WRITE_STEPS = 3
+export const STUCK_B_REPEAT_CALL_COUNT = 3
+const MAX_REPEAT_FINGERPRINTS = 256
+const QUERY_LIKE_TOOL_RE = /(?:^|_)(?:get|list|read|search|query|find|view|status|inspect|show|fetch|lookup|resolve|check|stat|count|describe|explain|capabilities|help|snapshot|info)(?:_|$)/i
+
+// 只把稳定参数序列化后送去哈希；原文不进入比较表或落盘事件。
+function stableJson(value, depth = 0) {
+  if (depth > 20) return '"[depth]"'
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
+  if (Array.isArray(value)) return `[${value.map(item => stableJson(item, depth + 1)).join(',')}]`
+  return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key], depth + 1)}`).join(',')}}`
+}
+
+function isNonReadOnlyRepeatCandidate(toolName, args) {
+  if (toolName === 'consult_advisor') return false
+  // 普通读取和 list/get/status/search 这类天然可重复查询不进入 B 类。
+  if (QUERY_LIKE_TOOL_RE.test(toolName)) return false
+  return classifyToolCall(toolName, args) !== 'readonly'
 }
 
 // 同数量也可能换了失败用例；以排序后的用例/错误标记为准，不把耗时和用例序号当变化。
@@ -321,6 +344,10 @@ export function createSessionStuckTracker(options = {}) {
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const callMeta = new Map()
   const fileStats = new Map()
+  const completedSteps = new Set()
+  /** 参数哈希 + 结果指纹 → 重复次数；表里只有哈希。 */
+  const repeatCounts = new Map()
+  let recoveryEpoch = 0
 
   let currentStep = 0
   let stepsSinceReset = 0
@@ -342,6 +369,8 @@ export function createSessionStuckTracker(options = {}) {
   function resetWindow(atMs = now()) {
     callMeta.clear()
     fileStats.clear()
+    completedSteps.clear()
+    repeatCounts.clear()
     stepsSinceReset = 0
     stepsSinceProgress = 0
     hasProgressInStep = false
@@ -382,6 +411,10 @@ export function createSessionStuckTracker(options = {}) {
     }
 
     if (event.type === 'step/end') {
+      const endedStep = typeof event.data?.step === 'number'
+        ? event.data.step
+        : (currentStep > 0 ? currentStep : stepsSinceReset + 1)
+      if (typeof endedStep === 'number') completedSteps.add(endedStep)
       stepsSinceReset += 1
       if (hasProgressInStep) stepsSinceProgress = 0
       else stepsSinceProgress += 1
@@ -425,6 +458,8 @@ export function createSessionStuckTracker(options = {}) {
             total: 0,
             readSignatures: new Set(),
             steps: new Set(),
+            bWrites: 0,
+            bWriteSteps: new Set(),
           }
           fileStats.set(op.key, entry)
         }
@@ -444,11 +479,15 @@ export function createSessionStuckTracker(options = {}) {
       }
 
       if (typeof data.callId === 'string') {
+        const repeatEligible = isNonReadOnlyRepeatCandidate(toolName, args)
         callMeta.set(data.callId, {
           name: toolName,
           fileOps,
           isCommand,
           isVerification,
+          step,
+          repeatEligible,
+          repeatArgsHash: repeatEligible ? digest(`${toolName}\0${stableJson(args)}`) : '',
           // 命令正文要留着：按验证器区分失败集合时要用（B7）。
           command,
           verifierKey: isVerification ? verifierKeyOf(command) : '',
@@ -475,6 +514,15 @@ export function createSessionStuckTracker(options = {}) {
       }
 
       const isError = message?.isError === true
+      if (meta?.repeatEligible) {
+        const resultFingerprint = digest(`${isError ? '1' : '0'}\0${resultTextOf(message).trim()}`)
+        const repeatKey = digest(`${meta.repeatArgsHash}\0${resultFingerprint}`)
+        if (!repeatCounts.has(repeatKey) && repeatCounts.size >= MAX_REPEAT_FINGERPRINTS) {
+          const oldest = repeatCounts.keys().next().value
+          if (oldest !== undefined) repeatCounts.delete(oldest)
+        }
+        repeatCounts.set(repeatKey, (repeatCounts.get(repeatKey) ?? 0) + 1)
+      }
       if (isError) {
         consecutiveErrors += 1
       } else if (message?.source?.kind === 'tool') {
@@ -499,11 +547,25 @@ export function createSessionStuckTracker(options = {}) {
           lastVerificationPassed = true
           hasProgressInStep = true
           lastProgressAt = atMs
+          recoveryEpoch += 1
+          // B 类只统计最近一次已识别验证通过之后的写入与重复调用。
+          for (const entry of fileStats.values()) {
+            entry.bWrites = 0
+            entry.bWriteSteps.clear()
+          }
+          repeatCounts.clear()
         }
       }
 
       if (!isError && meta && meta.fileOps.some(op => op.kind === 'write')) {
         lastVerificationPassed = false
+        for (const op of meta.fileOps) {
+          if (op.kind !== 'write') continue
+          const entry = fileStats.get(op.key)
+          if (!entry) continue
+          entry.bWrites += 1
+          entry.bWriteSteps.add(meta.step)
+        }
         // 首次/第二次写某文件视作推进；同一文件改到 3 次以上视作震荡，不再清零无进展步数。
         const nonChurnWrite = meta.fileOps.some(op => op.kind === 'write' && (fileStats.get(op.key)?.writes ?? 0) <= 2)
         if (nonChurnWrite) {
@@ -544,25 +606,37 @@ export function createSessionStuckTracker(options = {}) {
     }
 
     let worstFile = null
+    let bestWriteFile = null
     for (const entry of fileStats.values()) {
       const stepCount = entry.steps.size
       const writeChurn = entry.writes >= 3 && stepCount >= 3
       const mixedChurn = entry.total >= fileOpsThresh && entry.writes >= 2 && stepCount >= 3
       const readChurn = entry.total >= fileOpsThresh + 1 && stepCount >= 4
+      const writeSteps = [...entry.bWriteSteps].filter(step => completedSteps.has(step)).length
+      const bEligible = entry.bWrites >= STUCK_B_FILE_WRITE_COUNT && writeSteps >= STUCK_B_FILE_WRITE_STEPS
+      if (bEligible && (bestWriteFile === null || entry.bWrites > bestWriteFile.bWrites || (entry.bWrites === bestWriteFile.bWrites && entry.total > bestWriteFile.total))) {
+        bestWriteFile = { ...entry, writeSteps, bEligible }
+      }
       if (!writeChurn && !mixedChurn && !readChurn) continue
       if (worstFile === null || entry.total > worstFile.total || (entry.total === worstFile.total && entry.writes > worstFile.writes)) {
-        worstFile = entry
+        worstFile = { ...entry, writeSteps, bEligible }
       }
     }
-    if (!settledAfterPass && worstFile !== null) {
-      const tier = worstFile.total >= fileOpsThresh * 2 || worstFile.writes >= 5 ? 2 : 1
+    const chosenFile = bestWriteFile ?? worstFile
+    if (!settledAfterPass && chosenFile !== null) {
+      const tier = chosenFile.total >= fileOpsThresh * 2 || chosenFile.writes >= 5 ? 2 : 1
+      const fileHash = digest(chosenFile.display.toLowerCase())
       reasons.push({
         kind: 'file_churn',
-        file: worstFile.display,
-        ops: worstFile.total,
-        steps: worstFile.steps.size,
+        file: chosenFile.display,
+        hash: fileHash,
+        ops: chosenFile.total,
+        steps: chosenFile.steps.size,
+        writes: chosenFile.bWrites,
+        writeSteps: chosenFile.writeSteps,
+        pureWrite: chosenFile.bEligible === true,
       })
-      sigParts.push(`file_churn:${worstFile.display.toLowerCase()}:${tier}`)
+      sigParts.push(`file_churn:${fileHash}:${tier}:${chosenFile.bWrites}:${chosenFile.writeSteps}`)
     }
 
     const noProgressMs = Math.max(0, now() - lastProgressAt)
@@ -579,6 +653,18 @@ export function createSessionStuckTracker(options = {}) {
       sigParts.push(`stagnation:${tier}`)
     }
 
+    if (!settledAfterPass) {
+      let bestRepeat = null
+      for (const [hash, count] of repeatCounts) {
+        if (count < STUCK_B_REPEAT_CALL_COUNT) continue
+        if (bestRepeat === null || count > bestRepeat.count) bestRepeat = { hash, count }
+      }
+      if (bestRepeat !== null) {
+        reasons.push({ kind: 'repeat_call', count: bestRepeat.count, hash: bestRepeat.hash })
+        sigParts.push(`repeat_call:${bestRepeat.hash}:${bestRepeat.count}`)
+      }
+    }
+
     // 触发条件：连续失败，或**同一个验证器**自上次通过以来反复失败。
     // 累计计数换成按验证器的集合：一次通过就清掉自己的旧失败，
     // 不会「通过之后旧失败还在继续触发」（B7）。
@@ -590,7 +676,7 @@ export function createSessionStuckTracker(options = {}) {
       const count = Math.max(consecutiveTestFailures, worstVerifier)
       const tier = (consecutiveTestFailures >= testFailThresh * 2 || worstVerifier >= testFailThresh * 2) ? 2 : 1
       reasons.push({ kind: 'test_failures', count })
-      sigParts.push(`test_failures:${tier}`)
+      sigParts.push(`test_failures:${tier}:${count}`)
     }
 
     if (reasons.length === 0) {
@@ -621,6 +707,7 @@ export function createSessionStuckTracker(options = {}) {
     evaluate,
     shadowSnapshot: () => shadow.snapshot(),
     consecutiveFailures: () => consecutiveErrors,
+    recoveryCount: () => recoveryEpoch,
     reset: () => resetWindow(now()),
   }
 }

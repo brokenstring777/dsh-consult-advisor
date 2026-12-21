@@ -188,6 +188,12 @@ const LOG_EVIDENCE = new Set(Object.values(RESPONSE))
 const LOG_DELIVERY_STATES = new Set(['committed', 'confirmed', 'failed'])
 const LOG_DELIVERY_REASONS = new Set(['no_inject_api', 'inject_failed'])
 const LOG_DELIVERY_CLASSES = new Set(['final', 'answer', 'interim', 'none'])
+const LOG_STUCK_TYPES = new Set(['A', 'B', 'AB'])
+const LOG_STUCK_SIGNAL_KINDS = new Set(['consecutive_errors', 'test_failures', 'file_write_churn', 'repeat_call'])
+const LOG_STUCK_CENSOR_REASONS = new Set([
+  'none', 'turn_ended', 'user_message', 'signal_disappeared', 'verification_recovered',
+  'consult_dispatched', 'budget_exhausted', 'strategy_changed',
+])
 export const TURN_SKIP_REASONS = Object.freeze([
   'advisor_off', 'outside_scope', 'no_work', 'declined', 'covered',
   'interim_skipped', 'budget_exhausted', 'audit_only', 'none',
@@ -548,6 +554,8 @@ export function sanitizeLogEntry(entry, ts) {
     if (humanGeneration !== undefined) out.humanGeneration = humanGeneration
     const strategy = enumOf(entry.strategy, LOG_STRATEGIES)
     if (strategy !== undefined) out.strategy = strategy
+    const stuckNudgeVersion = enumOf(entry.stuckNudgeVersion, new Set(['stuck-nudge-v2']))
+    if (stuckNudgeVersion !== undefined) out.stuckNudgeVersion = stuckNudgeVersion
     const strategyEpoch = nonNegInt(entry.strategyEpoch)
     if (strategyEpoch !== undefined) out.strategyEpoch = strategyEpoch
     out.calls = nonNegInt(entry.calls) ?? 0
@@ -572,6 +580,53 @@ export function sanitizeLogEntry(entry, ts) {
     if (typeof entry.declined === 'boolean') out.declined = entry.declined
     const skipReason = enumOf(entry.skipReason, LOG_SKIP_REASONS)
     if (skipReason !== undefined) out.skipReason = skipReason
+    if (day !== undefined) out.day = day
+    return out
+  }
+
+  if (kind === 'stuck-event') {
+    // stuck-nudge-v2 专用观察记录：只收枚举、数字、布尔与哈希；旧记录/未知版本不混入。
+    if (entry.mechanismVersion !== 'stuck-nudge-v2') return null
+    const out = { ts: baseTs, kind: 'stuck-event', mechanismVersion: 'stuck-nudge-v2' }
+    const sessionHash = typeof entry.sessionHash === 'string' && HASH_RE.test(entry.sessionHash) ? entry.sessionHash : undefined
+    if (sessionHash !== undefined) out.sessionHash = sessionHash
+    const eventId = nonNegInt(entry.eventId)
+    if (eventId !== undefined) out.eventId = eventId
+    for (const key of ['turn', 'humanGeneration', 'strategyEpoch', 'firstInjectedStep', 'attempts', 'dispatchStep']) {
+      const value = nonNegInt(entry[key])
+      if (value !== undefined) out[key] = value
+    }
+    const type = enumOf(entry.type, LOG_STUCK_TYPES)
+    if (type !== undefined) out.type = type
+    const firstType = enumOf(entry.firstType, LOG_STUCK_TYPES)
+    if (firstType === 'A' || firstType === 'B') out.firstType = firstType
+    if (Array.isArray(entry.addedTypes)) {
+      const added = [...new Set(entry.addedTypes.filter(item => item === 'A' || item === 'B'))].slice(0, 2)
+      if (added.length > 0) out.addedTypes = added
+    }
+    if (Array.isArray(entry.signalKinds)) {
+      const kinds = [...new Set(entry.signalKinds.filter(item => LOG_STUCK_SIGNAL_KINDS.has(item)))].slice(0, 8)
+      if (kinds.length > 0) out.signalKinds = kinds
+    }
+    if (entry.reminderSteps !== null && typeof entry.reminderSteps === 'object' && !Array.isArray(entry.reminderSteps)) {
+      const steps = {}
+      for (const level of ['L0', 'L1', 'L2']) {
+        const value = nonNegInt(entry.reminderSteps[level])
+        if (value !== undefined) steps[level] = value
+      }
+      if (Object.keys(steps).length > 0) out.reminderSteps = steps
+    }
+    for (const key of ['independentSample', 'advisorDispatched', 'f3', 'e8', 'lateFollow', 'usableAdvice']) {
+      if (typeof entry[key] === 'boolean') out[key] = entry[key]
+    }
+    // 无可靠确定性信号：只允许 unknown，绝不由关键词或语义猜测填充。
+    out.userPrompted = 'unknown'
+    const censorReason = enumOf(entry.censorReason, LOG_STUCK_CENSOR_REASONS)
+    if (censorReason !== undefined) out.censorReason = censorReason
+    if (Array.isArray(entry.evidenceHashes)) {
+      const hashes = [...new Set(entry.evidenceHashes.filter(item => typeof item === 'string' && /^[0-9a-f]{64}$/i.test(item)))].slice(0, 8)
+      if (hashes.length > 0) out.evidenceHashes = hashes
+    }
     if (day !== undefined) out.day = day
     return out
   }

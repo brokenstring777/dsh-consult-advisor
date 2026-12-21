@@ -14,9 +14,11 @@ import test from 'node:test'
 import { DEFAULTS } from '../src/config.js'
 import { mainModelSection, stuckNudge } from '../src/policy.js'
 import {
-  NUDGE_MAX_PER_SIGNATURE,
-  NUDGE_MAX_PER_TURN,
-  NUDGE_REPEAT_COOLDOWN_STEPS,
+  STUCK_NUDGE_L1_STEPS,
+  STUCK_NUDGE_L2_STEPS,
+  STUCK_NUDGE_MAX_PER_EVENT,
+  STUCK_NUDGE_MAX_PER_TURN,
+  STUCK_NUDGE_MECHANISM_VERSION,
 } from '../src/runtime.js'
 
 function sha256(text) {
@@ -26,15 +28,31 @@ function sha256(text) {
 const STUCK_NUDGE_CASES = Object.freeze({
   '连续失败 3 次': {
     input: { reasons: [{ kind: 'consecutive_errors', count: 3 }] },
-    hash: 'c912dcdb5923889d31ed28a27d959edbaa0c57dc54abac812f2513a264b9fd2c',
+    hash: '5e55447e1edbe50563ac5763a956a5e3fce95deace43bfa50a61cf21a867acc5',
   },
   '自测失败 2 次': {
     input: { reasons: [{ kind: 'test_failures', count: 2 }] },
-    hash: '8c0cc0468bdab8107459c7bff3c741c1a381065dfc9d71b9f17bfabc6409e996',
+    hash: '735f4ae7bf27173275149a3df213705facda40ff35aa9c17d771cdb77a1d0da7',
   },
   '连续失败 + 自测失败组合': {
     input: { reasons: [{ kind: 'consecutive_errors', count: 2 }, { kind: 'test_failures', count: 3 }] },
-    hash: '6397f6e30c205d6b0cea25c0c3908013c11ff1aa62b37aad69b54ce14a56c761',
+    hash: 'cdfb01fce8d242977599b882b9053aa6b4630415e5ec83a8c11a6ddca968d967',
+  },
+  'B 类文件写入': {
+    input: { reasons: [{ kind: 'file_churn', file: 'src/a.js', writes: 3, writeSteps: 3, steps: 3 }] },
+    hash: 'f0e3ae6c62f825918fd995c2c52259c5ee34116dd8880f3e310cea819ca5eb6a',
+  },
+  'B 类稳定重复调用': {
+    input: { reasons: [{ kind: 'repeat_call', count: 3, hash: 'a'.repeat(64) }] },
+    hash: '29f04c24ddc6a98ac55fd807a0f3dc1f6d1a81e8a15b60cbcac005c86e6687b7',
+  },
+  'L1 机械证据': {
+    input: { reasons: [{ kind: 'test_failures', count: 2 }], nudge: { eligible: true, level: 'L1', stepsSinceFirst: 4 } },
+    hash: '73b05c6f44dbea355f3d34761b88c566612b67bd67cddd93ed13d9201e14e99a',
+  },
+  'L2 选择式文案': {
+    input: { reasons: [{ kind: 'consecutive_errors', count: 2 }], nudge: { eligible: true, level: 'L2', stepsSinceFirst: 8 } },
+    hash: '104c03ec379a81155baf2fa144582dfd031ca07048d41905afc0dc7c578152cf',
   },
   '只有工作量类原因（不应提醒，空串）': {
     input: { reasons: [{ kind: 'tool_calls', count: 20 }] },
@@ -48,9 +66,11 @@ const BREAKTHROUGH_PROMPT_HASHES = Object.freeze({
 })
 
 const NUDGE_CAP_HASHES = Object.freeze({
-  NUDGE_MAX_PER_SIGNATURE: '3037058feb1299afedeeac01d4d460c61632bb4f4b829039507fae98e7ef555b',
-  NUDGE_MAX_PER_TURN: '215d19a154b7fe1a6b0f5479fe3df81e1fbd841b12d00f75947e2aba8c169d81',
-  NUDGE_REPEAT_COOLDOWN_STEPS: '57d880ad78e4a681cd8dd76b73ed178f7e523e38baf14d74ba19db751b89184e',
+  STUCK_NUDGE_MECHANISM_VERSION: 'f3b55a44eb4036da1385710c5d3ccbab96aa2d8dedc10291291314141e1460f3',
+  STUCK_NUDGE_L1_STEPS: 'dee493c15de183ceb487fab9bd279d47338032a8d3f831cd56c277aade4f9aa8',
+  STUCK_NUDGE_L2_STEPS: '30f6ef3d6e8b1da1b740d2508a1e24abc5a891c7810cd4ff1048aacc060d2e74',
+  STUCK_NUDGE_MAX_PER_EVENT: 'b5d4bc05051755844a51f64f56fd131b9af1750f6707a6eb1c5421c4367b62f6',
+  STUCK_NUDGE_MAX_PER_TURN: 'ba311955f31d5d7008946761ca08f5e6d1a3c72ef7189c33850374649bcdb0b1',
 })
 
 const STUCK_THRESHOLD_HASHES = Object.freeze({
@@ -84,22 +104,26 @@ test('冻结守卫：breakthrough 主提示词按输出哈希锁定', () => {
   assert.match(mainModelSection('breakthrough'), /treat it as a direct cue/)
 })
 
-test('冻结守卫：三个提醒上限常量按值哈希锁定，且不新增为配置项', () => {
+test('冻结守卫：stuck-nudge-v2 版本与阶梯上限常量按值哈希锁定，且不新增为配置项', () => {
   const actualCaps = {
-    NUDGE_MAX_PER_SIGNATURE,
-    NUDGE_MAX_PER_TURN,
-    NUDGE_REPEAT_COOLDOWN_STEPS,
+    STUCK_NUDGE_MECHANISM_VERSION,
+    STUCK_NUDGE_L1_STEPS,
+    STUCK_NUDGE_L2_STEPS,
+    STUCK_NUDGE_MAX_PER_EVENT,
+    STUCK_NUDGE_MAX_PER_TURN,
   }
   for (const [name, hash] of Object.entries(NUDGE_CAP_HASHES)) {
     const value = actualCaps[name]
-    assert.ok(Number.isSafeInteger(value), `${name} 必须是整数常量`)
+    if (name !== 'STUCK_NUDGE_MECHANISM_VERSION') assert.ok(Number.isSafeInteger(value), `${name} 必须是整数常量`)
     assert.equal(sha256(`${name}=${value}`), hash, `${name} 常量值已变化：${value}`)
   }
-  assert.equal(NUDGE_MAX_PER_SIGNATURE, 2)
-  assert.equal(NUDGE_MAX_PER_TURN, 3)
-  assert.equal(NUDGE_REPEAT_COOLDOWN_STEPS, 4)
+  assert.equal(STUCK_NUDGE_MECHANISM_VERSION, 'stuck-nudge-v2')
+  assert.equal(STUCK_NUDGE_L1_STEPS, 4)
+  assert.equal(STUCK_NUDGE_L2_STEPS, 8)
+  assert.equal(STUCK_NUDGE_MAX_PER_EVENT, 3)
+  assert.equal(STUCK_NUDGE_MAX_PER_TURN, 3)
   for (const key of Object.keys(DEFAULTS)) {
-    assert.ok(!/NUDGE_MAX|REPEAT_COOLDOWN/i.test(key), `提醒上限不得变成配置项：${key}`)
+    assert.ok(!/NUDGE|STUCK_NUDGE/i.test(key), `提醒上限不得变成配置项：${key}`)
   }
 })
 
