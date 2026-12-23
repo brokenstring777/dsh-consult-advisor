@@ -67,14 +67,14 @@
     "slash-command"
   ],
   "license": "MIT",
-  "author": "raj601822-debug",
+  "author": "brokenstring777",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/raj601822-debug/dsh-consult-advisor.git"
+    "url": "git+https://github.com/brokenstring777/dsh-consult-advisor.git"
   },
-  "homepage": "https://github.com/raj601822-debug/dsh-consult-advisor#readme",
+  "homepage": "https://github.com/brokenstring777/dsh-consult-advisor#readme",
   "bugs": {
-    "url": "https://github.com/raj601822-debug/dsh-consult-advisor/issues"
+    "url": "https://github.com/brokenstring777/dsh-consult-advisor/issues"
   },
   "engines": {
     "node": ">=20.19.0",
