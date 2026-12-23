@@ -22,9 +22,9 @@
    - `src/advisor-protocol.js` 的 `ON_TRACK_PATTERNS` / `INSUFFICIENT_PATTERNS` 补齐中文常见表述，并加入转折风险保护（如“整体正常，但是存在并发竞态”仍归为 `issues_found`）。
 5. **轻量运行统计（命令 + UI 双端）**
    - `src/runtime.js` 新增按 `sessionId` 与全局双维度聚合的纯元数据统计（上限 500 会话防泄漏），`tool.js` 与 `proactive.js` 自动记账；
-   - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），设置页「本次运行统计」卡片支持按需拉取与刷新，`/advisor status` 同步展示本会话统计。
+   - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），`/advisor status` 展示本会话统计（旧设置页统计卡片已随顾问设置页一并删除）。
 6. **前端零依赖模块化拆分（`client-src/` + `scripts/build-client.mjs`）**
-   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `composer-capsule` / `entry`），由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
+   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `composer-capsule` / `review-row` / `entry`）；顾问设置页已删除，不再注册 `settings.section`，由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
 
 ---
 
@@ -57,7 +57,7 @@
 | 模块 | 职责 |
 |---|---|
 | `index.js` | 激活、工具/命令/提示词/定时巡检/测活路由注册与监听清理 |
-| `client-src/*` + `scripts/build-client.mjs` | 浏览器侧 8 个源码模块（文案/样式/目录/模型浏览器/设置页/模型菜单/审阅行/入口）与零依赖打包脚本 |
+| `client-src/*` + `scripts/build-client.mjs` | 浏览器侧 7 个源码模块（文案/样式/目录/模型浏览器/胶囊单页/审阅行/入口）与零依赖打包脚本；不注册设置页 |
 | `client.js` | 生成产物：DSH 浏览器侧 lazy-CJS bundle（切勿手改，改 `client-src/` 后跑 `npm run build:client`） |
 | `src/config.js` / `src/live.js` | 配置归一化、volatile 引用读取、preset/原生顶层/主模型白名单/防自问校验 |
 | `src/conversation.js` | 事件流 → 对话上下文（含 `tool/call` 参数）、`compact` 压缩与超窗裁剪 |
@@ -211,9 +211,13 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 - 已合入 `main` 并随 `v0.10.0` 正式发版（`v0.11.0` 已在此基础上继续演进）。
 - 离线单测 630/630（`tests/audit.test.js` 39 条），覆盖登记流程、回合收尾独立分流与普通收尾复核让位、确定性证据包及其版本（含 `summary` 档、图片剥离、窗口裁剪与 `agy_tool` 桥接拆包）、强制确认预览下限、严格 `audit-v1` 契约与处置回执校验（空理由/包外引用拒收与未决分歧展示）、隔离口径判定、宿主事件回调重入 `session.append` 退微任务，以及核心未完成路径与改题作废边界；并已通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机端到端验收（`HOST_SCHEMA_ERRORS: 0`）。
 
-## 会话级作用域（0.13.0 新增可用性）
+## 会话自决（当前版本，替代下方 0.13.0 的全局继承口径）
 
-- **状态形状**：每会话稀疏覆盖 `{ enabled?, strategy?, provider?, model? }`；缺省字段继承全局。只有主模型自选？否——仅影响顾问；不影响主模型选择。
+当前版本按 seq3849/3935 的减量决定执行：**每个对话自决**。新对话默认关闭、无模型、默认策略 `breakthrough`；胶囊单页只含本对话模型/开关/策略，无全局 Tab、无 inherit；顾问设置页、说明区与 `settings.section` 注册全部删除，配置只走胶囊。裸 `/advisor` 只报本对话状态；`/advisor on|off` 只作用于本对话（`on` 须已选模型），不写全局 `enabled`。删除了全局硬刹车：有效启用只看本对话配置+开关；旧会话 fail-closed 迁移，须重新开启才派发。`finalReview` / `fallbackRoute` 本轮不新增本对话字段或开关，全局值不静默派发，状态明示未开启，功能不可达等拍板。预算方面未显式 `maxTokens` 时不下发，预占 `ceil(输入字节/3)+4096`，宿主实际生效值记入诊断/日志/last dispatch；显式上限原样下发、风险用户自担。以下 0.13.0 段落为历史记录，其中“缺省字段继承全局/全局硬刹车/双 Tab”均已废弃。
+
+## 会话级作用域（0.13.0 历史）
+
+- **状态形状（历史）**：每会话稀疏覆盖 `{ enabled?, strategy?, provider?, model? }`；0.13.0 曾缺省继承全局，当前版本已废弃继承：缺省即关闭/无模型/`breakthrough`，`stateVersion` 升至 3，`inherit` 不再被接受。
 - **写入路径**：`/advisor session ...` 由 `src/session-scope.js` 解析；命令生命周期 `command/run` 记录原文入会话事件，无需新旁路数据库或 HTTP 写路由。`createAdvisorState` 保存本次运行即时 Map 与单调 revision；投影可用时回灌。
 - **持久化与可见**：注册只读投影 `consultAdvisorSession`（`stateVersion:2`，纯函数折叠 `command/run`）。客户端通过 `useProjection` 读取；经宿主 `remote.commands.execute(sessionId,line,[])` 写入。旧宿主缺失投影/命令通道时只本次运行有效，界面不声称已持久保存。
 - **生效**：`effectiveConfig(sessionId)` 逐字段合并；`routeOf`、`live`、工具显隐、tool/proactive/finalReview/audit、提示词与策略 epoch 均读取同一有效值。`sessionScopeRevision` 纳入 `DISPATCH_SCOPE_KEYS`：确认后改/清会话覆盖、切换启停或策略 ⇒ 旧卡 stale、零派发零送达；已花额度不回退。强制 audit/多批确认下限不变。

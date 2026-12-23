@@ -43,7 +43,7 @@ import {
   renderAuditOpinionText,
   renderDispositionText,
 } from './audit-protocol.js'
-import { estimateTokens } from './budget.js'
+import { estimateReservationTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics, clipAdvisorOutput, OUTPUT_INCOMPLETE_REASONS } from './output-integrity.js'
@@ -52,7 +52,7 @@ import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { buildEvidencePack, droppedEvidenceIds, renderPackHeader } from './evidence-pack.js'
 import { failureText } from './failure.js'
-import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { ADVISOR_REVIEW_CLOSING_TAG, ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 import { makePhaseSignal } from './runtime.js'
 import { beginTurnGuard } from './turn-guard.js'
@@ -752,7 +752,7 @@ export function createAuditHook(deps) {
       })
 
       const pendingBudget = runtime.budgetCheck?.(sessionId, {
-        pendingTokens: estimateTokens({
+        pendingTokens: estimateReservationTokens({
           bytes: Buffer.byteLength(outbound.payloadText, 'utf8'),
           maxTokens: effectiveMaxOutputTokens,
         }),
@@ -760,17 +760,6 @@ export function createAuditHook(deps) {
       if (pendingBudget.allowed !== true) {
         return finish('budget_exhausted', `the advisor budget is exhausted (${pendingBudget.reason ?? 'unknown'}).`)
       }
-
-      const replanForRoute = createRouteReplanner({
-        lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
-        config,
-        channel: 'audit',
-        primaryOutbound: outbound,
-        reviewProfile: config.reviewProfile,
-        advisorMode: 'audit',
-        imageCount: 0,
-        rebuildForCapacity: fallbackCapacity => prepareFrom(snapshot.events, snapshot, fallbackCapacity),
-      })
 
       const prepared = await prepareDispatch(ctx, {
         agent,
@@ -784,7 +773,6 @@ export function createAuditHook(deps) {
         signal: guard.signal,
         versionCheck: check,
         advisorMode: 'audit',
-        replanForRoute,
         // 独立复核逐包确认下限：无论全局 confirmBeforeSend 如何，派发前必须展示整包预览（含遗漏计数）并确认；
         // 用户拒绝或无确认入口时本轮终止且可见，绝不回退为静默外发。
         requireConfirm: true,
@@ -849,18 +837,7 @@ export function createAuditHook(deps) {
       }
       const durationMs = Date.now() - startedAt
       const payloadBytes = response.payloadBytes
-      const effectiveRoute = response.fallbackUsed === undefined
-        ? route
-        : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
-      if (response.fallbackUsed !== undefined) {
-        runtime.recordAdvisorFallback?.({
-          sessionId,
-          channel: 'audit',
-          from: route,
-          to: effectiveRoute,
-          reason: response.failureKind ?? 'unknown',
-        })
-      }
+      const effectiveRoute = route
 
       // 返回后第一件事：复核任务版本与实际设置。旧意见一个字节都不许送出去。
       const afterResponse = check()
@@ -873,7 +850,7 @@ export function createAuditHook(deps) {
           ...response.usage === undefined ? {} : { usage: response.usage },
         })
       }
-      const effectiveProvider = response.fallbackUsed?.provider ?? routeInfo.provider
+      const effectiveProvider = routeInfo.provider
       if (response.status !== 'ok') {
         const resolvedFailMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
         const resolvedFailSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource

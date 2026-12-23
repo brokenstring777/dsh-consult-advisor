@@ -1,19 +1,21 @@
 /**
- * 会话级顾问作用域：启停 / 策略 / 顾问模型 pin 的纯逻辑与只读会话投影。
+ * 会话级顾问作用域：启停 / 策略 / 顾问模型 pin / 思考深度的纯逻辑与只读会话投影。
  *
- * 只认显式 `/advisor session ...` 命令、旧 `/advisor reset|default` 与完整 `provider/model`
- * 模型选择命令；全局开关 `/advisor on|off` 与设置页仍走全局配置，且全局关闭时作为硬刹车阻断全部会话。
+ * 只认显式 `/advisor session ...` 命令、`/advisor on|off`（仅本对话）、旧 `/advisor reset|default`
+ * 与完整 `provider/model` 模型选择命令；不读取全局 enabled 或全局策略。
  * 状态由已提交且配对成功的 `command/run`（`source.kind === 'user'`）+ `command/done(kind === 'success')`
  * 派生，不新建旁路存储。
  */
 
-import { STRATEGIES } from './config.js'
+import { REASONING_EFFORT_LEVELS, STRATEGIES } from './config.js'
 
 export const SESSION_SCOPE_PROJECTION_KEY = 'consultAdvisorSession'
-export const SESSION_SCOPE_VERSION = 2
+export const SESSION_SCOPE_VERSION = 3
+/** 新版本一次性开启命令在 command/done 中留下的持久化迁移标记（HTML 注释，Markdown 渲染不可见）。 */
+export const SESSION_SCOPE_MIGRATION_MARKER = '<!--consult-advisor:session-scope-v3-->'
 
-const SCOPE_KEYS = Object.freeze(['enabled', 'strategy', 'provider', 'model'])
-const EMPTY_STATE = Object.freeze({ enabled: null, strategy: null, provider: null, model: null, rev: 0, pending: null })
+const SCOPE_KEYS = Object.freeze(['enabled', 'strategy', 'provider', 'model', 'reasoningEffort', 'finalReview'])
+const EMPTY_STATE = Object.freeze({ enabled: null, strategy: null, provider: null, model: null, reasoningEffort: null, finalReview: null, rev: 0, pending: null, migrated: 0 })
 
 function freshState() {
   return { ...EMPTY_STATE }
@@ -48,36 +50,46 @@ export function parseSessionScopeCommand(text) {
   const verb = (parts[0] || '').toLowerCase()
   const arg = parts.slice(1).join(' ').trim()
   if (verb === 'status' || verb === 'show') return { kind: 'status' }
-  if (verb === 'reset' || verb === 'default' || verb === 'inherit') {
-    if (verb === 'inherit' && arg !== '') return { kind: 'bad', error: 'inherit takes no extra argument' }
-    return { kind: 'reset' }
-  }
+  if (verb === 'reset' || verb === 'default') return arg === '' ? { kind: 'reset' } : { kind: 'bad', error: `${verb} takes no extra argument` }
   if (verb === 'on' || verb === 'enable') return arg === '' ? { kind: 'enabled', value: true } : { kind: 'bad', error: 'on takes no extra argument' }
   if (verb === 'off' || verb === 'disable') return arg === '' ? { kind: 'enabled', value: false } : { kind: 'bad', error: 'off takes no extra argument' }
   if (verb === 'enabled') {
     const lowerArg = arg.toLowerCase()
-    if (lowerArg === 'inherit' || lowerArg === 'default' || lowerArg === 'clear') return { kind: 'enabled', value: undefined }
     if (lowerArg === 'on' || lowerArg === 'enable' || lowerArg === 'true') return { kind: 'enabled', value: true }
     if (lowerArg === 'off' || lowerArg === 'disable' || lowerArg === 'false') return { kind: 'enabled', value: false }
-    return { kind: 'bad', error: 'enabled must be on, off, or inherit' }
+    return { kind: 'bad', error: 'enabled must be on or off' }
   }
   if (verb === 'strategy') {
-    if (arg === 'inherit' || arg === 'default') return { kind: 'strategy', value: undefined }
-    if (!STRATEGIES.includes(arg)) return { kind: 'bad', error: `strategy must be one of ${STRATEGIES.join(', ')}, or inherit` }
+    if (!STRATEGIES.includes(arg)) return { kind: 'bad', error: `strategy must be one of ${STRATEGIES.join(', ')}` }
     return { kind: 'strategy', value: arg }
   }
   if (verb === 'model' || verb === 'route') {
-    if (arg === 'inherit' || arg === 'default' || arg === 'clear') return { kind: 'model', value: undefined }
+    if (arg === 'clear') return { kind: 'model', value: undefined }
     const route = parseRouteText(arg)
-    if (route === undefined) return { kind: 'bad', error: 'model must be provider/model, or inherit' }
+    if (route === undefined) return { kind: 'bad', error: 'model must be provider/model, or clear' }
     return { kind: 'model', value: route }
+  }
+  if (verb === 'reasoningeffort' || verb === 'reasoning-effort' || verb === 'reasoning' || verb === 'effort' || verb === 'thinking' || verb === 'thinking-depth') {
+    const value = arg.toLowerCase()
+    if (value === '') return { kind: 'bad', error: `reasoningEffort must be one of ${REASONING_EFFORT_LEVELS.join(', ')}, or clear` }
+    if (value === 'clear' || value === 'default' || value === 'inherit' || value === 'auto') return { kind: 'reasoningEffort', value: null }
+    if (value === 'none') return { kind: 'reasoningEffort', value: 'off' }
+    if (!REASONING_EFFORT_LEVELS.includes(value)) return { kind: 'bad', error: `reasoningEffort must be one of ${REASONING_EFFORT_LEVELS.join(', ')}, or clear` }
+    return { kind: 'reasoningEffort', value }
+  }
+  if (verb === 'finalreview' || verb === 'final-review' || verb === 'final') {
+    const value = arg.toLowerCase()
+    if (value === 'on' || value === 'enable' || value === 'true') return { kind: 'finalReview', value: true }
+    if (value === 'off' || value === 'disable' || value === 'false') return { kind: 'finalReview', value: false }
+    if (value === 'clear' || value === 'default' || value === 'inherit' || value === 'reset') return { kind: 'finalReview', value: null }
+    return { kind: 'bad', error: 'finalReview must be on, off, or clear' }
   }
   return { kind: 'bad', error: `unknown session option "${verb}"` }
 }
 
 function applyPatch(state, patch) {
   let changed = false
-  const next = { ...viewOfSessionScopeState(state), pending: null }
+  const next = { ...scopeFields(state), pending: null, migrated: state && state.migrated === 3 ? 3 : 0 }
   for (const key of SCOPE_KEYS) {
     if (!Object.hasOwn(patch, key)) continue
     const value = patch[key] === undefined ? null : patch[key]
@@ -98,7 +110,9 @@ function patchOfParsed(parsed) {
   if (parsed.kind === 'model') return parsed.value === undefined
     ? { provider: null, model: null }
     : { provider: parsed.value.provider, model: parsed.value.model }
-  if (parsed.kind === 'reset') return { enabled: null, strategy: null, provider: null, model: null }
+  if (parsed.kind === 'reasoningEffort') return { reasoningEffort: parsed.value }
+  if (parsed.kind === 'finalReview') return { finalReview: parsed.value }
+  if (parsed.kind === 'reset') return { enabled: null, strategy: null, provider: null, model: null, reasoningEffort: null, finalReview: null }
   return undefined
 }
 
@@ -138,18 +152,23 @@ export function foldSessionScopeEvent(state, event) {
       const lower = raw.toLowerCase()
       if (lower === 'reset' || lower === 'default') {
         parsed = { kind: 'reset' }
+      } else if (lower === 'on' || lower === 'enable' || lower === 'true') {
+        parsed = { kind: 'enabled', value: true }
+      } else if (lower === 'off' || lower === 'disable' || lower === 'false' || lower === 'none') {
+        parsed = { kind: 'enabled', value: false }
       } else {
         const route = parseRouteText(raw)
         if (route === undefined) return current
-        parsed = { kind: 'model', value: route, enable: true }
+        // 记住模型不等于开启：旧 `/advisor <provider>/<model>` 只固定模型，不隐式开启本对话。
+        parsed = { kind: 'model', value: route }
       }
     }
     let patch = patchOfParsed(parsed)
     if (patch === undefined) return current
-    if (parsed.enable === true) patch = { ...patch, enabled: true }
     return {
-      ...viewOfSessionScopeState(current),
+      ...scopeFields(current),
       pending: { commandId, patch: normalizePatchForState(patch) },
+      migrated: current && current.migrated === 3 ? 3 : 0,
     }
   }
   if (event?.type === 'command/done') {
@@ -157,24 +176,40 @@ export function foldSessionScopeEvent(state, event) {
     if (pending === null || pending === undefined || typeof pending !== 'object') return current
     if (event.data?.commandId !== pending.commandId) return current
     if (event.data?.kind !== 'success') {
-      return { ...viewOfSessionScopeState(current), pending: null }
+      return { ...scopeFields(current), pending: null, migrated: current && current.migrated === 3 ? 3 : 0 }
     }
-    return applyPatch(current, pending.patch ?? {})
+    const next = applyPatch(current, pending.patch ?? {})
+    if (typeof event.data?.text === 'string' && event.data.text.includes(SESSION_SCOPE_MIGRATION_MARKER)) {
+      next.migrated = 3
+    }
+    return next
   }
   return current
 }
 
-/**
- * 只读 wire 视图：保留空值（null 表示继承全局）与版本号，不暴露内部 `pending`。
- * 首次构造后若后续事件无关，宿主会复用同一引用。
- */
-export function viewOfSessionScopeState(state) {
+/** 投影内部纯字段（不含 pending / migrated / 派生 UI 标志）。 */
+function scopeFields(state) {
   return {
     enabled: typeof state?.enabled === 'boolean' ? state.enabled : null,
     strategy: STRATEGIES.includes(state?.strategy) ? state.strategy : null,
     provider: typeof state?.provider === 'string' && state.provider !== '' ? state.provider : null,
     model: typeof state?.model === 'string' && state.model !== '' ? state.model : null,
+    reasoningEffort: REASONING_EFFORT_LEVELS.includes(state?.reasoningEffort) ? state.reasoningEffort : null,
+    finalReview: typeof state?.finalReview === 'boolean' ? state.finalReview : null,
     rev: Number.isSafeInteger(state?.rev) && state.rev >= 0 ? state.rev : 0,
+  }
+}
+
+/**
+ * 只读 wire 视图：保留空值（null 表示继承全局）与版本号，不暴露内部 `pending` / `migrated`。
+ * legacy 会话在升级后首次 hydrate 会被迁移闸门关住；wire 用 `needsReenable` 明示，
+ * 让胶囊与 /advisor 状态一致显示为关闭，并在一次点击后重新开启。
+ */
+export function viewOfSessionScopeState(state) {
+  const base = scopeFields(state)
+  return {
+    ...base,
+    needsReenable: base.enabled === true && state?.migrated !== 3,
   }
 }
 
@@ -193,6 +228,21 @@ function validateScopeFields(value) {
       throw new TypeError(`invalid session ${key}`)
     }
   }
+  if (value.reasoningEffort !== null && value.reasoningEffort !== undefined && !REASONING_EFFORT_LEVELS.includes(value.reasoningEffort)) {
+    throw new TypeError('invalid session reasoningEffort')
+  }
+  if (value.finalReview !== null && value.finalReview !== undefined && typeof value.finalReview !== 'boolean') {
+    throw new TypeError('invalid session finalReview')
+  }
+}
+
+/** 校验并规范化投影的公共字段；不派生 needsReenable，供内部态与 wire 态各自处理。 */
+function parseScopeFields(value) {
+  validateScopeFields(value)
+  if (value.rev !== undefined && (!Number.isSafeInteger(value.rev) || value.rev < 0)) {
+    throw new TypeError('invalid session scope revision')
+  }
+  return scopeFields(value)
 }
 
 function parsePending(pending) {
@@ -220,11 +270,15 @@ function parsePending(pending) {
 function makeViewSchema() {
   return {
     parse(value) {
-      validateScopeFields(value)
-      if (value.rev !== undefined && (!Number.isSafeInteger(value.rev) || value.rev < 0)) {
-        throw new TypeError('invalid session scope revision')
+      const base = parseScopeFields(value)
+      if (value.needsReenable !== undefined && typeof value.needsReenable !== 'boolean') {
+        throw new TypeError('invalid session needsReenable')
       }
-      return viewOfSessionScopeState(value)
+      // wire 视图本身已带派生标志，必须原样保留；缺省时才按内部态规则派生。
+      const needsReenable = typeof value.needsReenable === 'boolean'
+        ? value.needsReenable
+        : base.enabled === true && value.migrated !== 3
+      return { ...base, needsReenable }
     },
     safeParse(value) {
       try { return { success: true, data: this.parse(value) } } catch (error) { return { success: false, error } }
@@ -233,12 +287,11 @@ function makeViewSchema() {
 }
 
 function makeStateSchema() {
-  const viewSchema = makeViewSchema()
   return {
     parse(value) {
-      const base = viewSchema.parse(value)
+      const base = parseScopeFields(value)
       const pending = parsePending(value.pending)
-      return { ...base, pending }
+      return { ...base, pending, migrated: value.migrated === 3 ? 3 : 0 }
     },
     safeParse(value) {
       try { return { success: true, data: this.parse(value) } } catch (error) { return { success: false, error } }
@@ -270,5 +323,7 @@ export function overrideFromProjectionState(state) {
     override.provider = view.provider
     override.model = view.model
   }
+  if (view.reasoningEffort !== null) override.reasoningEffort = view.reasoningEffort
+  if (view.finalReview !== null) override.finalReview = view.finalReview
   return override
 }

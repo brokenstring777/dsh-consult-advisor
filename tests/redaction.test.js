@@ -1678,3 +1678,64 @@ test('复核回归 #2 & 良性状态词：Cookie 无 = 后跟属性、裸 Author
     assert.equal(maskSecrets(benign), benign, `良性状态词不应被误打码: ${benign}`)
   }
 })
+
+test('回归 #40：未闭合引号 + 26–28 个 \\uXXXX 的凭据脱敏在毫秒级完成，普通键不误扫', () => {
+  const TIME_LIMIT_MS = 100
+  const measureMask = input => {
+    const startedAt = performance.now()
+    const output = maskSecrets(input)
+    return { output, elapsedMs: performance.now() - startedAt }
+  }
+  const cases = []
+  for (const n of [26, 27, 28]) {
+    const escapes = '\\u0041'.repeat(n)
+    const closed = `"note":"${escapes}"`
+    cases.push(
+      {
+        label: `普通键未闭合 n=${n}（UNICODE_KEY_DOUBLE_QUOTED_RE 外层误扫）`,
+        input: `"k": "${escapes} ...`,
+        expected: `"k": "${escapes} ...`,
+      },
+      {
+        label: `普通键已闭合 n=${n}（回调拒绝但不得误伤）`,
+        input: closed,
+        expected: closed,
+      },
+      {
+        label: `凭据键未闭合 n=${n}（ASSIGNED_DOUBLE_QUOTED_RE 共享值模式）`,
+        input: `"password": "${escapes} ...`,
+        expected: `"password": "${escapes} ...`,
+      },
+      {
+        label: `name/value 正序未闭合 n=${n}（JSON_KV_PAIR_FORWARD_RE）`,
+        input: `{"name":"password","value":"${escapes}`,
+        expected: `{"name":"password","value":"${escapes}`,
+      },
+      {
+        label: `value/name 逆序未闭合 n=${n}（JSON_KV_PAIR_REVERSE_RE）`,
+        input: `{"value":"${escapes}`,
+        expected: `{"value":"${escapes}`,
+      },
+    )
+  }
+  for (const { label, input, expected } of cases) {
+    const { output, elapsedMs } = measureMask(input)
+    assert.equal(output, expected, `${label} 输出不符`)
+    assert.ok(
+      elapsedMs < TIME_LIMIT_MS,
+      `${label} 应毫秒级完成（<${TIME_LIMIT_MS}ms），实测 ${elapsedMs.toFixed(2)}ms`,
+    )
+  }
+
+  // 合法闭合的 Unicode 转义值仍须正常脱敏（正序 / 逆序 / 直接赋值）。
+  const escapes = '\\u0041'.repeat(8)
+  assert.equal(
+    maskSecrets(`{"name":"password","value":"${escapes}"}`),
+    '{"name":"password","value":"[凭据已脱敏]"}',
+  )
+  assert.equal(
+    maskSecrets(`{"value":"${escapes}","name":"password"}`),
+    '{"value":"[凭据已脱敏]","name":"password"}',
+  )
+  assert.equal(maskSecrets(`"password": "${escapes}"`), '"password": "[凭据已脱敏]"')
+})

@@ -27,7 +27,7 @@ dsh plugin --profile desktop add "link:$PWD"
 |---|---|
 | `index.js` | Host entry: registers the tool, slash command, system prompt section, proactive patrol, probe and stats routes |
 | `src/` | Logic modules (config normalization, conversation rebuild, redaction, route contract, state, runtime) |
-| `client-src/` | 8 browser-side source modules (text / styles / catalog / model browser / settings section / model menu / review row / entry) |
+| `client-src/` | 7 browser-side source modules (text / styles / catalog / model browser / single-page capsule / review row / entry; no settings section is registered) |
 | `client.js` | **Generated artifact**, assembled by `npm run build:client` from `client-src/`; do not edit by hand |
 | `scripts/build-client.mjs` | Dependency-free frontend bundler; `--check` verifies the artifact matches the sources |
 | `evaluation/` | Evaluation scripts and historical validation records; not part of the runtime |
@@ -60,7 +60,7 @@ These areas are friendly to newcomers; open an issue to claim one:
 | Docs / translation | Keep README and `docs/DETAIL*.md` consistent across English and Chinese; add UI text locales |
 | Evaluation samples | Add cross-scenario samples to `evaluation/samples-v3.json` (writing, trade-offs, data analysis) |
 | Provider adapters | Let more model routes serve as the advisor and fill in route-contract observation branches |
-| UI experience | Usability, keyboard access, and dark theme in the settings page and model menu |
+| UI experience | Usability, keyboard access, and dark theme in the single-page capsule and model menu |
 | Regression coverage | Add edge cases for `src/redaction.js` and `src/conversation.js` |
 
 Just leave a comment on the issue to claim it; no assignment is needed.

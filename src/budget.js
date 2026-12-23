@@ -41,6 +41,27 @@ export function estimateTokens(options = {}) {
 }
 
 /**
+ * 插件不下发 maxTokens 时的预算预占估算：仍须为正的输出预留，不能按 0 计。
+ * 该常量只用于发前预占，不是下发给模型的上限；结束后按真实 usage 结算。
+ */
+export const UNBOUNDED_OUTPUT_RESERVATION_TOKENS = 4096
+
+/**
+ * 估算一次物理派发的预算预占。
+ * - 显式 maxTokens：按输入估算 + 显式上限；
+ * - 未定义 maxTokens（由宿主/模型默认决定输出）：按输入估算 + 保守输出预留
+ *   {@link UNBOUNDED_OUTPUT_RESERVATION_TOKENS}，绝不按 0 计算。
+ * @param {{bytes?: number, maxTokens?: number}} [options]
+ * @returns {number} 估算的 token 数（正整数）。
+ */
+export function estimateReservationTokens(options = {}) {
+  const outputReserve = Number.isFinite(options?.maxTokens) && options.maxTokens > 0
+    ? Math.floor(options.maxTokens)
+    : UNBOUNDED_OUTPUT_RESERVATION_TOKENS
+  return estimateTokens({ bytes: options?.bytes, maxTokens: outputReserve })
+}
+
+/**
  * 归一化上限：非有限值 / 负数一律当 0（0 = 不限）。
  * @param {unknown} value 配置值。
  * @returns {number} 上限。

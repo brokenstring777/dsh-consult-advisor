@@ -2,24 +2,24 @@
 
 # 配置分档（0.14.0）
 
-> 本文件记录观察期配置分档：**只标不删，不新增配置项，不改默认策略与 finalReview 默认**。0.13.0 起 D7 已删除 improvement/refinement 功能，对应三键仅保留兼容读取。
-> 71 项 = `src/config.js` 中 `DEFAULTS` 的全部键；机器可读来源见 [config-tiers.json](config-tiers.json)。
+> 本文件记录观察期配置分档。**当前版本已替代下方部分口径**：按对话自决，新对话默认关闭、无模型、手动开启默认 `breakthrough`；`enabled` / 全局 `provider` / 全局 `model` / 全局 `strategy` / 全局 `finalReview` 不再作为全局默认或触发开关（`finalReview` 需在本对话通过胶囊或 `/advisor session finalReview on` 显式开启，全局旧值不静默生效）；`fallbackRoute` 已移除。设置页不再暴露全局默认顾问与触发登记入口。保留旧键仅为兼容读取与日志解析。
+> 70 项 = `src/config.js` 中 `DEFAULTS` 的全部键；机器可读来源见 [config-tiers.json](config-tiers.json)。
 
 ## 总览
 
 | 档位 | 数量 | 说明 |
 |---|---:|---|
-| 保留——有界面 / 明确场景 | 30 | 用户可直接在设置页/原生表单操作，或对应明确的高级使用场景；本轮不改行为。 |
+| 保留——有界面 / 明确场景 | 29 | 用户可直接在设置页/原生表单操作，或对应明确的高级使用场景；本轮不改行为。 |
 | 保留——内部边界 | 26 | 不面向普通用户，但承担超时、预算、隔离、轮转、单派发契约等运行边界；本轮保留。 |
 | 冻结成常量（仍接受旧键） | 2 | 值固定为常量，配置里写旧键仍可解析（不报错），但不改变行为；本轮不删除键。 |
 | 标弃用（仍读不删） | 12 | 旧上限四项、不产生提醒信号的卡住阈值，以及 D7 已删除功能的 refinement 三键；归一化仍读取以兼容旧配置，但不再产生相应行为。 |
 | 冻结待定 | 1 | 仅 `multiBatchEnabled`：无真实收益证据前保持默认关闭/冻结；观察期不改默认，不删键，待后续专项评审。 |
-| **合计** | **71** | 与 DEFAULTS 键数一致 |
+| **合计** | **70** | 与 DEFAULTS 键数一致 |
 
 ## 分档明细（折叠）
 
 <details>
-<summary><b>保留——有界面 / 明确场景</b>（30 项）— 用户可直接在设置页/原生表单操作，或对应明确的高级使用场景；本轮不改行为。</summary>
+<summary><b>保留——有界面 / 明确场景</b>（29 项）— 用户可直接在设置页/原生表单操作，或对应明确的高级使用场景；本轮不改行为。</summary>
 
 | # | 配置键 | 默认值 | 理由 |
 |---:|---|---|---|
@@ -44,8 +44,7 @@
 | 19 | `maxOutboundImages` | `4` | 设置页一次外发图片张数上限（0=不限）。 |
 | 20 | `maxOutboundImageBytes` | `1048576` | 设置页单张图片体积上限（默认 1 MB）。 |
 | 21 | `reviewProfile` | `"general"` | 明确场景：general 通用复核 / security 追加安全审计清单。 |
-| 22 | `fallbackRoute` | `""` | 明确场景：主路由限流/5xx/不可用时用户显式配置的降级路由（留空不降级）。 |
-| 23 | `finalReview` | `true` | 设置页『收尾复核』开关，默认开启；本轮不改默认。 |
+| 22 | `finalReview` | `true` | 设置页『收尾复核』开关，默认开启；本轮不改默认。 |
 | 24 | `finalReviewInterimMode` | `"skip"` | 明确场景：中途汇报回合 skip 跳过 / review 按阶段巡检口径审。 |
 | 25 | `finalReviewProactiveFallback` | `true` | 明确场景：定时巡检模式下回合早停时补一次收尾复核。 |
 | 26 | `auditPolicy` | `"explicit"` | 显式独立复核总策略（explicit 显式触发 / off 关闭），也只有这两个已实现口径。 |
@@ -105,8 +104,8 @@
 
 | # | 配置键 | 默认值 | 理由 |
 |---:|---|---|---|
-| 59 | `maxInputTokens` | `6000` | 旧上限四项之一：只在显式配置时约束 maxOutputTokens，实际窗口由路由/目录与动态预算决定；保留读取兼容旧配置。 |
-| 60 | `maxOutputTokens` | `4096` | 旧上限四项之一：未显式配置时走动态输出预算；显式旧值只作基线并给出移除指引。 |
+| 59 | `maxInputTokens` | `6000` | 历史字段：不参与容量或输出预算钳制，保留读取兼容旧配置。 |
+| 60 | `maxOutputTokens` | `4096` | 未显式配置时插件不下发 maxTokens，使用宿主/模型默认（不做声明上限上探或硬顶回退）；宿主 prepareCall 实际生效值记入 hostMaxTokens。显式配置时原样下发；旧版持久化 2048 保留并提示可移除。 |
 | 61 | `maxConversationBytes` | `120000` | 旧上限四项之一：显式配置变成硬顶，默认走自适应动态预算；保留旧键读取。 |
 | 62 | `maxEvents` | `4000` | 旧上限四项之一：会话事件窗口旧上限；默认 4000，显式旧值仍读取并提示移除。 |
 | 63 | `stuckToolCallsThreshold` | `16` | 无提醒信号阈值：tool_calls 原因从不进入 stuckNudge 文案，不影响实际提醒；标弃用。 |
@@ -141,7 +140,7 @@
 
 ## O6 公开配置面（0.13.0 起生效）
 
-> 观察期仍保留 `DEFAULTS` 的 **71 个历史键**与默认值；冻结守卫、旧配置兼容与上表分档不变。以下 **28 项**是公开的活跃配置：普通用户只需要理解主区 16 项；高级 9 项在设置页默认折叠；部署 3 项只在维护者文档出现。其余 **43 项为兼容/隐藏保值**：继续按旧语义读取、不进公开设置、不新增修改入口；观察期结束后再评估物理移除。
+> 观察期仍保留 `DEFAULTS` 的 **70 个历史键**与默认值；冻结守卫、旧配置兼容与上表分档不变。以下 **27 项**是公开的活跃配置：普通用户只需要理解主区 16 项；高级 8 项在设置页默认折叠；部署 3 项只在维护者文档出现。其余 **43 项为兼容/隐藏保值**：继续按旧语义读取、不进公开设置、不新增修改入口；观察期结束后再评估物理移除。
 
 ### 主区 16 项（默认展开）
 
@@ -164,13 +163,12 @@
 | `budgetMaxCallsPerDay` | 0 | 每日调用次数上限，0 不限 |
 | `decisionLogEnabled` | true | 决策日志（只记元数据，不记正文） |
 
-### 高级 9 项（设置页默认折叠）
+### 高级 8 项（设置页默认折叠）
 
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `auditPolicy` | explicit | 独立复核：仅 `/advisor audit` 显式标记 / 关闭 |
 | `auditFamilyPolicy` | prefer_different | 复核模型谱系：尽量不同 / 必须核实不同 |
-| `fallbackRoute` | "" | 备用路由：主路由限流或失败时的显式降级路由 |
 | `modelContextWindow` | 0 | 手工声明模型窗口 Token；0 自动读取 |
 | `contextStrategy` | smart | 上下文覆盖：economy / smart / complete |
 | `maxOutboundImages` | 4 | 单次外发图片张数上限（0 不限） |
@@ -194,5 +192,5 @@
 ### D7 决定后的分档变化（实现记录）
 
 - **已删除**：`src/refinement.js`、工具内改进轮次/追加额度/自评置信度解析与专属测试；旧配置写 `refineEnabled:true` 也不再产生提示、额度或结果字段。
-- `refineEnabled`、`refineThreshold`、`maxRefinements` 保留在 `DEFAULTS`（71 键与默认值不变，冻结守卫原样通过），在分档中归为 **deprecated 兼容**；`freeze-pending` 只剩 `multiBatchEnabled`（继续冻结默认关）。
-- 新增档位合计：keep 30 / keep-internal 26 / freeze-constant 2 / deprecated 12 / freeze-pending 1 = 71。
+- `refineEnabled`、`refineThreshold`、`maxRefinements` 保留在 `DEFAULTS`（移除 `fallbackRoute` 后共 70 键），在分档中归为 **deprecated 兼容**；`freeze-pending` 只剩 `multiBatchEnabled`（继续冻结默认关）。
+- 新增档位合计：keep 29 / keep-internal 26 / freeze-constant 2 / deprecated 12 / freeze-pending 1 = 70。

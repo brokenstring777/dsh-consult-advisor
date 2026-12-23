@@ -7,6 +7,7 @@
  */
 
 import { cutToBytes } from './redaction.js'
+import { normalizeUsage } from './usage.js'
 
 /** 插件本地响应字节上限触发时追加的尾注（明确归因为插件本地裁剪，绝不写成模型输出上限）。 */
 export const LOCAL_CLIP_MARKER = '[The advice was cut off here at the plugin local response size limit.]'
@@ -67,12 +68,23 @@ export const DIAGNOSTIC_PARTIAL_REASONS = Object.freeze([
 
 /** `maxOutputTokens` 生效来源枚举。 */
 export const MAX_OUTPUT_TOKEN_SOURCES = Object.freeze([
+  'model_default',
   'default',
-  'dynamic_reasoning',
-  'dynamic_audit',
   'legacy_persisted_2048',
   'explicit_config',
   'unknown',
+])
+
+/** 宿主 prepareCall 实际生效 maxTokens 的来源枚举。 */
+export const HOST_MAX_TOKEN_SOURCES = Object.freeze([
+  'unset', 'host_default', 'host_config', 'request_explicit', 'unknown',
+])
+
+/** 输出诊断可记录的截断/未完成原因枚举。 */
+export const OUTPUT_DIAGNOSTIC_REASONS = Object.freeze([
+  'none', 'max_tokens', 'collection_limit', 'local_clip', 'empty_output',
+  'provider_error', 'stream_failed', 'no_terminal_state', 'unexpected_finish',
+  'timeout', 'cancelled', 'invalid_output', 'unknown',
 ])
 
 const GENERATION_SET = new Set(GENERATION_INTEGRITY)
@@ -81,7 +93,9 @@ const LOCAL_SET = new Set(LOCAL_DELIVERY)
 const HOST_VIS_SET = new Set(HOST_VISIBILITY)
 const BRIDGE_VIS_SET = new Set(BRIDGE_INPUT_VISIBILITY)
 const BUDGET_SOURCE_SET = new Set(MAX_OUTPUT_TOKEN_SOURCES)
+const HOST_MAX_TOKEN_SOURCE_SET = new Set(HOST_MAX_TOKEN_SOURCES)
 const DIAGNOSTIC_PARTIAL_SET = new Set(DIAGNOSTIC_PARTIAL_REASONS)
+const OUTPUT_DIAGNOSTIC_REASON_SET = new Set(OUTPUT_DIAGNOSTIC_REASONS)
 
 /** 仅识别文末由插件渲染器写入的恢复锚点（必须位于文本末尾且带插件签名字段），防止正文内嵌伪造标签劫持。 */
 const TRAILING_ADVISOR_META_RE = /(?:^|\r?\n)\[advisor-meta:([^\r\n\]]{1,512})\]\s*$/
@@ -306,6 +320,11 @@ export function buildOutputDiagnostics(input = {}) {
   const maxOutputTokensSource = BUDGET_SOURCE_SET.has(input?.maxOutputTokensSource)
     ? input.maxOutputTokensSource
     : 'unknown'
+  const hostMaxTokens = posInt(input?.hostMaxTokens) ?? posInt(response.hostMaxTokens)
+  const hostMaxTokensSource = HOST_MAX_TOKEN_SOURCE_SET.has(input?.hostMaxTokensSource)
+    ? input.hostMaxTokensSource
+    : (HOST_MAX_TOKEN_SOURCE_SET.has(response.hostMaxTokensSource) ? response.hostMaxTokensSource : 'unknown')
+  const usage = normalizeUsage(response.usage ?? input?.usage)
   const maxResponseBytes = posInt(parsed?.maxBodyBytes) ?? posInt(input?.maxResponseBytes)
   const outputBytesBefore = nonNegInt(parsed?.outputBytesBefore)
     ?? (typeof response.text === 'string' ? Buffer.byteLength(response.text, 'utf8') : undefined)
@@ -317,6 +336,26 @@ export function buildOutputDiagnostics(input = {}) {
     ? [...new Set(input.partialReasons.filter(r => typeof r === 'string' && DIAGNOSTIC_PARTIAL_SET.has(r)))]
     : []
 
+  const truncationReasons = []
+  const addReason = reason => {
+    if (typeof reason === 'string' && OUTPUT_DIAGNOSTIC_REASON_SET.has(reason) && reason !== 'none' && !truncationReasons.includes(reason)) {
+      truncationReasons.push(reason)
+    }
+  }
+  if (response.status === 'truncated' || response.truncated === true) {
+    addReason(response.truncationReason === 'collection_limit' ? 'collection_limit' : 'max_tokens')
+  }
+  if (parsed?.truncated === true || parsed?.clipped === true) addReason('local_clip')
+  if (parsed?.reason === 'empty_output') addReason('empty_output')
+  if (response.status === 'timeout') addReason('timeout')
+  if (response.status === 'cancelled') addReason('cancelled')
+  if (response.status === 'invalid_output') addReason('invalid_output')
+  for (const reason of [
+    response.reason, response.truncationReason, response.outputIncompleteReason,
+  ]) addReason(reason)
+  for (const reason of reasons) addReason(reason)
+  const truncationReason = truncationReasons[0] ?? 'none'
+
   return Object.freeze({
     generationIntegrity,
     collectionIntegrity,
@@ -326,6 +365,15 @@ export function buildOutputDiagnostics(input = {}) {
     partialReasons: Object.freeze(reasons),
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
     maxOutputTokensSource,
+    ...(hostMaxTokens === undefined ? {} : { hostMaxTokens }),
+    hostMaxTokensSource,
+    truncationReason,
+    truncationReasons: Object.freeze(truncationReasons),
+    ...(usage === undefined ? {} : {
+      actualInputTokens: usage.billedInputTokens,
+      actualOutputTokens: usage.outputTokens,
+      actualTotalTokens: usage.totalTokens,
+    }),
     ...(maxResponseBytes === undefined ? {} : { maxResponseBytes }),
     ...(outputBytesBefore === undefined ? {} : { outputBytesBefore }),
     ...(bodyBytesAfterClip === undefined ? {} : { bodyBytesAfterClip }),

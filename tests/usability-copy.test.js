@@ -111,39 +111,6 @@ function baseServices(ctx, registrations, control) {
   })
 }
 
-async function mountSettings(initial, catalogImpl, locale = 'zh-CN') {
-  const harness = createReactHarness()
-  const mod = loadClientModule(harness.react, { fetch: statsFetch() })
-  const ctx = createCordisLikeCtx()
-  const registrations = []
-  const control = createFormControl({ ...BASE_SETTINGS, ...initial })
-  baseServices(ctx, registrations, control)
-  ctx.provide('locale', { getSnapshot: () => ({ active: locale }), subscribe: () => () => {} })
-  const modelsNamespace = { catalog: catalogImpl || (async () => ({ ok: true, value: { groups: CATALOG_GROUPS } })) }
-  ctx.provide('remote', { models: modelsNamespace })
-  ctx.provide('remote.models', modelsNamespace)
-  mod.apply(ctx)
-  const section = registrations.find(r => r.meta.name === 'settings.section')
-  assert.ok(section, '应注册设置页')
-  let tree = harness.render(section.component, {})
-  await flush()
-  tree = harness.rerender()
-  await flush()
-  tree = harness.rerender()
-  return {
-    harness,
-    ctx,
-    control,
-    registrations,
-    get tree() { return tree },
-    set tree(next) { tree = next },
-    close() {
-      harness.unmount()
-      ctx.dispose()
-    },
-  }
-}
-
 async function mountCapsule(initial, catalogImpl, options = {}) {
   const harness = createReactHarness()
   const mod = loadClientModule(harness.react, { fetch: statsFetch() })
@@ -176,6 +143,7 @@ async function mountCapsule(initial, catalogImpl, options = {}) {
     harness,
     ctx,
     control,
+    registrations,
     get tree() { return tree },
     set tree(next) { tree = next },
     close() {
@@ -198,10 +166,12 @@ test('可用性文档：README 口径统一、版本更新、依赖事实修正�
   const en = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
   const roadmap = fs.readFileSync(path.join(ROOT, 'docs/ROADMAP.zh.md'), 'utf8')
   const design = fs.readFileSync(path.join(ROOT, 'docs/DESIGN.zh.md'), 'utf8')
-  assert.match(zh, /## 三条入口：全局默认与本对话覆盖/)
-  assert.match(zh, /逐字段优先级为 \*\*本对话覆盖 > 全局默认\*\*/)
+  assert.match(zh, /## 三条入口：本对话自决（无全局默认顾问）/)
+  assert.match(zh, /每个新对话默认关闭且无模型，不继承其他对话或全局配置/)
+  assert.match(zh, /选择模型只保存本对话配置，不自动开启/)
+  assert.match(zh, /界面与文档不宣称“无上限”/)
   assert.match(zh, /显式独立复核（`\/advisor audit`）与可行的多批工具计划始终强制确认/)
-  assert.match(zh, /状态：0\.14\.0（当前版本/)
+  assert.match(zh, /状态：0\.15\.0（/)
   assert.match(zh, /只声明在 `peerDependencies`[\s\S]*不在 `dependencies`[\s\S]*没有 `dependencies` 字段/)
   assert.match(zh, /\*\*卡住提醒\*\*[\s\S]*\*\*跟随（提醒后调用顾问）\*\*[\s\S]*\*\*误报\*\*[\s\S]*未跟随不等于误报/)
   assert.doesNotMatch(zh, /永远同步|同一份活配置|状态：0\.12\.1|这些都还没暴露/)
@@ -209,9 +179,12 @@ test('可用性文档：README 口径统一、版本更新、依赖事实修正�
   assert.match(en, /Fresh installs use the patch default `confirmBeforeSend=false`/)
   assert.match(en, /Explicit audit and feasible multi-batch plans always require confirmation/)
   assert.doesNotMatch(roadmap, /三条入口（设置页 \/ 模型菜单 \/ `\/advisor`）写同一份活配置/)
-  assert.match(roadmap, /当前 npm `latest` 为 `0\.14\.0`/)
+  assert.match(roadmap, /当前 npm `latest` 为 `0\.15\.0`/)
   assert.doesNotMatch(design, /这些都还没暴露到设置页/)
-  assert.match(design, /`auditPolicy`.*与 `auditFamilyPolicy`.*已在设置页默认折叠的「高级选项 → 独立复核」中提供/)
+  assert.match(design, /删除了全局硬刹车/)
+  assert.match(zh, /finalReview.*本对话开关.*默认关闭/s)
+  assert.match(zh, /fallbackRoute.*已删除/s)
+  assert.match(zh, /设置页.*四项全局高级配置/)
 })
 
 test('中英文文案词典键对齐且非空', () => {
@@ -229,281 +202,86 @@ test('中英文文案词典键对齐且非空', () => {
   }
 })
 
-test('首次启用：未选模型明示先选模型，开关不假装开启；静默外发说明在启用决策点', async () => {
-  const s = await mountSettings({ enabled: false, confirmBeforeSend: false })
+test('顾问设置页仅恢复四项高级配置，胶囊保持独立无跳设置页按钮', async () => {
+  const s = await mountCapsule({ enabled: true, provider: 'p', model: 'm', strategy: 'proactive', finalReview: true, fallbackRoute: 'p/m' })
   try {
-    const hero = findNodes(s.tree, n => n.props?.className === 'ca-heroCard')[0]
-    const heroText = collectText(hero).join(' ')
-    assert.match(heroText, /先选择顾问模型，再开启/)
-    assert.match(heroText, /尚未选择顾问模型。请先点下方「选择模型」/)
-    assert.match(heroText, /当前为静默外发/)
-    assert.match(heroText, /显式独立复核与可行的多批计划仍强制确认/)
-    const mode = findNodes(hero, n => n.props?.['data-enable-send-mode'] !== undefined)[0]
-    assert.equal(mode.props['data-enable-send-mode'], 'silent')
-    const toggle = findNodes(hero, n => n.type === 'button' && n.props?.role === 'switch')[0]
-    assert.equal(toggle.props['aria-checked'], false)
-    toggle.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.enabled, false, '未选模型时不能把开关写成开启')
-    assert.equal(s.control.mutated.length, 0)
-    assert.ok(findNodes(s.tree, n => n.props?.['data-picker'] === 'advisor').length === 1, '点击后应展开模型选择器')
-  } finally {
-    s.close()
-  }
-
-  const confirm = await mountSettings({ enabled: false, confirmBeforeSend: true })
-  try {
-    const notice = findNodes(confirm.tree, n => n.props?.['data-enable-send-mode'] !== undefined)[0]
-    assert.equal(notice.props['data-enable-send-mode'], 'confirm')
-    assert.match(collectText(notice).join(' '), /外发前确认已开启/)
-    assert.match(collectText(notice).join(' '), /多批计划仍强制确认/)
-  } finally {
-    confirm.close()
-  }
-})
-
-test('同模型路由：设置页对本对话主模型清单即时警示；胶囊按当前主模型 warn 且模型项标注', async () => {
-  const s = await mountSettings({ enabled: true, provider: 'p', model: 'm', route: 'p/m', scope: 'selected', mainModels: ['p/m'] })
-  try {
-    const warn = findNodes(s.tree, n => n.props?.['data-same-model-warning'] === 'true')[0]
-    assert.ok(warn, '顾问在指定主模型清单内时必须即时警示')
-    assert.match(collectText(warn).join(' '), /当前顾问模型也在「仅指定主模型」清单中/)
-    assert.match(collectText(warn).join(' '), /会自动跳过、不调用顾问/)
-  } finally {
-    s.close()
-  }
-
-  const different = await mountSettings({ enabled: true, provider: 'p', model: 'm', route: 'p/m', scope: 'selected', mainModels: ['q/n'] })
-  try {
-    assert.equal(findNodes(different.tree, n => n.props?.['data-same-model-warning'] === 'true').length, 0)
-  } finally {
-    different.close()
-  }
-
-  const capsule = await mountCapsule(
-    { enabled: true, provider: 'p', model: 'm', route: 'p/m', confirmBeforeSend: true },
-    null,
-    { mainProjection: { next: { provider: 'p', model: 'm' }, lastUsed: { provider: 'q', model: 'n' } } },
-  )
-  try {
-    findNodes(capsule.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
-    await settle(capsule)
-    const warn = findNodes(capsule.tree, n => n.props?.['data-same-model-warning'] === 'true')[0]
-    assert.ok(warn, '当前主模型与生效顾问路由相同时必须在默认打开的本对话页即时警示')
-    assert.match(collectText(warn).join(' '), /同一路由（p\/m）/)
-    assert.match(collectText(warn).join(' '), /自动跳过、不调用顾问/)
-    // 决策 6A：外发提示与默认模型卡位于「全局默认」Tab。
-    findNodes(capsule.tree, n => n.type === 'button' && n.props?.['data-capsule-tab'] === 'global')[0].props.onClick()
-    capsule.tree = capsule.harness.rerender()
-    const mode = findNodes(capsule.tree, n => n.props?.['data-capsule-send-mode'] !== undefined)[0]
-    assert.equal(mode.props['data-capsule-send-mode'], 'confirm')
-    assert.match(collectText(mode).join(' '), /多批计划仍强制确认/)
-    findNodes(capsule.tree, n => n.type === 'button' && n.props?.['data-action'] === 'capsule-pick-model')[0].props.onClick()
-    capsule.tree = capsule.harness.rerender()
-    const warnItem = findNodes(capsule.tree, n => n.props?.className === 'ca-menuItem' && n.props?.['data-selected'] === 'true')[0]
-    assert.ok(warnItem, '当前顾问模型应在列表中')
-    assert.match(collectText(warnItem).join(' '), /与主模型相同，会被跳过/)
-  } finally {
-    capsule.close()
-  }
-
-  const distinct = await mountCapsule(
-    { enabled: true, provider: 'p', model: 'm', route: 'p/m' },
-    null,
-    { mainProjection: { next: null, lastUsed: { provider: 'q', model: 'n' } } },
-  )
-  try {
-    findNodes(distinct.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
-    await settle(distinct)
-    assert.equal(findNodes(distinct.tree, n => n.props?.['data-same-model-warning'] === 'true').length, 0)
-    assert.equal(findNodes(distinct.tree, n => n.props?.className === 'ca-menuWarnTag').length, 0)
-  } finally {
-    distinct.close()
-  }
-})
-
-test('选模失败给出下一步并可重试：设置页从失败恢复，空目录给出配置说明', async () => {
-  let calls = 0
-  const s = await mountSettings({ enabled: false }, async () => {
-    calls += 1
-    if (calls === 1) return { ok: false, error: { code: 'INTERNAL', message: 'boom' } }
-    return { ok: true, value: { groups: CATALOG_GROUPS } }
-  })
-  try {
-    findNodes(s.tree, n => n.type === 'button' && n.props?.['data-action'] === 'pick-advisor')[0].props.onClick()
+    const section = s.registrations.find(r => r.meta.name === 'settings.section' && r.meta.id === 'consult-advisor')
+    assert.ok(section, 'settings.section 应已重新注册')
+    assert.equal(section.meta.label(), '顾问')
+    assert.equal(s.registrations.filter(r => r.meta.name === 'settings.section').length, 1)
+    assert.ok(s.registrations.some(r => r.meta.name === 'conversation.input.right' && r.meta.id === 'consult-advisor'))
+    const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+    trigger.props.onClick()
     s.tree = s.harness.rerender()
-    let text = collectText(s.tree).join(' ')
-    assert.match(text, /读取模型目录失败。/)
-    assert.match(text, /下一步：检查模型提供方的配置与连接后重试/)
-    const retry = findNodes(s.tree, n => n.type === 'button' && n.props?.['data-action'] === 'catalog-retry')[0]
-    assert.ok(retry, '读取失败必须给出可点击的重试')
-    assert.equal(collectText(retry).join(' '), '重新加载模型目录')
-    retry.props.onClick()
-    await settle(s, 3)
-    assert.ok(calls >= 2, '重试必须重新调用既有目录读取')
-    text = collectText(s.tree).join(' ')
-    assert.match(text, /Model OK/, '重试成功后应显示可用模型')
-    assert.doesNotMatch(text, /读取模型目录失败。/)
-  } finally {
-    s.close()
-  }
-
-  const empty = await mountSettings({ enabled: false }, async () => ({ ok: true, value: { groups: [] } }))
-  try {
-    findNodes(empty.tree, n => n.type === 'button' && n.props?.['data-action'] === 'pick-advisor')[0].props.onClick()
-    empty.tree = empty.harness.rerender()
-    const text = collectText(empty.tree).join(' ')
-    assert.match(text, /没有可用的模型目录。/)
-    assert.match(text, /下一步：请先在宿主或对应模型插件中配置并启用至少一个模型提供方，然后重试。/)
-    assert.ok(findNodes(empty.tree, n => n.props?.['data-action'] === 'catalog-retry').length >= 1)
-  } finally {
-    empty.close()
-  }
+    const pop = findNodes(s.tree, n => n.props?.['data-pane'] !== undefined && n.props?.className?.includes?.('ca-pop'))[0]
+    assert.ok(pop, '胶囊单页仍可用')
+    assert.equal(findNodes(pop, n => n.props?.['data-action'] === 'open-settings').length, 0, '胶囊不再提供跳转设置页按钮')
+    assert.equal(findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'pick-advisor').length, 1, '保留选模型')
+    assert.equal(findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-enabled').length, 1, '保留开关')
+    assert.equal(findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'pick-strategy').length, 1, '保留协作模式入口')
+    findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'pick-strategy')[0].props.onClick()
+    s.tree = s.harness.rerender()
+    const strategyPop = findNodes(s.tree, n => n.props?.['data-pane'] === 'strategy')[0]
+    assert.equal(findNodes(strategyPop, n => n.type === 'button' && n.props?.['data-strategy']).length, 3, '协作模式子页保留三策略')
+  } finally { s.close() }
 })
 
-test('胶囊首次启用提示、静默外发提示与目录重试串联生效', async () => {
-  let calls = 0
-  const c = await mountCapsule({ enabled: false, provider: '', model: '', confirmBeforeSend: false }, async () => {
-    calls += 1
-    if (calls <= 2) return { ok: false, error: { code: 'INTERNAL', message: 'boom' } }
-    return { ok: true, value: { groups: CATALOG_GROUPS } }
-  })
+test('胶囊单页默认态：预填记住的模型/策略但默认关闭（不继承 enabled），无全局 Tab/inherit', async () => {
+  const s = await mountCapsule(
+    { enabled: true, provider: 'p', model: 'm', strategy: 'proactive', reasoningEffort: 'high', finalReview: true, fallbackRoute: 'p/m' },
+    null,
+    { sessionProjection: { enabled: null, strategy: null, provider: null, model: null, reasoningEffort: null, rev: 0 } },
+  )
   try {
-    findNodes(c.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
-    await settle(c, 3)
-    const mode = findNodes(c.tree, n => n.props?.['data-capsule-send-mode'] !== undefined)[0]
-    assert.equal(mode.props['data-capsule-send-mode'], 'silent')
-    assert.match(collectText(mode).join(' '), /当前为静默外发/)
-    assert.match(collectText(mode).join(' '), /多批计划仍强制确认/)
-    const headerSwitch = findNodes(c.tree, n => n.type === 'button' && n.props?.role === 'switch' && n.props?.['aria-label'] === '开启顾问')[0]
-    assert.ok(headerSwitch)
-    headerSwitch.props.onClick()
-    c.tree = c.harness.rerender()
-    assert.equal(c.control.state.enabled, false, '未选模型时点击开启只能进入选模，不得写 enabled')
-    const hint = findNodes(c.tree, n => n.props?.['data-need-model-hint'] === 'true')[0]
-    assert.ok(hint, '进入选模时必须明示先选模型')
-    assert.match(collectText(hint).join(' '), /请先选择一个顾问模型；选好后会自动开启顾问/)
-    let text = collectText(c.tree).join(' ')
-    assert.match(text, /读取模型目录失败。/)
-    const retry = findNodes(c.tree, n => n.type === 'button' && n.props?.['data-action'] === 'catalog-retry')[0]
-    assert.ok(retry)
-    retry.props.onClick()
-    await settle(c, 4)
-    assert.ok(calls >= 3, '胶囊重试必须重新读取目录')
-    text = collectText(c.tree).join(' ')
-    assert.match(text, /Model OK/)
-    assert.doesNotMatch(text, /读取模型目录失败。/)
-  } finally {
-    c.close()
-  }
+    const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+    assert.equal(trigger.props['data-state'], 'off', '记住只做预填，绝不自动开启')
+    assert.equal(trigger.props['data-dot-state'], 'off', '关闭态为灰点')
+    assert.equal(trigger.props['data-strategy'], 'proactive', '新对话预填上次协作模式')
+    assert.equal(collectText(trigger).join('').trim(), '', '纯图标胶囊不显示模型名或文字')
+    assert.match(trigger.props.title, /Model M/, 'tooltip 含预填顾问模型')
+    assert.match(trigger.props.title, /定时巡检/, 'tooltip 含协作模式')
+    assert.match(trigger.props.title, /思考深度：(high|High)/, 'tooltip 含思考深度')
+    trigger.props.onClick()
+    s.tree = s.harness.rerender()
+    const pop = findNodes(s.tree, n => n.props?.['data-pane'] !== undefined && n.props?.className?.includes?.('ca-pop'))[0]
+    const text = collectText(pop).join(' ')
+    assert.match(text, /Model M/)
+    assert.match(text, /High|high/)
+    assert.match(text, /巡检/)
+    assert.ok(!text.includes('全局'))
+    assert.ok(!text.includes('inherit'))
+    assert.equal(findNodes(pop, n => n.props?.['data-tab-panel']).length, 0)
+    assert.equal(findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'pick-strategy').length, 1)
+    assert.equal(findNodes(pop, n => n.props?.['data-hint'] === 'need-model').length, 0, '已预填模型时不提示先选模型')
+  } finally { s.close() }
 })
 
-test('脱敏与凭据策略拆成独立控件；图片开关有明确状态；预算与高级预设语义清楚', async () => {
-  const s = await mountSettings({ enabled: true, provider: 'p', model: 'm', route: 'p/m', confirmBeforeSend: true })
+test('胶囊单页已配置态：同主模型即时警示；开关/策略文案无全局继承误导', async () => {
+  const s = await mountCapsule(
+    { enabled: false, provider: 'p', model: 'm', strategy: 'proactive' },
+    null,
+    {
+      mainProjection: { next: { provider: 'p', model: 'm' } },
+      sessionProjection: { enabled: true, strategy: 'minimax', provider: 'p', model: 'm', rev: 2 },
+    },
+  )
   try {
-    const redaction = findNodes(s.tree, n => n.props?.['data-setting-group'] === 'redaction')[0]
-    const secrets = findNodes(s.tree, n => n.props?.['data-setting-group'] === 'secret-policy')[0]
-    assert.ok(redaction && secrets && redaction !== secrets, '两项设置必须是独立分组')
-    assert.equal(findNodes(redaction, n => n.props?.['data-secret-policy'] !== undefined).length, 0, '脱敏开关组内不得混入凭据策略')
-    assert.equal(findNodes(secrets, n => n.props?.['data-redact'] !== undefined).length, 0, '凭据策略组内不得混入脱敏开关')
-    const redactSwitch = findNodes(redaction, n => n.props?.['data-redact'] === 'true')[0]
-    assert.equal(redactSwitch.type, 'button')
-    assert.equal(redactSwitch.props.role, 'switch')
-    assert.equal(redactSwitch.props['aria-checked'], true)
-    assert.equal(findNodes(secrets, n => n.props?.['data-secret-policy'] !== undefined).length, 2)
-    redactSwitch.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.redactBeforeSend, false)
-    assert.equal(s.control.state.secretPolicy, 'mask', '关闭脱敏不应改变凭据策略')
-    const block = findNodes(s.tree, n => n.props?.['data-secret-policy'] === 'block')[0]
-    block.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.secretPolicy, 'block')
-    assert.equal(s.control.state.redactBeforeSend, false, '选择凭据策略不应改变脱敏开关')
-
-    let imageSwitch = findNodes(s.tree, n => n.props?.['data-outbound-images'] === 'true')[0]
-    assert.equal(imageSwitch.type, 'button')
-    assert.equal(imageSwitch.props.role, 'switch')
-    assert.equal(imageSwitch.props['aria-checked'], true)
-    assert.match(collectText(findNodes(s.tree, n => n.props?.['data-outbound-images-state'] === 'true')[0]).join(' '), /允许外发/)
-    imageSwitch.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.outboundImagesEnabled, false)
-    imageSwitch = findNodes(s.tree, n => n.props?.['data-outbound-images'] === 'true')[0]
-    assert.equal(imageSwitch.props['aria-checked'], false)
-    assert.match(collectText(findNodes(s.tree, n => n.props?.['data-outbound-images-state'] === 'true')[0]).join(' '), /禁止外发/)
-
-    const allText = collectText(s.tree).join(' ')
-    assert.match(allText, /留空或 0 表示不限/)
-    assert.match(allText, /额度只在单个 DSH 进程内协调，多个窗口或客户端不共享/)
-    assert.match(allText, /改动写入全局默认，本对话已单独覆盖的字段仍以本对话为准/)
-    const imageLimits = findNodes(s.tree, n => n.props?.['data-setting-group'] === 'image-limits')[0]
-    assert.ok(imageLimits)
-    const limitsText = collectText(imageLimits).join(' ')
-    assert.match(limitsText, /每次最多几张/)
-    assert.match(limitsText, /单张图片最大体积/)
-    assert.match(limitsText, /下面两项分别限制每次最多发送几张图片、单张图片最大多大/)
-    const countGroup = findNodes(imageLimits, n => n.props?.['data-image-count-preset-group'] === 'true')[0]
-    const bytesGroup = findNodes(imageLimits, n => n.props?.['data-image-bytes-preset-group'] === 'true')[0]
-    assert.ok(countGroup && bytesGroup && countGroup !== bytesGroup, '张数与单图体积必须是两组独立预设')
-    assert.deepEqual(findNodes(countGroup, n => n.props?.['data-image-count-preset'] !== undefined).map(n => n.props['data-image-count-preset']), ['0', '2', '4', '8'])
-    assert.match(collectText(countGroup).join(' '), /不限 2 张 4 张 8 张/)
-    assert.deepEqual(findNodes(bytesGroup, n => n.props?.['data-image-bytes-preset'] !== undefined).map(n => n.props['data-image-bytes-preset']), ['262144', '1048576', '4194304'])
-    assert.match(collectText(bytesGroup).join(' '), /256 KB 1 MB 4 MB/)
-  } finally {
-    s.close()
-  }
-})
-
-test('设置页选模型：全局关闭且已有模型时更换不写 enabled，未选模型首次选择仍自动启用', async () => {
-  const s = await mountSettings({ enabled: false, provider: 'p', model: 'm', route: 'p/m', reasoningEffort: '' })
-  try {
-    // 全局关闭且已有模型：更换为 Model OK，只更新 provider/model/route。
-    findNodes(s.tree, n => n.type === 'button' && n.props?.['data-action'] === 'pick-advisor')[0].props.onClick()
-    await settle(s)
-    let picker = findNodes(s.tree, n => n.props?.['data-picker'] === 'advisor')[0]
-    assert.ok(picker, '点击更换模型应展开设置页顾问模型选择器')
-    const nextItem = findNodes(picker, n => n.type === 'button' && n.props?.className === 'ca-menuItem')
-      .find(b => collectText(b).join(' ').includes('Model OK'))
-    assert.ok(nextItem, '应列出同一提供方下的 Model OK')
-    nextItem.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.provider, 'p')
-    assert.equal(s.control.state.model, 'model-ok')
-    assert.equal(s.control.state.route, 'p/model-ok')
-    assert.equal(s.control.state.enabled, false, '全局关闭且已有模型时更换模型不得顺带开启全局')
-    assert.equal(s.control.mutated.length, 1)
-    assert.deepEqual(s.control.mutated[0].map(op => op.path[0]), ['provider', 'model', 'route'], '更换已有模型不得写 enabled')
-
-    // 通过设置页「清除模型」回到未选模型状态。
-    const clearBtn = findNodes(s.tree, n => n.type === 'button' && n.props?.['data-action'] === 'clear-advisor')[0]
-    assert.ok(clearBtn, '已有模型时应显示清除模型按钮')
-    clearBtn.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.provider, '')
-    assert.equal(s.control.state.model, '')
-    assert.equal(s.control.state.enabled, false)
-    s.control.mutated.length = 0
-
-    // 未选模型时点击「选择模型」：首次选模型仍自动启用。
-    const pickBtn = findNodes(s.tree, n => n.type === 'button' && n.props?.['data-action'] === 'pick-advisor')[0]
-    assert.ok(pickBtn)
-    pickBtn.props.onClick()
-    await settle(s)
-    picker = findNodes(s.tree, n => n.props?.['data-picker'] === 'advisor')[0]
-    assert.ok(picker, '点击选择模型应展开设置页模型选择器')
-    const firstItem = findNodes(picker, n => n.type === 'button' && n.props?.className === 'ca-menuItem')
-      .find(b => collectText(b).join(' ').includes('Model M'))
-    assert.ok(firstItem, '应列出 Model M')
-    firstItem.props.onClick()
-    await settle(s)
-    assert.equal(s.control.state.provider, 'p')
-    assert.equal(s.control.state.model, 'm')
-    assert.equal(s.control.state.route, 'p/m')
-    assert.equal(s.control.state.enabled, true, '未选模型时首次选择模型应自动启用全局')
-    assert.equal(s.control.mutated.length, 1)
-    assert.ok(s.control.mutated[0].some(op => op.op === 'set' && op.path[0] === 'enabled' && op.value === true), '首次选模型应写入 enabled=true')
-  } finally {
-    s.close()
-  }
+    const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+    assert.equal(trigger.props['data-state'], 'on', '全局 enabled=false 不拦截本对话显式开启')
+    assert.equal(trigger.props['data-dot-state'], 'on', '开启态为绿点')
+    assert.equal(trigger.props['data-strategy'], 'minimax')
+    assert.equal(collectText(trigger).join('').trim(), '', '纯图标胶囊不显示文字')
+    assert.match(trigger.props.title, /Model M/)
+    assert.match(trigger.props.title, /节点把关/)
+    assert.match(trigger.props.title, /思考深度：默认/)
+    trigger.props.onClick()
+    s.tree = s.harness.rerender()
+    const pop = findNodes(s.tree, n => n.props?.['data-pane'] !== undefined && n.props?.className?.includes?.('ca-pop'))[0]
+    const warn = findNodes(pop, n => n.props?.['data-same-model-warning'] === 'true')[0]
+    assert.ok(warn, '与主模型同路由时显示即时警示')
+    assert.match(collectText(warn).join(' '), /同一路由|自动跳过/)
+    const text = collectText(pop).join(' ')
+    assert.ok(!text.includes('全局'))
+    assert.ok(!text.includes('继承'))
+  } finally { s.close() }
 })

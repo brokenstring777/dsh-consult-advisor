@@ -434,6 +434,9 @@ test('AD-10 改题作废与插话隔离：三类事件不触发 agent/inbox/inse
   try {
     const agent = host.makeAgent({ sessionId: 's-inbox-boundary' })
     await host.agents.add(agent)
+    const cmd = host.commands.find(c => c.name === 'advisor')
+    assert.equal((await cmd.handler({ agent, rawInput: ' custom-adv/adv-model' })).kind, 'success')
+    assert.equal((await cmd.handler({ agent, rawInput: ' session on' })).kind, 'success')
     for (const ev of ownerEvents) {
       await host.emit('session/event', agent.session, ev)
     }
@@ -486,6 +489,9 @@ test('AD-10 改题作废与插话隔离：三类事件不触发 agent/inbox/inse
     try {
       const agent2 = host2.makeAgent({ sessionId: 's-inbox-real-user' })
       await host2.agents.add(agent2)
+      const cmd2 = host2.commands.find(c => c.name === 'advisor')
+      assert.equal((await cmd2.handler({ agent: agent2, rawInput: ' custom-adv/adv-model' })).kind, 'success')
+      assert.equal((await cmd2.handler({ agent: agent2, rawInput: ' session on' })).kind, 'success')
       for (const ev of ownerEvents) await host2.emit('session/event', agent2.session, ev)
       const tool2 = host2.tools.get('consult_advisor', agent2)
       const p2 = tool2.execute(
@@ -809,6 +815,9 @@ test('AD-10 decision-log：真实运行链路与写入侧白名单均不落盘�
     try {
       const agent = host.makeAgent({ sessionId: 's-log-boundary' })
       await host.agents.add(agent)
+      const cmd = host.commands.find(c => c.name === 'advisor')
+      assert.equal((await cmd.handler({ agent, rawInput: ' custom-adv/adv-model' })).kind, 'success')
+      assert.equal((await cmd.handler({ agent, rawInput: ' session on' })).kind, 'success')
       for (const ev of events) {
         await host.emit('session/event', agent.session, ev)
       }

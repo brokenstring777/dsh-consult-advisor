@@ -8,22 +8,30 @@
 
 - **Consultation (`consult_advisor` tool)**: checkpoint review, hard-problem consultation and cross-model review.
 - **Explicit independent audit (`/advisor audit`)**: user-marked blind review with a mandatory full-pack confirmation and disposition receipts.
-- **Optional automation**: turn-end review (`finalReview`) and the MiniMax-compatible periodic `proactive` mode. Final-review defaults and confirmation defaults are product decisions, not set by this repository's slimming work.
+- **Optional per-chat automation**: manual `breakthrough` (default when enabled in a chat), `minimax`, or `proactive`, plus a per-chat `finalReview` switch (default off). `fallbackRoute` has been removed.
 
 ## Quick use
 
 1. Install the plugin in DSH Desktop or DSH Go.
-2. Open Settings → 顾问 and choose an advisor model different from the main model. Choosing a model turns the global advisor on; until a model is chosen the switch stays off and explains why. The same route as the main model is skipped and shows an immediate warning.
-3. Settings and `/advisor on|off` write the global defaults. The chat input capsule also has **This chat only** overrides for enabled/disabled state, strategy and a pinned advisor model; they never write back to global defaults. Unoverridden fields inherit global values.
-4. `/advisor status` shows effective values and whether each field comes from the session or global configuration.
+2. In the chat where you want advice, open the composer's 顾问 capsule (icon + status dot; opens a single page with this chat's on/off switch, model, strategy, reasoning effort, and `finalReview` toggle; default strategy is manual-consult `breakthrough`) and choose an advisor model different from the main model. Choosing a model only saves this chat's configuration; it does not turn the advisor on. The same route as the main model is skipped and shows an immediate warning. New chats start off with no model and inherit nothing (they pre-fill your last selection for manual enablement).
+3. **Every chat decides for itself.** A new chat starts off (`enabled=false`); nothing is inherited automatically from global settings or another chat's enabled state. The input capsule is a single page (this chat's switch, model, strategy, reasoning effort, `finalReview` default off); there is no global tab, global write entry, inherit button, or jump-to-settings button. The Settings → 顾问 section is slimmed down to four global advanced entries: `confirmBeforeSend`, `redactBeforeSend`, `privacyTier`, and `decisionLogEnabled`. The global `enabled` hard brake is removed: it neither blocks nor pre-clears a chat. Old overlays with `enabled=true` migrate fail-closed and require the user to re-enable that chat once.
+4. Bare `/advisor` only reports this chat's status. `/advisor on|off` only toggles this chat (`on` requires a model already chosen here) and never writes global `enabled`; other chats are unaffected. `/advisor status` shows effective values and their source. `finalReview` is controlled per chat (default off); `fallbackRoute` has been removed.
+5. When `maxOutputTokens` is not explicitly configured, the plugin does not send `maxTokens`; budget reservation uses `ceil(inputBytes/3)+4096` rather than zero. After `prepareCall` it records the host-effective `hostMaxTokens` / `hostMaxTokensSource` in diagnostics, decision logs and last dispatch (including proactive truncation), so the UI does not claim an unlimited output when the host fills a model default. An explicit `maxOutputTokens` is sent verbatim; a low value may truncate and is the user's responsibility.
 
 ## Safety boundary
 
 Outbound context goes through one shared pipeline: secret/identifier redaction, privacy tier, image controls, preview confirmation, size budgets, visible failures and metadata-only decision logs. Fresh installs use the patch default `confirmBeforeSend=false` (silent send for ordinary single-payload requests); the enabling decision point and privacy section show the active mode. Explicit audit and feasible multi-batch plans always require confirmation, and explicit audit is isolated from ordinary turn-end review. The project does **not** claim absolute security and does **not** claim token or money savings.
 
+Connectivity probe: `/advisor test` probes only this chat's selected advisor route. The host HTTP endpoint `POST /plugins/consult-advisor/test` requires a real `sessionId` and probes that chat's effective route (`routeScope=session`); empty bodies, malformed JSON and missing `sessionId` are rejected with 400, unknown sessions return 404, and there is no fallback to the global legacy route.
+
 ## Configuration
 
-Since 0.13.0, O6 defines **28 publicly active configuration keys**: 16 in the main settings area, 9 under collapsed Advanced options, and 3 deployment-only keys documented for maintainers. The previous 71 keys remain in `DEFAULTS` for compatibility and observation-period freeze guards; 43 are hidden compatibility keys and are not public configuration commitments. See [配置分档](docs/CONFIG-TIERS.zh.md).
+In 0.15.0, `fallbackRoute` was removed and O6 defines **27 publicly active configuration keys**: 16 in the main group, 8 under advanced, and 3 deployment-only keys documented for maintainers. 70 legacy keys remain in `DEFAULTS` for compatibility and observation-period freeze guards; the Settings → 顾问 UI only exposes four global advanced items. See [配置分档](docs/CONFIG-TIERS.zh.md).
+
+## Host compatibility
+
+- Supports the **DSH 0.3 line** (`engines.dsh`: `>=0.3.0-rc.1 <0.4.0-0`).
+- **DSH 0.4 alpha compatibility is not promised in this release.**
 
 ## Development
 

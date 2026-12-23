@@ -284,7 +284,7 @@ test('O4 守卫：reasoningEffort 发包前能力门禁四象限与 status 生�
       finalReview: true,
       reasoningEffort: 'xhigh',
     }),
-    readSession: () => ({}),
+    readSession: () => ({ provider: 'openai', model: 'm-reason', enabled: true }),
     writeSession: () => ({}),
     resetSession: () => {},
     writeGlobal: async () => true,

@@ -14,7 +14,7 @@
 
 import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { executeMultiBatchReview } from './batch-review.js'
-import { estimateTokens } from './budget.js'
+import { estimateReservationTokens } from './budget.js'
 import { planMultiBatchReview } from './chunk-planner.js'
 import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
@@ -30,7 +30,7 @@ import { CONFIRM_LABEL } from './consent.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
 import { failureText, httpStatusOf } from './failure.js'
-import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
+import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
@@ -196,8 +196,8 @@ export function createTool(
       const session = advisorState?.get(sessionId)
       const sessionRoute = {
         enabled: config.enabled,
-        provider: session?.provider || config.provider,
-        model: session?.model || config.model,
+        provider: config.provider,
+        model: config.model,
       }
       const route = `${sessionRoute.provider}/${sessionRoute.model}`
 
@@ -268,11 +268,18 @@ export function createTool(
       if (config.strategy === 'proactive') {
         return buildResult('not_applicable', { reason: 'proactive_mode_hides_tool', route })
       }
-      if (sessionRoute.enabled === false) {
-        return buildResult('not_applicable', { reason: 'advisor_off_for_session' })
-      }
       if (sessionRoute.provider === '' || sessionRoute.model === '') {
-        return buildResult('not_applicable', { reason: 'advisor_route_not_configured' })
+        return buildResult('not_applicable', {
+          reason: 'advisor_route_not_configured',
+          failureText: '顾问尚未配置模型，本轮没有给出意见。请先在设置中选择并保存顾问模型。',
+        })
+      }
+      if (sessionRoute.enabled === false) {
+        return buildResult('not_applicable', {
+          reason: 'advisor_not_enabled_for_session',
+          failureText: '本对话尚未启用顾问，本轮没有给出意见。请在本对话显式开启：/advisor on 或胶囊开关。',
+          route,
+        })
       }
       if (typeof isLive === 'function' && !isLive(sessionId)) {
         return buildResult('not_applicable', { reason: 'advisor_off' })
@@ -336,7 +343,13 @@ export function createTool(
       runtime.syncStrategy?.(agent.session, config.strategy)
 
       const routeBlock = advisorRouteBlockReason(sessionRoute.provider, config.routeContract, config.routeTransport)
-      if (routeBlock) return buildResult('unavailable', { reason: routeBlock, route })
+      if (routeBlock) {
+        return buildResult('unavailable', {
+          reason: routeBlock,
+          failureText: `顾问模型不可用（${routeBlock}），本轮没有给出意见。`,
+          route,
+        })
+      }
 
       const readRoute = current => {
         const override = advisorState?.get(sessionId)
@@ -515,7 +528,6 @@ export function createTool(
             effectiveConversationBytes: outbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
             maxBatches: config.maxBatchesPerReview ?? 6,
             maxChunkRetries: config.maxChunkRetries ?? 1,
-            hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
             maxOutputTokens: effectiveMaxOutputTokens,
             phase,
             advisorMode,
@@ -565,7 +577,7 @@ export function createTool(
         const budget = runtime.budgetCheck?.(sessionId, {
           pendingTokens: batchPlan
             ? batchPlan.estimatedTotalTokens
-            : estimateTokens({
+            : estimateReservationTokens({
               bytes: Buffer.byteLength(payloadText, 'utf8'),
               maxTokens: effectiveMaxOutputTokens,
             }),
@@ -583,7 +595,12 @@ export function createTool(
             ...baseMeta,
           })
           void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
-          return buildResult('unavailable', { reason: budget.reason ?? 'budget_exceeded', route })
+          const blockedReason = budget.reason ?? 'budget_exceeded'
+          return buildResult('unavailable', {
+            reason: blockedReason,
+            failureText: `顾问调用被预算阻止（${blockedReason}），本轮没有给出意见。请调整会话或每日调用/Token 预算上限后手动重试。`,
+            route,
+          })
         }
 
         void writeDiag('payload', {
@@ -603,23 +620,12 @@ export function createTool(
           coverageStatus: effectiveOutbound.coverage?.status,
         })
 
-        const replanForRoute = createRouteReplanner({
-          lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
-          config,
-          channel: 'tool',
-          primaryOutbound: effectiveOutbound,
-          reviewProfile,
-          advisorMode,
-          imageCount: images.length,
-          rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
-        })
-
         if (config.confirmBeforeSend || batchPlan?.feasible === true) runtime.notePrompt(turnKey)
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
         const warnHighCost = batchPlan?.worstCaseDispatches >= 10
           && !(config.budgetMaxCallsPerSession > 0 || config.budgetMaxCallsPerDay > 0)
         const batchConfirmNotice = batchPlan
-          ? (warnHighCost ? `【高调用成本】本次确认含重试和换路，最坏物理派发 ${batchPlan.worstCaseDispatches} 次，未设置会话或每日调用次数上限。\n` : '')
+          ? (warnHighCost ? `【高调用成本】本次确认含重试，最坏物理派发 ${batchPlan.worstCaseDispatches} 次，未设置会话或每日调用次数上限。\n` : '')
             + `多批审阅计划预计用量：约 ${batchPlan.estimatedTotalTokens} tokens（按计划调用估算）。`
             + (batchPlan.sharedDraft ? `助手原稿 ${batchPlan.sharedDraft.evidenceId} 随每批发送，综合时仅在有余量时再附一次。` : '')
           : ''
@@ -629,7 +635,6 @@ export function createTool(
           signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,
-          replanForRoute,
           confirmNotice: batchConfirmNotice,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与请求超时对齐，并在流式传输中按事件续期。
@@ -654,7 +659,6 @@ export function createTool(
               effectiveConversationBytes: freshOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
               maxBatches: config.maxBatchesPerReview ?? 6,
               maxChunkRetries: config.maxChunkRetries ?? 1,
-              hasFallbackRoute: typeof config.fallbackRoute === 'string' && config.fallbackRoute.trim() !== '',
               maxOutputTokens: effectiveMaxOutputTokens,
               phase,
               advisorMode,
@@ -736,11 +740,10 @@ export function createTool(
               signal: requestWindow.signal,
               guardCheck: guard.check,
               dispatchBatch: async (batchPayloadText, meta) => {
-                // 分块与综合请求各自独立，禁用单次整包 replanForRoute 防止换路把整段会话写回单块。
+                // 分块与综合请求各自独立，不附带 replanForRoute。
                 const batchRes = await requestAdvisor(ctx, {
                   ...prepared.request,
                   onPhysicalDispatch,
-                  replanForRoute: undefined,
                   payloadText: batchPayloadText,
                   images: meta.kind === 'chunk' && meta.batchIndex === 0 ? prepared.request.images : Object.freeze([]),
                   signal: requestWindow.signal,
@@ -807,38 +810,13 @@ export function createTool(
         }
 
         const durationMs = Date.now() - startedAt
-        // 走了备用路由：这次调用实际由另一条路由服务，日志与结果都标出来。
-        const effectiveRoute = response.fallbackUsed === undefined
-          ? route
-          : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
-        if (response.fallbackUsed !== undefined) {
-          runtime.recordAdvisorFallback?.({
-            sessionId,
-            channel: 'tool',
-            from: route,
-            to: effectiveRoute,
-            reason: response.failureKind ?? 'unknown',
-          })
-          void writeDiag('route_fallback', {
-            sessionId,
-            from: route,
-            to: effectiveRoute,
-            reason: response.failureKind ?? 'unknown',
-          })
-        }
-
+        const effectiveRoute = route
         const effectiveReq = response.effectiveRequest
           ? { ...prepared.request, ...response.effectiveRequest }
           : prepared.request
-        const effectiveProvider = response.fallbackUsed?.provider ?? sessionRoute.provider
+        const effectiveProvider = sessionRoute.provider
         const resolvedMaxOutputTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
         const resolvedMaxOutputTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
-        const resolvedExplicitBelowDynamic = typeof effectiveReq.explicitBelowDynamic === 'boolean'
-          ? effectiveReq.explicitBelowDynamic
-          : primaryOutputBudget.explicitBelowDynamic === true
-        const resolvedDynamicCandidate = Number.isSafeInteger(effectiveReq.dynamicCandidate) && effectiveReq.dynamicCandidate > 0
-          ? effectiveReq.dynamicCandidate
-          : primaryOutputBudget.dynamicCandidate
         // 多批模式下各 chunk 已独立记过单次账，最终记录只计入综合那一次的物理派发与用量，绝不双计 token。
         const recordDispatched = batchOutcome !== undefined
           ? batchOutcome.synthesisDispatch?.dispatched === true
@@ -868,12 +846,21 @@ export function createTool(
               ? { status: 'timeout', reason: 'request_timeout' }
               : { status: 'cancelled', reason: 'superseded_while_streaming' })
             : afterResponse
+          const blockedDiagnostics = buildOutputDiagnostics({
+            provider: effectiveProvider,
+            response: { ...response, status: blocked.status, reason: blocked.reason },
+            maxOutputTokens: resolvedMaxOutputTokens,
+            maxOutputTokensSource: resolvedMaxOutputTokensSource,
+            maxResponseBytes: config.maxResponseBytes,
+            hostVisibility: 'not_delivered',
+          })
           runtime.recordAdvisorCall?.(sessionId, {
             status: blocked.status,
             route: effectiveRoute,
             durationMs,
             proactive: false,
             failureKind: blocked.status === 'timeout' ? 'timeout' : 'cancelled',
+            outputDiagnostics: blockedDiagnostics,
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
@@ -898,11 +885,17 @@ export function createTool(
             maxResponseBytes: config.maxResponseBytes,
             hostVisibility: 'not_delivered',
           })
-          const maxTokensHint = resolvedExplicitBelowDynamic && resolvedDynamicCandidate > resolvedMaxOutputTokens
-            ? `当前显式输出上限 maxTokens=${resolvedMaxOutputTokens}（来源=${resolvedMaxOutputTokensSource}）低于当前推理动态推荐值 ${resolvedDynamicCandidate}，思考过程可能占满额度，建议调大至 >=${resolvedDynamicCandidate} 或移除显式 maxOutputTokens 以启用动态预算`
-            : `当前输出上限 maxTokens=${resolvedMaxOutputTokens}，来源=${resolvedMaxOutputTokensSource}，思考过程可能占满额度，可在配置中调大 maxOutputTokens 或移除旧显式上限以启用动态预算`
+          const explicitStyleOutputCap = resolvedMaxOutputTokensSource === 'legacy_persisted_2048'
+            || resolvedMaxOutputTokensSource === 'explicit_config'
+          const hostCapNote = Number.isSafeInteger(response.hostMaxTokens) && response.hostMaxTokens > 0
+            ? `宿主 prepareCall 实际生效 maxTokens=${response.hostMaxTokens}（${response.hostMaxTokensSource ?? 'unknown'}）`
+            : '宿主 prepareCall 未报告实际生效 maxTokens'
+          const maxTokensHint = explicitStyleOutputCap
+            ? `当前显式输出上限 maxTokens=${resolvedMaxOutputTokens}（来源=${resolvedMaxOutputTokensSource}）；${resolvedMaxOutputTokensSource === 'legacy_persisted_2048' ? '旧版持久化上限，可移除显式 maxOutputTokens（旧上限）以让模型默认生效' : '如不需要可移除显式 maxOutputTokens 以让模型默认生效'}；${hostCapNote}`
+            : `插件未下发 maxTokens（来源=${resolvedMaxOutputTokensSource}），由模型/宿主默认决定；${hostCapNote}；输出被 max_tokens 截断时建议缩短 focus、先给结论、限制正文长度`
+          const manualRetryTemplate = '手动重试模板：缩短 focus、先给结论、最多 3 条依据、全文不超 200 字。'
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
-            ? `${response.failureText ?? failureText('truncated_output')}（${maxTokensHint}）`
+            ? `${response.failureText ?? failureText('truncated_output')}（${maxTokensHint}）${manualRetryTemplate}`
             : response.failureText
           runtime.recordAdvisorCall?.(sessionId, {
             status: response.status,
@@ -938,9 +931,6 @@ export function createTool(
             ...response.failureKind === undefined ? {} : { failureKind: response.failureKind },
             ...effectiveFailureText === undefined ? {} : { failureText: effectiveFailureText },
             ...(failedOutputTruncation === undefined ? {} : { truncated: true, outputTruncation: failedOutputTruncation }),
-            ...response.fallbackTried === undefined
-              ? {}
-              : { fallbackRoute: `${response.fallbackTried.provider}/${response.fallbackTried.model}` },
             route: effectiveRoute,
             durationMs,
           })
@@ -1064,7 +1054,6 @@ export function createTool(
         })
         void writeDiag('usage', {
           route: effectiveRoute,
-          ...response.fallbackUsed === undefined ? {} : { fallbackFrom: route },
           phase,
           profile: reviewProfile,
           contextMode,

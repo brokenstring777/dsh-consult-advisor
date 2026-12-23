@@ -244,23 +244,17 @@ test('P1-9 回归：antigravity 路由的 agyOnEvent 刷新在途活动计数而
   assert.equal(snap.streamEventCount, 3)
 })
 
-test('降级路由：限流时换备用路由重试一次并成功', async () => {
+test('降级路由已移除：限流或 5xx 时仅派发一次，不再换备用路由', async () => {
   const seen = []
   const ctx = {
     get: () => undefined,
     llm: {
       async prepareCall(config) {
         seen.push(`${config.provider}/${config.model}`)
-        const ok = seen.length > 1
         return {
           config: { ...config },
           async *stream() {
-            if (!ok) {
-              yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'RATE_LIMIT' } } }
-              return
-            }
-            yield { type: 'text-delta', index: 0, text: 'advice from fallback' }
-            yield { type: 'finish', reason: { kind: 'stop' } }
+            yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'RATE_LIMIT' } } }
           },
         }
       },
@@ -270,10 +264,10 @@ test('降级路由：限流时换备用路由重试一次并成功', async () =>
     ...BASE_REQUEST,
     fallbackRoute: 'other-provider/other-model',
   })
-  assert.equal(result.status, 'ok')
-  assert.equal(result.text, 'advice from fallback')
-  assert.deepEqual(seen, ['custom-gpt/gpt-6.2-sol', 'other-provider/other-model'])
-  assert.deepEqual(result.fallbackUsed, { provider: 'other-provider', model: 'other-model' })
+  assert.equal(result.status, 'unavailable')
+  assert.equal(result.failureKind, FAILURE_KIND.RATE_LIMITED)
+  assert.deepEqual(seen, ['custom-gpt/gpt-6.2-sol'])
+  assert.equal(result.fallbackUsed, undefined)
 })
 
 test('降级路由：超时与被取消不换路（不把用户等待时间翻倍）', async () => {
@@ -325,20 +319,19 @@ test('降级路由：没配置就不换路（绝不临时挑一条路由兜底�
   assert.equal(result.fallbackUsed, undefined)
 })
 
-test('降级路由：备用路由也失败时，报的仍是主路由的失败类别', async () => {
-  let index = 0
+test('错误分类：fallbackRoute 已移除，保留 failureKind 分类且永不换路', async () => {
+  const seen = []
   const ctx = {
     get: () => undefined,
     llm: {
       async prepareCall(config) {
-        const current = index
-        index += 1
+        seen.push(`${config.provider}/${config.model}`)
         return {
           config: { ...config },
           async *stream() {
             yield {
               type: 'finish',
-              reason: { kind: 'error', failure: { status: current === 0 ? 429 : 500 } },
+              reason: { kind: 'error', failure: { status: 429 } },
             }
           },
         }
@@ -350,8 +343,9 @@ test('降级路由：备用路由也失败时，报的仍是主路由的失败�
     fallbackRoute: 'other-provider/other-model',
   })
   assert.equal(result.status, 'unavailable')
-  assert.equal(result.failureKind, FAILURE_KIND.RATE_LIMITED, '主路由的类别（限流）应保留')
-  assert.equal(result.fallbackTried.provider, 'other-provider')
+  assert.equal(result.failureKind, FAILURE_KIND.RATE_LIMITED)
+  assert.equal(seen.length, 1)
+  assert.equal(result.fallbackTried, undefined)
 })
 
 // --- 工具结果：失败可见 ---
@@ -527,7 +521,7 @@ test('安全审查回归 #13：字符串状态码 401、无数字状态码鉴权
     assert.equal(result.fallbackUsed, undefined)
   }
 
-  // 字符串状态码 '503' 与 '429' 仍可正确识别并触发已配置备用路由
+  // fallbackRoute 已移除：即使上游返回 429/503 也不再换路重试。
   for (const [label, failure] of [
     ['string-429', { status: '429' }],
     ['string-503', { status: '503' }],
@@ -541,12 +535,7 @@ test('安全审查回归 #13：字符串状态码 401、无数字状态码鉴权
           return {
             config: { ...config },
             async *stream() {
-              if (seen.length === 1) {
-                yield { type: 'finish', reason: { kind: 'error', failure } }
-                return
-              }
-              yield { type: 'text-delta', index: 0, text: 'ok' }
-              yield { type: 'finish', reason: { kind: 'stop' } }
+              yield { type: 'finish', reason: { kind: 'error', failure } }
             },
           }
         },
@@ -556,8 +545,8 @@ test('安全审查回归 #13：字符串状态码 401、无数字状态码鉴权
       ...BASE_REQUEST,
       fallbackRoute: 'other-provider/other-model',
     })
-    assert.equal(result.status, 'ok', `${label} 应允许换备用路由恢复`)
-    assert.equal(seen.length, 2)
+    assert.equal(result.status, 'unavailable', `${label} 不再换路`)
+    assert.equal(seen.length, 1)
   }
 
   // 去图重试要求明确 400 或明确不支持图片错误码；无状态码且无错误码的普通错误不得去图重试
@@ -652,27 +641,21 @@ test('复核回归 #1：prepareCall / prepared.stream / stream 迭代三条抛�
     }
   }
 
-  // 对照：真正的 503 服务错误抛错仍允许换备用路由一次
+  // fallbackRoute 已移除：503 抛错也仅派发一次。
   let calls = 0
   const retryCtx = {
     get: () => undefined,
     llm: {
-      async prepareCall(config) {
+      async prepareCall() {
         calls += 1
-        if (calls === 1) throw Object.assign(new Error('service unavailable'), { status: 503 })
-        return {
-          config: { ...config },
-          async *stream() {
-            yield { type: 'text-delta', index: 0, text: 'ok-from-fallback' }
-            yield { type: 'finish', reason: { kind: 'stop' } }
-          },
-        }
+        throw Object.assign(new Error('service unavailable'), { status: 503 })
       },
     },
   }
-  const okRes = await requestAdvisor(retryCtx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
-  assert.equal(okRes.status, 'ok')
-  assert.equal(calls, 2)
+  const errRes = await requestAdvisor(retryCtx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
+  assert.equal(errRes.status, 'unavailable')
+  assert.equal(errRes.failureKind, FAILURE_KIND.SERVER_ERROR)
+  assert.equal(calls, 1)
 })
 
 test('P0-07 实测回归：仅在 message 开头携带 HTTP 状态码的 SDK 错误能准确提取 httpStatus 且正确分流换路', async () => {
@@ -692,7 +675,7 @@ test('P0-07 实测回归：仅在 message 开头携带 HTTP 状态码的 SDK 错
   assert.equal(httpStatusOf({ message: 'failed near line 500 while parsing' }), undefined)
   assert.equal(httpStatusOf({ message: 'ticket 429 was not found' }), undefined)
 
-  // 4) 端到端验证：无 .status 的 "503 Service Unavailable" 允许触发一次备用路由。
+  // 4) fallbackRoute 已移除：503 错误仍准确分类为 SERVER_ERROR 且只派发一次。
   let seen = 0
   const ctx = {
     get: () => undefined,
@@ -702,19 +685,14 @@ test('P0-07 实测回归：仅在 message 开头携带 HTTP 状态码的 SDK 错
         return {
           config: { ...config },
           async *stream() {
-            if (seen === 1) {
-              yield { type: 'finish', reason: { kind: 'error', failure: { message: '503 Service Unavailable' } } }
-              return
-            }
-            yield { type: 'text-delta', index: 0, text: 'fallback-ok' }
-            yield { type: 'finish', reason: { kind: 'stop' } }
+            yield { type: 'finish', reason: { kind: 'error', failure: { message: '503 Service Unavailable' } } }
           },
         }
       },
     },
   }
-  const rescued = await requestAdvisor(ctx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
-  assert.equal(rescued.status, 'ok')
-  assert.equal(rescued.text, 'fallback-ok')
-  assert.equal(seen, 2)
+  const res = await requestAdvisor(ctx, { ...BASE_REQUEST, fallbackRoute: 'backup/model-b' })
+  assert.equal(res.status, 'unavailable')
+  assert.equal(res.failureKind, FAILURE_KIND.SERVER_ERROR)
+  assert.equal(seen, 1)
 })

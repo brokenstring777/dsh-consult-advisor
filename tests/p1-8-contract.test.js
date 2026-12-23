@@ -417,7 +417,6 @@ test('P1-8 零调用回合分母、无工具纯文本与 report.mjs 汇总、/ad
       confirmBeforeSend: true,
       finalReview: false,
       auditPolicy: 'explicit',
-      fallbackRoute: 'backup/m',
       strictPhaseContract: true,
       decisionLogEnabled: true,
       decisionLogPath: file,
@@ -482,7 +481,7 @@ test('P1-8 零调用回合分母、无工具纯文本与 report.mjs 汇总、/ad
     assert.ok(status.text.includes('confirm=on'))
     assert.ok(status.text.includes('finalReview=off'))
     assert.ok(status.text.includes('audit=explicit'))
-    assert.ok(status.text.includes('fallback=backup/m'))
+    assert.ok(!status.text.includes('fallback='), 'fallbackRoute 已移除')
     assert.ok(status.text.includes('phaseContract=strict'))
     assert.ok(status.text.includes('Disposition & runtime:'))
     assert.ok(status.text.includes('audit=delivered (2/3 unresolved)'))

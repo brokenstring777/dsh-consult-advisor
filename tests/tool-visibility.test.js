@@ -176,11 +176,22 @@ const BASE_CONFIG = {
   routeTransport: 'cli',
 }
 
+async function activateSession(harness, agent, provider = BASE_CONFIG.provider, model = BASE_CONFIG.model) {
+  const cmd = harness.commands.find(c => c.name === 'advisor')
+  if (!cmd) throw new Error('advisor command not registered')
+  const pinned = await cmd.handler({ agent, rawInput: ` ${provider}/${model}` })
+  assert.equal(pinned.kind, 'success')
+  const enabled = await cmd.handler({ agent, rawInput: ' session on' })
+  assert.equal(enabled.kind, 'success')
+  await new Promise(resolve => setImmediate(resolve))
+}
+
 test('合格会话恰 1 份（加载枚举 + agent/created），禁止全局 register', async () => {
   const existing = makeAgent({ sessionId: 's-existing' })
   const harness = createHostHarness({ initialAgents: [existing] })
   const dispose = apply(harness.ctx, BASE_CONFIG)
   try {
+    await activateSession(harness, existing)
     assert.equal(harness.stats().globalRegisterCalls, 0)
     assert.equal(harness.stats().includeCalls, 1)
     assert.equal(harness.stats().includedCount, 1)
@@ -191,6 +202,7 @@ test('合格会话恰 1 份（加载枚举 + agent/created），禁止全局 reg
 
     // 加载后新建合格会话（agent/created）→ 同样恰 1 份
     const created = await harness.ctx.agents.create(makeAgent({ sessionId: 's-new' }))
+    await activateSession(harness, created)
     assert.deepEqual(harness.ctx.tools.getAll(created).map(t => t.name), ['consult_advisor'])
   } finally {
     dispose()
@@ -224,6 +236,7 @@ test('不合格会话零暴露：subagent / 团队 / fork / 非试点 / 同模�
     mainModels: ['antigravity/gemini-4-neon'],
   })
   try {
+    await activateSession(harness, okAgent)
     assert.deepEqual(harness.ctx.tools.getAll(okAgent).map(t => t.name), ['consult_advisor'])
     for (const [label, agent] of [
       ['subagent', subagent],
@@ -245,6 +258,9 @@ test('不合格会话零暴露：subagent / 团队 / fork / 非试点 / 同模�
   const proHarness = createHostHarness({ initialAgents: [proactiveAgent] })
   const disposePro = apply(proHarness.ctx, { ...BASE_CONFIG, strategy: 'proactive' })
   try {
+    await activateSession(proHarness, proactiveAgent)
+    const proCmd = proHarness.commands.find(c => c.name === 'advisor')
+    assert.equal((await proCmd.handler({ agent: proactiveAgent, rawInput: ' session strategy proactive' })).kind, 'success')
     assert.deepEqual(proHarness.ctx.tools.getAll(proactiveAgent), [], 'proactive 模式必须零暴露')
   } finally {
     disposePro()
@@ -264,6 +280,7 @@ test('同供应商 A→B→A 换模（model/selection 与 request/header）与 a
   })
   const dispose = apply(harness.ctx, BASE_CONFIG)
   try {
+    await activateSession(harness, agent)
     // 初始 A：可见
     assert.deepEqual(harness.ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
 
@@ -331,6 +348,7 @@ test('配置/开关/策略/会话覆盖变更与并发两会话隔离', async ()
     routeTransport: 'cli',
   })
   try {
+    await activateSession(harness, agentA)
     // 初始隔离：A 可见，B 因同模型隐藏
     assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'])
     assert.deepEqual(harness.ctx.tools.getAll(agentB), [])
@@ -340,6 +358,9 @@ test('配置/开关/策略/会话覆盖变更与并发两会话隔离', async ()
     assert.ok(cmd)
     const setRes = await cmd.handler({ agent: agentB, rawInput: 'deepseek/deepseek-v4' })
     assert.equal(setRes.kind, 'success')
+    const onRes = await cmd.handler({ agent: agentB, rawInput: ' session on' })
+    assert.equal(onRes.kind, 'success')
+    await new Promise(resolve => setImmediate(resolve))
     assert.deepEqual(harness.ctx.tools.getAll(agentB).map(t => t.name), ['consult_advisor'], 'B 设置会话覆盖后应立即可见')
     assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'], 'A 不受 B 会话覆盖影响')
 
@@ -349,28 +370,28 @@ test('配置/开关/策略/会话覆盖变更与并发两会话隔离', async ()
     assert.deepEqual(harness.ctx.tools.getAll(agentB), [], 'B reset 后应恢复隐藏')
     assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'])
 
-    // 切换全局策略到 proactive → A/B 均隐藏；切到 breakthrough → A 恢复、B 仍隐藏
+    // 全局策略不再被继承：改全局 strategy 不影响本对话已默认的 breakthrough。
     state.strategy = 'proactive'
     await harness.emit('loader/volatile-update', [['strategy']])
-    assert.deepEqual(harness.ctx.tools.getAll(agentA), [])
-    assert.deepEqual(harness.ctx.tools.getAll(agentB), [])
+    assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'])
 
     state.strategy = 'breakthrough'
     await harness.emit('loader/volatile-update', [['strategy']])
     assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'])
     assert.deepEqual(harness.ctx.tools.getAll(agentB), [])
 
-    // app-boot/config-reload：全局开关变为 false → 全部隐藏；恢复 true → A 恢复
+    // 删除全局硬刹车：全局 enabled 变化不拦截、也不预先解除本对话。
     state.enabled = false
     await harness.emit('app-boot/config-reload')
-    assert.deepEqual(harness.ctx.tools.getAll(agentA), [])
+    assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'], '全局 enabled=false 不再隐藏 A')
     state.enabled = true
     await harness.emit('app-boot/config-reload')
     assert.deepEqual(harness.ctx.tools.getAll(agentA).map(t => t.name), ['consult_advisor'])
 
-    // /advisor off（走 writeGlobal）立即隐藏
+    // /advisor off 只关本对话并立即隐藏。
     const offRes = await cmd.handler({ agent: agentA, rawInput: 'off' })
     assert.equal(offRes.kind, 'success')
+    assert.equal(state.enabled, true, 'off 不写全局 enabled')
     assert.deepEqual(harness.ctx.tools.getAll(agentA), [])
   } finally {
     dispose()
@@ -455,6 +476,7 @@ test('卸载与热重载无残留：调用 include disposer、抑制卸载后迟
 
   // 1. 完整插件生命周期：卸载必须精确释放 include disposer 与全部监听器
   const dispose1 = apply(harness.ctx, BASE_CONFIG)
+  await activateSession(harness, agent)
   assert.equal(harness.stats().includeCalls, 1)
   assert.equal(harness.stats().includeDisposeCalls, 0)
   assert.deepEqual(harness.ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
@@ -471,6 +493,7 @@ test('卸载与热重载无残留：调用 include disposer、抑制卸载后迟
 
   // 2. 热重载：再次 apply 后恰 1 份，无冲突残留
   const dispose2 = apply(harness.ctx, BASE_CONFIG)
+  await activateSession(harness, agent)
   assert.equal(harness.stats().includeCalls, 2)
   assert.equal(harness.stats().includedCount, 1)
   assert.deepEqual(harness.ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
@@ -623,10 +646,10 @@ test('工具执行入口二次资格复核：覆盖原 when 全部条件，任�
       reason: 'proactive_mode_hides_tool',
     },
     {
-      label: '全局开关关闭',
-      config: { ...base, enabled: false },
+      label: '本对话未启用（全局 enabled=false 不再作为单独拦截原因）',
+      config: { ...base, enabled: false, globalEnabled: false },
       agent: makeAgent(),
-      reason: 'advisor_off_for_session',
+      reason: 'advisor_not_enabled_for_session',
     },
     {
       label: '路由未配置',

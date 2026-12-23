@@ -151,6 +151,39 @@ test('B4 会话隔离：并发名额是 profile 级的，会话额度是会话�
   assert.equal(runtime.settleDispatches([a.handle, b.handle]), 2)
 })
 
+test('B4 未显式 maxTokens：reserveDispatch 按 ceil(输入字节/3)+4096 预占，不按 0', () => {
+  const seen = []
+  const runtime = createRuntime({ insights: { budget: { reserve: (_sid, info) => { seen.push(info.tokens); return { ok: true, id: 'r-1' } }, settle() {} } } })
+  const a = runtime.reserveDispatch({ sessionId: 's1', bytes: 301, maxConcurrent: 4 })
+  assert.equal(a.ok, true)
+  assert.equal(seen[0], Math.ceil(301 / 3) + 4096, 'ceil(301/3)+4096 = 4197')
+  assert.ok(seen[0] >= 4096 && seen[0] !== 0)
+  assert.equal(runtime.settleDispatch(a.handle), true)
+  const b = runtime.reserveDispatch({ sessionId: 's1', bytes: 300, maxTokens: 100, maxConcurrent: 4 })
+  assert.equal(seen[1], 200, '显式 maxTokens 仍按输入估算+显式输出预占')
+  runtime.settleDispatch(b.handle)
+})
+
+test('B4 三路并发预占：未定义输出上限时每路都真实占额度，并发满后第三路被拦，结算后可续发', () => {
+  const seen = []
+  const runtime = createRuntime({ insights: { budget: { reserve: (_sid, info) => { seen.push(info.tokens); return { ok: true, id: 'r-' + seen.length } }, settle() {} } } })
+  const a = runtime.reserveDispatch({ sessionId: 's-audit', bytes: 900, maxConcurrent: 2 })
+  const b = runtime.reserveDispatch({ sessionId: 's-multi', bytes: 1200, maxConcurrent: 2 })
+  assert.equal(a.ok, true); assert.equal(b.ok, true)
+  assert.deepEqual(seen, [ceil(900 / 3) + 4096, ceil(1200 / 3) + 4096])
+  assert.equal(runtime.inFlight, 2)
+  const c = runtime.reserveDispatch({ sessionId: 's-tool', bytes: 600, maxConcurrent: 2 })
+  assert.equal(c.ok, false)
+  assert.equal(c.reason, 'concurrency_limit')
+  assert.equal(runtime.settleDispatch(a.handle), true)
+  const d = runtime.reserveDispatch({ sessionId: 's-proactive', bytes: 600, maxConcurrent: 2 })
+  assert.equal(d.ok, true)
+  assert.equal(seen.at(-1), ceil(600 / 3) + 4096)
+  assert.equal(runtime.settleDispatches([b.handle, d.handle]), 2)
+  assert.equal(runtime.inFlight, 0)
+})
+function ceil(n) { return Math.ceil(n) }
+
 // --- B4：三通道共用同一把原子闸门 -----------------------------------------
 
 function channelHarness({ config = {}, gate } = {}) {
@@ -443,68 +476,13 @@ test('估算额度：输入按字节/3、输出按上限，结算后由实际用
   assert.equal(estimateTokens({ bytes: -5, maxTokens: Number.NaN }), 0)
 })
 
-test('换路重试：先释放首次失败预占，单并发且余量 1 时备用路由能成功派发', async () => {
-  const dir = tempDir()
-  try {
-    const config = {
-      decisionLogEnabled: false,
-      decisionLogPath: join(dir, 'decisions.jsonl'),
-      budgetMaxCallsPerSession: 1,
-    }
-    const insights = createInsights({
-      readConfig: () => config,
-      sessionUsage: sessionId => runtime.sessionUsageOf(sessionId),
-    })
-    const runtime = createRuntime({ insights })
-    let calls = 0
-    const ctx = {
-      llm: {
-        async prepareCall({ provider, model }) {
-          calls += 1
-          if (provider === 'primary') {
-            const err = new Error('rate limited')
-            err.status = 429
-            throw err
-          }
-          return {
-            config: {},
-            stream() {
-              return (async function* () {
-                yield { type: 'text-delta', index: 0, text: `ok from ${provider}/${model}` }
-                yield { type: 'finish', reason: { kind: 'stop' } }
-              })()
-            },
-          }
-        },
-      },
-    }
-    const res = await requestAdvisor(ctx, {
-      provider: 'primary',
-      model: 'm1',
-      fallbackRoute: 'backup/m2',
-      maxTokens: 100,
-      payloadText: 'hello',
-      signal: new AbortController().signal,
-      reserve: info => runtime.reserveDispatch({ sessionId: 's-retry', bytes: info.bytes, maxTokens: info.maxTokens, maxConcurrent: 1 }),
-      settleReservation: handle => { runtime.settleDispatch(handle) },
-    })
-    assert.equal(res.status, 'ok', `备用路由应成功，实际：${JSON.stringify(res)}`)
-    assert.deepEqual(res.fallbackUsed, { provider: 'backup', model: 'm2' })
-    assert.equal(calls, 2)
-    runtime.settleDispatches(res.reservations)
-    assert.equal(runtime.inFlight, 0)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('换路重试异常：confirmRetry 抛错时不泄漏并发预占槽', async () => {
+test('去图重试异常：confirmRetry 抛错时不泄漏并发预占槽', async () => {
   const runtime = createRuntime()
   const ctx = {
     llm: {
       async prepareCall() {
-        const err = new Error('503')
-        err.status = 503
+        const err = new Error('Unsupported image input')
+        err.status = 400
         throw err
       },
     },
@@ -513,7 +491,7 @@ test('换路重试异常：confirmRetry 抛错时不泄漏并发预占槽', asyn
     requestAdvisor(ctx, {
       provider: 'primary',
       model: 'm1',
-      fallbackRoute: 'backup/m2',
+      images: [{ type: 'image' }],
       maxTokens: 100,
       payloadText: 'hello',
       signal: new AbortController().signal,

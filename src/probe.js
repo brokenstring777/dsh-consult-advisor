@@ -8,8 +8,7 @@
 import { requestAdvisor } from './advisor-client.js'
 import { normalizeModelKey } from './config.js'
 import { dayKey } from './decision-log.js'
-import { normalizeFallbackRoute } from './failure.js'
-import { MAX_BODY_BYTES, READ_RATE_MAX_REQUESTS, READ_RATE_WINDOW_MS, createRateLimiter, readJsonBody, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
+import { MAX_BODY_BYTES, READ_RATE_MAX_REQUESTS, READ_RATE_WINDOW_MS, createRateLimiter, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
 import { makePhaseSignal } from './runtime.js'
 
 /** 测活 HTTP 路由路径。 */
@@ -27,7 +26,7 @@ export const PROBE_RATE_MAX_REQUESTS = 5
 export const PROBE_DAILY_MAX_REQUESTS = 30
 
 /** 允许的推理强度标准枚举（客户端/目录常见取值）与长度上限。 */
-export const ALLOWED_PROBE_EFFORTS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+export const ALLOWED_PROBE_EFFORTS = Object.freeze(['', 'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 const ALLOWED_PROBE_EFFORT_SET = new Set(ALLOWED_PROBE_EFFORTS)
 const MAX_PROBE_EFFORT_LEN = 32
 const SAFE_EFFORT_TOKEN_RE = /^[A-Za-z0-9._-]{0,32}$/
@@ -183,13 +182,68 @@ export async function probeAdvisorRoute(ctx, options = {}) {
 
 
 /**
+ * 测活端点的严格 JSON 对象读取：空体、坏 JSON、非对象（null/数组/标量）都显式拒绝；
+ * 与通用 readJsonBody（空体视为 {}）不同，避免 probe 把缺失 body 误当成无 sessionId 的请求。
+ */
+function readProbeJsonObject(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let total = 0
+    let settled = false
+    const fail = error => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    const bad = (status, reason) => {
+      const error = new Error(reason)
+      error.status = status
+      return error
+    }
+    req.on('data', chunk => {
+      if (settled) return
+      total += chunk.length
+      if (total > MAX_BODY_BYTES) {
+        fail(bad(413, 'body_too_large'))
+        req.pause?.()
+        req.destroy?.()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (settled) return
+      const raw = Buffer.concat(chunks).toString('utf8').trim()
+      if (raw === '') {
+        fail(bad(400, 'empty_body'))
+        return
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        fail(bad(400, 'invalid_json'))
+        return
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        fail(bad(400, 'invalid_body'))
+        return
+      }
+      settled = true
+      resolve(parsed)
+    })
+    req.on('error', error => fail(error))
+  })
+}
+
+/**
  * 在宿主 webServer 上注册测活路由（`POST /plugins/consult-advisor/test`）。
  * 若当前环境没有 webServer，则静默跳过并返回空清理函数。
  * @param {object} ctx 宿主上下文。
- * @param {() => object} readConfig 读取当前归一化配置。
+ * @param {() => object} _readConfig 已废弃的全局配置读取器；保留位置兼容，探活不再使用全局路由。
  * @returns {() => void} 清理函数。
  */
-export function registerProbeRoute(ctx, readConfig, options = {}) {
+export function registerProbeRoute(ctx, _readConfig, options = {}) {
   if (typeof ctx?.inject !== 'function') return () => {}
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
   const rateWindowMs = Number.isSafeInteger(options.rateWindowMs) && options.rateWindowMs > 0
@@ -260,26 +314,45 @@ export function registerProbeRoute(ctx, readConfig, options = {}) {
           try {
             let body
             try {
-              body = await readJsonBody(req)
+              body = await readProbeJsonObject(req)
             } catch (error) {
               const status = error?.status ?? 400
-              sendJson(res, status, { ok: false, status: 'bad_request', reason: error?.message ?? 'invalid_body' })
+              sendJson(res, status, { ok: false, status: 'bad_request', reason: error?.message ?? 'invalid_body', routeScope: 'session' })
               return
             }
-            const config = readConfig()
+            // 按对话自决：测活端点必须绑定一个真实存在的本对话；缺失/空白 sessionId、
+            // 空体或坏 JSON 一律拒绝，不再降级到全局 legacy 路由派发。
+            const rawSessionId = body.sessionId
+            if (typeof rawSessionId !== 'string' || rawSessionId.trim() === '') {
+              sendJson(res, 400, { ok: false, status: 'bad_request', reason: 'session_id_required', routeScope: 'session' })
+              return
+            }
+            const sessionId = rawSessionId.trim()
+            if (typeof options.readSessionConfig !== 'function') {
+              sendJson(res, 503, { ok: false, status: 'unavailable', reason: 'session_probe_unavailable', routeScope: 'session' })
+              return
+            }
+            let config
+            try {
+              config = options.readSessionConfig(sessionId)
+            } catch {
+              config = undefined
+            }
+            if (config === null || config === undefined || typeof config !== 'object') {
+              sendJson(res, 404, { ok: false, status: 'not_found', reason: 'session_not_found', routeScope: 'session', sessionId })
+              return
+            }
+            const routeScope = 'session'
             const reqProvider = typeof body.provider === 'string' ? body.provider.trim() : ''
             const reqModel = typeof body.model === 'string' ? body.model.trim() : ''
             const provider = reqProvider !== '' ? reqProvider : config.provider
             const model = reqModel !== '' ? reqModel : config.model
-            // 路由白名单：只允许探测当前已配置的顾问路由（或已配置的降级路由），
+            // 路由白名单：只允许探测当前已配置的顾问路由，
             // 防止本机未授权方借助宿主凭据探测任意 provider/model。
             if (reqProvider !== '' || reqModel !== '') {
               const requestedKey = normalizeModelKey(provider, model)
               const configuredKey = normalizeModelKey(config.provider, config.model)
-              const fallback = normalizeFallbackRoute(config.fallbackRoute)
-              const fallbackKey = fallback ? normalizeModelKey(fallback.provider, fallback.model) : ''
-              const allowed = requestedKey !== ''
-                && (requestedKey === configuredKey || (fallbackKey !== '' && requestedKey === fallbackKey))
+              const allowed = requestedKey !== '' && requestedKey === configuredKey
               if (!allowed) {
                 sendJson(res, 403, { ok: false, status: 'forbidden', reason: 'route_not_allowed' })
                 return
@@ -304,7 +377,13 @@ export function registerProbeRoute(ctx, readConfig, options = {}) {
               routeSandbox: config.routeSandbox,
               signal: controller.signal,
             })
-            if (!res.writableEnded) sendJson(res, 200, result)
+            if (!res.writableEnded) {
+              sendJson(res, 200, {
+                ...result,
+                routeScope,
+                sessionId,
+              })
+            }
           } finally {
             inFlight = false
             res.off?.('close', onClose)

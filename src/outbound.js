@@ -24,6 +24,7 @@ import {
   resolveEffectiveMaxOutputTokensWithMeta,
   resolveRouteCapacity,
 } from './context-budget.js'
+import { UNBOUNDED_OUTPUT_RESERVATION_TOKENS } from './budget.js'
 import {
   KNOWN_READONLY_TOOLS,
   allocateDynamicBudget,
@@ -230,10 +231,12 @@ export function renderConversation(trim, phase, note = '', options = {}) {
   const rubric = phaseRubricNote(phase, options?.advisorMode)
   if (rubric.length > 0) lines.push(rubric)
   if (note.length > 0) lines.push(note.trim())
-  if (typeof options?.maxOutputTokens === 'number') {
-    lines.push('')
-    lines.push(advisorBrevityHint(options.maxOutputTokens, options.advisorMode))
-  }
+  // 未显式配置 maxOutputTokens 时插件不下发 API 上限，但保留软性篇幅提示（不当作模型 maxTokens）。
+  const brevityBudget = typeof options?.maxOutputTokens === 'number' && options.maxOutputTokens > 0
+    ? options.maxOutputTokens
+    : UNBOUNDED_OUTPUT_RESERVATION_TOKENS
+  lines.push('')
+  lines.push(advisorBrevityHint(brevityBudget, options.advisorMode))
   return lines.join('\n')
 }
 
@@ -917,7 +920,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       slots,
     })
     const totalTokens = text => estimateTokensForBytes(utf8Bytes(systemText) + utf8Bytes(text))
-      + imageGate.images.length * 1000 + (options.maxOutputTokens ?? 2048) + budgetPlan.safetyMargin
+      + imageGate.images.length * 1000 + (options.maxOutputTokens ?? UNBOUNDED_OUTPUT_RESERVATION_TOKENS) + budgetPlan.safetyMargin
     let payloadText = renderPayload(evidenceFirst)
     let renderedTotalTokens = totalTokens(payloadText)
     // 分区是可选展示，不能只因标题和编号挤掉证据或触发分批。原时序仍超窗才重分配。
@@ -1109,8 +1112,6 @@ export function createRouteReplanner(options) {
           : undefined,
         maxTokens: fallbackMaxTokens,
         maxOutputTokensSource: fallbackBudget.source,
-        explicitBelowDynamic: fallbackBudget.explicitBelowDynamic,
-        dynamicCandidate: fallbackBudget.dynamicCandidate,
         resized: reEdited.truncated,
       }
     }
@@ -1134,8 +1135,6 @@ export function createRouteReplanner(options) {
       imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
       maxTokens: fallbackMaxTokens,
       maxOutputTokensSource: fallbackBudget.source,
-      explicitBelowDynamic: fallbackBudget.explicitBelowDynamic,
-      dynamicCandidate: fallbackBudget.dynamicCandidate,
       resized: fbBytes < primaryBytes,
     }
   }

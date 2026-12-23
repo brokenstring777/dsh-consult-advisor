@@ -106,25 +106,20 @@ test('resolveEffectiveMaxOutputTokens 为思考模型与 audit 自动预留推�
     },
   })
 
-  // 未显式配置 maxOutputTokens：按思考档位自动扩容，避免思考链耗尽 2048/4096 硬顶
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' }), 16_384)
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: thinkingCap, reasoningEffort: 'medium', channel: 'tool' }), 12_288)
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: thinkingCap, reasoningEffort: 'low', channel: 'tool' }), 8_192)
-  // 路由默认带思考（未传 reasoningEffort）也应自动预留
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: thinkingCap, reasoningEffort: '', channel: 'tool' }), 16_384)
-  // 显式关闭思考时回到基础值
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: thinkingCap, reasoningEffort: 'off', channel: 'tool' }), 4_096)
-  // 非思考模型的 audit 通道默认 8192（完整 JSON 契约）
+  // 未显式配置 maxOutputTokens：插件不下发 maxTokens（undefined），不按思考档位或声明上限推算。
+  for (const reasoningEffort of ['high', 'medium', 'low', '', 'off']) {
+    assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: thinkingCap, reasoningEffort, channel: 'tool' }), undefined)
+  }
   const plainCap = resolveRouteCapacity({ modelInfo: { context: { contextWindow: 200_000 }, defaultMaxTokens: 32_768 } })
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: plainCap, channel: 'tool' }), 4_096)
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: plainCap, channel: 'audit' }), 8_192)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: plainCap, channel: 'tool' }), undefined)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: plainCap, channel: 'audit' }), undefined)
 
-  // 显式配置 maxOutputTokens 严格尊重用户值，且钳制在模型声明上限内
+  // 显式配置 maxOutputTokens 严格尊重用户值。
   const explicit = normalized({ maxOutputTokens: 2048 })
   assert.equal(explicit.maxOutputTokensExplicit, true)
   assert.equal(resolveEffectiveMaxOutputTokens({ config: explicit, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' }), 2_048)
 
-  // defaultMaxTokens: 4096 是适配器默认值而非硬上限，绝不应把思考模型压回 4096
+  // defaultMaxTokens: 4096 是适配器默认值，不产生插件输出上限。
   const lowDefaultCap = resolveRouteCapacity({
     modelInfo: {
       context: { contextWindow: 1_000_000 },
@@ -132,7 +127,7 @@ test('resolveEffectiveMaxOutputTokens 为思考模型与 audit 自动预留推�
       reasoning: { defaultEffort: 'high' },
     },
   })
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: lowDefaultCap, reasoningEffort: '', channel: 'tool' }), 16_384)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: lowDefaultCap, reasoningEffort: '', channel: 'tool' }), undefined)
 
   // 模型支持思考但 defaultEffort=off 且未显式指定思考时，不过度预留 16384
   const offDefaultCap = resolveRouteCapacity({
@@ -141,22 +136,22 @@ test('resolveEffectiveMaxOutputTokens 为思考模型与 audit 自动预留推�
       reasoning: { efforts: [{ id: 'off' }, { id: 'high' }], defaultEffort: 'off' },
     },
   })
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: offDefaultCap, reasoningEffort: '', channel: 'tool' }), 4_096)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: offDefaultCap, reasoningEffort: '', channel: 'tool' }), undefined)
 
-  // 显式 maxInputTokens: 100 必须约束有效输出上限，不得绕过扩到 16384
+  // 历史 maxInputTokens 不再参与容量钳制
   const tinyInputCfg = normalized({ maxInputTokens: 100 })
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: tinyInputCfg, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' }), 100)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: tinyInputCfg, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' }), undefined)
 
-  // 小模型硬输出上限（maxOutputTokens）与小窗口安全夹逼
+  // 小模型声明输出上限或小窗口都不再触发插件回退。
   const smallCap = resolveRouteCapacity({ modelInfo: { context: { contextWindow: 32_000 }, maxOutputTokens: 6_000, supportsThinking: true } })
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: smallCap, reasoningEffort: 'high', channel: 'tool' }), 6_000)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: smallCap, reasoningEffort: 'high', channel: 'tool' }), undefined)
   const tinyWindowCap = resolveRouteCapacity({ modelInfo: { context: { contextWindow: 24_000 }, maxOutputTokens: 32_000, supportsThinking: true } })
-  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: tinyWindowCap, reasoningEffort: 'high', channel: 'tool' }), 6_000)
+  assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: tinyWindowCap, reasoningEffort: 'high', channel: 'tool' }), undefined)
 
   // 旧配置仅传小 maxInputTokens 且未显式设 maxOutputTokens 时平滑兼容不报错
   const legacy = normalizeConfig({ maxInputTokens: 3000 })
   assert.equal(legacy.ok, true)
-  assert.equal(legacy.config.maxOutputTokens, 3000)
+  assert.equal(legacy.config.maxOutputTokens, 4096)
   assert.equal(extractReasoningMetadata({ supportsThinking: true }).supportsReasoning, true)
 })
 
@@ -245,8 +240,9 @@ test('focus_too_long 在同一轮内限流落盘（最多 3 条），防止循�
   assert.equal(logged.length, 3, '同轮连续 20 次 focus_too_long 最多落盘 3 条，保护已派发账本')
 })
 
-test('tool 通道端到端：通过 resolveModelInfo 激活思考 maxTokens=16384、320KB 自适应预算与 maxEvents 透传，并记录空正文截断明细', async () => {
+test('tool 通道端到端：不下发 maxTokens，记录宿主 prepareCall 填回的 128000、320KB 自适应预算与 maxEvents 透传及空正文截断明细', async () => {
   const preparedCalls = []
+  const preparedConfigs = []
   const sentPayloads = []
   const observedMaxEvents = []
   let finishKind = 'stop'
@@ -294,8 +290,11 @@ test('tool 通道端到端：通过 resolveModelInfo 激活思考 maxTokens=1638
       },
       async prepareCall(opts) {
         preparedCalls.push(opts)
+        const config = { ...opts, ...(opts.maxTokens === undefined ? { maxTokens: 128_000 } : {}) }
+        preparedConfigs.push(config)
         return {
-          config: opts,
+          config,
+          adapterDefaults: { maxTokens: opts.maxTokens === undefined },
           stream(req) {
             sentPayloads.push(req.messages[0].content[0].text)
             return (async function* () {
@@ -327,10 +326,11 @@ test('tool 通道端到端：通过 resolveModelInfo 激活思考 maxTokens=1638
     modelSelection: { provider: 'openai', model: 'gpt-5' },
   })
 
-  // 1) 正常完成：验证 maxTokens=16384、180KB 当前证据完整送达且 2400 条事件未触发 source_overflow（maxEvents=4000 生效）
+  // 1) 正常完成：插件不下发 maxTokens，宿主 prepareCall 按模型默认填回 128000；180KB 当前证据完整送达。
   const okRes = await tool.execute({ phase: 'solve', focus: '核对大证据是否完整' }, exec())
   assert.equal(okRes.status, 'ok')
-  assert.equal(preparedCalls[0].maxTokens, 16_384)
+  assert.equal(preparedCalls[0].maxTokens, undefined, '插件不得自行下发 maxTokens')
+  assert.equal(preparedConfigs[0].maxTokens, 128_000, '宿主 prepareCall 填回默认 maxTokens')
   assert.ok(sentPayloads[0].includes('_TAIL_OK'), '180KB 当前证据应在 320KB 自适应预算内完整送达')
   assert.equal(okRes.payloadTruncated, undefined)
   assert.equal(okRes.coverage.unknownDenominator, false)
@@ -344,9 +344,12 @@ test('tool 通道端到端：通过 resolveModelInfo 激活思考 maxTokens=1638
   assert.equal(truncRes.status, 'truncated')
   assert.equal(truncRes.truncated, true)
   assert.deepEqual(truncRes.outputTruncation?.causes, ['max_tokens'])
-  assert.equal(truncRes.outputTruncation?.maxOutputTokens, 16_384)
+  assert.equal(truncRes.outputTruncation?.maxOutputTokens, undefined, '未显式配置时插件日志不伪造 maxTokens')
+  assert.equal(truncRes.outputTruncation?.hostMaxTokens, 128_000, '截断明细如实记录宿主实际生效 maxTokens')
+  assert.equal(truncRes.outputTruncation?.hostMaxTokensSource, 'host_default')
   assert.equal(truncRes.outputTruncation?.collectedChars, 0)
-  assert.match(truncRes.failureText ?? '', /maxTokens=16384/)
+  assert.match(truncRes.failureText ?? '', /插件未下发 maxTokens/)
+  assert.match(truncRes.failureText ?? '', /宿主 prepareCall 实际生效 maxTokens=128000（host_default）/)
 })
 
 test('isShadowVerifier 兼容安全前置 cd && 与环境变量赋值，同时继续拒绝掩盖退出码的复合命令', () => {
@@ -458,4 +461,20 @@ test('applyEditedPayload 无尾注截断时严格扣除 marker 长度，最终�
   assert.equal(res.truncated, true)
   assert.ok(Buffer.byteLength(res.text, 'utf8') <= 400, `最终外发字节 ${Buffer.byteLength(res.text, 'utf8')} 不得超过 400`)
   assert.ok(res.text.includes('cut off here at the conversation size limit'))
+})
+
+
+test('proactive 截断诊断同样写 lastOutputDispatch：宿主实际 maxTokens 与来源不丢', () => {
+  const runtime = createRuntime()
+  runtime.noteConsultCovered({ id: 's-proactive-trunc' })
+  runtime.recordAdvisorCall('s-proactive-trunc', {
+    status: 'truncated', channel: 'proactive', proactive: true, dispatched: true,
+    outputDiagnostics: { maxOutputTokensSource: 'model_default', hostMaxTokens: 128000, hostMaxTokensSource: 'host_default' },
+    outputTruncation: { causes: ['max_tokens'], hostMaxTokens: 128000, hostMaxTokensSource: 'host_default' },
+  })
+  const last = runtime.sessionStatusOf('s-proactive-trunc').lastOutputDispatch
+  assert.equal(last.channel, 'proactive')
+  assert.equal(last.maxOutputTokensSource, 'model_default')
+  assert.equal(last.hostMaxTokens, 128000)
+  assert.equal(last.hostMaxTokensSource, 'host_default')
 })

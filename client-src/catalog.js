@@ -284,8 +284,9 @@ function findModelLabel(models, provider, modelId) {
 
 function effortsFor(models, provider, model, currentEffort, defaultLabel) {
   var selectedItem = null
+  var wantProvider = String(provider).toLowerCase()
   for (var i = 0; i < models.length; i += 1) {
-    if (models[i].provider === provider && models[i].id === model) {
+    if (models[i].provider.toLowerCase() === wantProvider && models[i].id === model) {
       selectedItem = models[i]
       break
     }
@@ -296,12 +297,13 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
   if (reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)) {
     for (var j = 0; j < reasoning.efforts.length; j += 1) {
       var level = reasoning.efforts[j]
-      if (level === null || typeof level !== 'object' || typeof level.id !== 'string') continue
-      if (seen[level.id]) continue
-      seen[level.id] = true
-      out.push({ id: level.id, name: typeof level.name === 'string' && level.name !== '' ? level.name : level.id })
+      var levelId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
+      if (levelId === '' || seen[levelId]) continue
+      seen[levelId] = true
+      var levelName = level !== null && typeof level === 'object' && typeof level.name === 'string' && level.name !== '' ? level.name : levelId
+      out.push({ id: levelId, name: levelName })
     }
-  } else if (reasoning !== null) {
+  } else if (reasoning !== null && reasoning !== false) {
     var fallback = ['low', 'medium', 'high', 'xhigh']
     for (var k = 0; k < fallback.length; k += 1) {
       if (!seen[fallback[k]]) {

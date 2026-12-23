@@ -22,6 +22,7 @@ import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
 import {
   BUDGET_SOURCE_SET,
+  HOST_MAX_TOKEN_SOURCES,
   HOST_PRUNE_DEFAULT_THRESHOLD_CHARS,
   MAX_OUTPUT_TOKEN_SOURCES,
   OUTPUT_INCOMPLETE_REASONS,
@@ -126,6 +127,10 @@ function sanitizeOutputTruncation(raw) {
   }
   if (typeof raw.maxOutputTokensSource === 'string' && BUDGET_SOURCE_SET.has(raw.maxOutputTokensSource)) {
     out.maxOutputTokensSource = raw.maxOutputTokensSource
+  }
+  if (Number.isSafeInteger(raw.hostMaxTokens) && raw.hostMaxTokens > 0) out.hostMaxTokens = raw.hostMaxTokens
+  if (typeof raw.hostMaxTokensSource === 'string' && HOST_MAX_TOKEN_SOURCES.includes(raw.hostMaxTokensSource)) {
+    out.hostMaxTokensSource = raw.hostMaxTokensSource
   }
   return out
 }
@@ -359,9 +364,6 @@ export function buildResult(status, extra = {}) {
   if (typeof extra.route === 'string' && extra.route.length > 0) result.route = extra.route
   if (typeof extra.durationMs === 'number') result.durationMs = extra.durationMs
   if (extra.usage !== undefined) result.usage = extra.usage
-  if (typeof extra.fallbackRoute === 'string' && extra.fallbackRoute.length > 0) {
-    result.fallbackRoute = extra.fallbackRoute
-  }
   return result
 }
 
@@ -376,7 +378,6 @@ export const OUTPUT_SCHEMA = {
     code: { type: 'string' },
     failureKind: { type: 'string', enum: Object.values(FAILURE_KIND) },
     failureText: { type: 'string' },
-    fallbackRoute: { type: 'string' },
     verdict: { type: 'string', enum: ['on_track', 'issues_found', 'insufficient_evidence'] },
     advice: { type: 'string' },
     partial: { type: 'boolean' },
@@ -420,6 +421,8 @@ export const OUTPUT_SCHEMA = {
         outputBytesAfter: { type: 'number' },
         maxOutputTokens: { type: 'number' },
         maxOutputTokensSource: { type: 'string', enum: [...MAX_OUTPUT_TOKEN_SOURCES] },
+        hostMaxTokens: { type: 'number' },
+        hostMaxTokensSource: { type: 'string', enum: [...HOST_MAX_TOKEN_SOURCES] },
         maxResponseBytes: { type: 'number' },
         collectedChars: { type: 'number' },
         maxCollectedChars: { type: 'number' },
@@ -551,9 +554,6 @@ export function renderResult(args, value) {
   if (typeof value?.reason === 'string' && value.reason !== '') detail.push(`reason=${value.reason}`)
   if (typeof value?.code === 'string' && value.code !== '') detail.push(`code=${value.code}`)
   if (typeof value?.failureKind === 'string' && value.failureKind !== '') detail.push(`kind=${value.failureKind}`)
-  if (typeof value?.fallbackRoute === 'string' && value.fallbackRoute !== '') {
-    detail.push(`fallback=${value.fallbackRoute}`)
-  }
   if (value?.focusLimit && typeof value.focusLimit === 'object') {
     const { actualCodePoints, maxCodePoints, excessCodePoints } = value.focusLimit
     if (Number.isInteger(actualCodePoints) && Number.isInteger(maxCodePoints) && Number.isInteger(excessCodePoints)) {

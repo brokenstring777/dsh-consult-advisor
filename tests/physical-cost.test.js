@@ -48,11 +48,11 @@ function fixture(config = {}, failure = { status: 429, code: 'rate_limit' }) {
   return { runtime, ctx, call, sent, costs }
 }
 
-test('429 换路前先结算主路由，会话仅剩一次时拦截第二发', async () => {
+test('429 不再换路，会话仅派发一次并保留主路由成本', async () => {
   const f = fixture({ budgetMaxCallsPerSession: 1 })
   const res = await f.call()
   assert.equal(f.sent.length, 1)
-  assert.equal(res.reason, 'session_call_budget_exceeded')
+  assert.equal(res.status, 'unavailable')
   assert.deepEqual(f.costs(), [1, 1, 11, 11])
 })
 
@@ -64,29 +64,27 @@ test('去图重试同样受每日上限限制，首发用量保留', async () =>
   assert.deepEqual(f.costs(), [1, 1, 11, 11])
 })
 
-test('换路确认取消只计主路由，未派发的下一请求计零', async () => {
-  const f = fixture({ budgetMaxCallsPerSession: 1 })
-  const res = await f.call({ confirmRetry: async () => ({ status: 'not_confirmed' }) })
+test('去图重试确认取消只计主路由，未派发的下一请求计零', async () => {
+  const f = fixture({ budgetMaxCallsPerSession: 1 }, { status: 400, message: 'unsupported image' })
+  const res = await f.call({ images: [{ type: 'image' }], confirmRetry: async () => ({ status: 'not_confirmed' }) })
   assert.equal(res.status, 'not_confirmed')
   assert.equal(res.totalDispatches, 1)
   assert.equal(res.totalUsage.totalTokens, 11)
   assert.equal(res.dispatched, false)
-  const blocked = await f.call()
+  const blocked = await f.call({ images: [{ type: 'image' }] })
   assert.equal(blocked.totalDispatches, 0)
   assert.equal(blocked.totalUsage, undefined)
   assert.equal(f.sent.length, 1)
   assert.deepEqual(f.costs(), [1, 1, 11, 11])
 })
 
-test('成功重试逐次汇总显式总数与含缓存的用量桶，末次仅结算一次', async () => {
-  for (const image of [true, false]) {
-    const f = fixture({}, image ? { status: 400, message: 'unsupported image' } : undefined)
-    const res = await f.call(image ? { images: [{ type: 'image' }] } : {})
-    assert.equal(res.status, 'ok')
-    assert.equal(res.totalDispatches, 2)
-    assert.equal(res.totalUsage.totalTokens, 22)
-    assert.deepEqual(f.costs(), [2, 2, 22, 22])
-  }
+test('去图成功重试逐次汇总显式总数与含缓存的用量桶，末次仅结算一次', async () => {
+  const f = fixture({}, { status: 400, message: 'unsupported image' })
+  const res = await f.call({ images: [{ type: 'image' }] })
+  assert.equal(res.status, 'ok')
+  assert.equal(res.totalDispatches, 2)
+  assert.equal(res.totalUsage.totalTokens, 22)
+  assert.deepEqual(f.costs(), [2, 2, 22, 22])
 })
 
 test('流异常或非正常结束保留此前上报的用量', async () => {
@@ -162,13 +160,13 @@ test('三批一次换路全部成功，返回五次物理调用与总用量', as
   assert.deepEqual(f.costs(), [5, 5, 55, 55])
 })
 
-test('自动通道首发失败后确认抛错，首发仍归入原通道且没有预占残留', async () => {
+test('自动通道去图重试确认抛错，首发仍归入原通道且没有预占残留', async () => {
   const entries = []
   const runtime = createRuntime({ insights: { recordPhysicalAttempt: e => entries.push(e) } })
   const activity = runtime.beginAdvisorActivity({ channel: 'proactive', sessionId: 's' })
-  const { ctx } = fixture()
+  const { ctx } = fixture({}, { status: 400, message: 'unsupported image' })
   await assert.rejects(requestAdvisor(ctx, {
-    provider: 'openai', model: 'primary', fallbackRoute: 'backup/other', activity,
+    provider: 'openai', model: 'primary', images: [{ type: 'image' }], activity,
     payloadText: 'check', signal: new AbortController().signal, maxTokens: 10,
     reserve: args => runtime.reserveDispatch({ sessionId: 's', ...args }),
     settleReservation: handle => runtime.settleDispatch(handle),

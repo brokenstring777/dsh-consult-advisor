@@ -918,78 +918,40 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     assert.equal(state.model, 'qoder_pro', '必须真正把 model 落盘写入')
     assert.ok(mutateCalls.length >= 1)
 
-    // 模拟用户在顾问控制面板切换协作模式与推理强度，验证 await 写入并返回 refresh。
+    // 全局默认顾问入口已删除：DSH Go 面板的开关/策略/模型/finalReview 动作只提示去本对话胶囊，不再写全局。
     const statsPanel = panels.get('advisor-stats')
+    const modelPanel = panels.get('advisor-model')
     const stRes = await statsPanel.actions['advisor-strategy']({ sessionId: 's1' }, { value: { value: 'breakthrough' } })
-    assert.equal(state.strategy, 'breakthrough')
-    assert.ok(Array.isArray(stRes) && stRes.some(e => e.type === 'refresh'))
+    assert.equal(state.strategy, 'minimax', '协作模式不再写全局')
+    assert.ok(Array.isArray(stRes) && stRes.some(e => e.type === 'toast' && e.text.includes('本对话')))
+    const toggleStats = await statsPanel.actions['toggle-enabled']({ sessionId: 's1' })
+    assert.equal(state.enabled, true, '全局开关不再被 DSH Go 写入')
+    assert.ok(Array.isArray(toggleStats) && toggleStats.some(e => e.type === 'toast' && e.text.includes('按对话')))
+    const toggleModel = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' }, { value: false })
+    assert.equal(state.enabled, true)
+    assert.ok(Array.isArray(toggleModel) && toggleModel.some(e => e.type === 'toast' && e.text.includes('按对话')))
+    const frRes = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: false })
+    assert.equal(state.finalReview, true, 'finalReview 不再写全局')
+    assert.ok(Array.isArray(frRes) && frRes.some(e => e.type === 'toast' && e.text.includes('finalReview')))
+    const frStats = await statsPanel.actions['advisor-final-review']({ sessionId: 's1' }, { value: { value: 'off' } })
+    assert.equal(state.finalReview, true)
+    assert.ok(Array.isArray(frStats) && frStats.some(e => e.type === 'toast' && e.text.includes('finalReview')))
 
+    // 推理强度仍是全局非触发配置，可写入。
     const efRes = await statsPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: { value: 'high' } })
     assert.equal(state.reasoningEffort, 'high')
     assert.ok(Array.isArray(efRes) && efRes.some(e => e.type === 'refresh'))
-
     const efReset = await statsPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: { value: '__default__' } })
     assert.equal(state.reasoningEffort, '')
-    assert.ok(Array.isArray(efReset) && efReset.some(e => e.type === 'refresh'))
     assert.ok(refreshedPanels.includes('advisor-stats'))
 
-    // 胶囊打开的是 advisor-model，支持在选模型面板里直接开/关顾问（无模型时给提示，有模型时直接切换）。
-    const modelPanel = panels.get('advisor-model')
-    const offRes = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' })
-    assert.equal(state.enabled, false)
-    assert.ok(Array.isArray(offRes) && offRes.some(e => e.type === 'refresh' && e.id === 'advisor-stats'))
-    const onRes = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' })
-    assert.equal(state.enabled, true)
-    assert.ok(Array.isArray(onRes) && onRes.some(e => e.type === 'toast' && e.text === '已开启顾问'))
-
-    const frOff = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: false })
-    assert.equal(state.finalReview, false)
-    assert.ok(Array.isArray(frOff) && frOff.some(e => e.type === 'toast' && e.text === '收尾复核：关闭'))
-    const frOn = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: true })
-    assert.equal(state.finalReview, true)
-    assert.ok(Array.isArray(frOn) && frOn.some(e => e.type === 'toast' && e.text === '收尾复核：开启'))
-
-    const mefSet = await modelPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: 'xhigh' })
-    assert.equal(state.reasoningEffort, 'xhigh')
-    assert.ok(Array.isArray(mefSet) && mefSet.some(e => e.type === 'toast' && e.text === '思考深度：xhigh'))
-    const mefClear = await modelPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: ['__default__'] })
-    assert.equal(state.reasoningEffort, '')
-    assert.ok(Array.isArray(mefClear) && mefClear.some(e => e.type === 'toast' && e.text === '思考深度：默认'))
-
-    // 下级目录导航：open-providers → 选服务(自动进入 models) → 选模型(启用并返回 home) → 面板关闭重置 home。
-    const unsubData = modelPanel.data({ sessionId: 's1' }, () => {})
-    await modelPanel.actions['open-providers']({ sessionId: 's1' })
-    let curView = await modelPanel.view({ sessionId: 's1' })
-    assert.equal(curView.title, '选择服务')
-
-    await modelPanel.actions['advisor-provider']({ sessionId: 's1' }, { args: { value: 'antigravity' } })
-    assert.equal(state.provider, 'antigravity')
-    curView = await modelPanel.view({ sessionId: 's1' })
-    assert.equal(curView.title, '选择模型')
-
-    await modelPanel.actions['advisor-model']({ sessionId: 's1' }, { args: { value: 'gemini-4-neon' } })
-    assert.equal(state.model, 'gemini-4-neon')
-    assert.equal(state.enabled, true)
-    curView = await modelPanel.view({ sessionId: 's1' })
-    assert.equal(curView.title, '顾问')
-
-    await modelPanel.actions['open-providers']({ sessionId: 's1' })
-    unsubData()
-    curView = await modelPanel.view({ sessionId: 's1' })
-    assert.equal(curView.title, '顾问', '面板关闭释放订阅后自动重置回主屏')
-
-    state.enabled = false
-    state.route = ''
-    state.provider = ''
-    state.model = ''
-    const needModelRes = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' }, { value: true })
-    assert.equal(state.enabled, false)
-    const needToast = Array.isArray(needModelRes)
-      ? needModelRes.find(e => e.type === 'toast')
-      : needModelRes
-    assert.ok(needToast && needToast.text.includes('选择顾问模型'))
-    curView = await modelPanel.view({ sessionId: 's1' })
-    assert.equal(curView.title, '选择服务', '未选模型时点开顾问开关自动跳入服务目录')
+    const beforeProvider = { ...state }
+    const provRes = await modelPanel.actions['advisor-provider']({ sessionId: 's1' }, { args: { value: 'antigravity' } })
+    assert.equal(state.provider, beforeProvider.provider, '全局模型选择不再写配置')
+    assert.ok(Array.isArray(provRes) && provRes.some(e => e.type === 'toast' && e.text.includes('当前对话')))
+    const modRes = await modelPanel.actions['advisor-model']({ sessionId: 's1' }, { args: { value: 'gemini-4-neon' } })
+    assert.equal(state.model, beforeProvider.model)
+    assert.ok(Array.isArray(modRes) && modRes.some(e => e.type === 'toast' && e.text.includes('当前对话')))
 
     // package.json 清单里的输入框胶囊直接打开全屏 page 形态的 advisor-model 而不是统计面板。
     const { readFileSync } = await import('node:fs')

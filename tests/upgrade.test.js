@@ -168,15 +168,19 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
     },
   }
   let clockMs = 1_700_000_000_000
+  const probeConfig = normalizeConfig({
+    enabled: true,
+    provider: 'gpt',
+    model: 'gpt-6.2-sol',
+    fallbackRoute: 'backup/model-b',
+  }).config
   const dispose = registerProbeRoute(
     ctx,
-    () => normalizeConfig({
-      enabled: true,
-      provider: 'gpt',
-      model: 'gpt-6.2-sol',
-      fallbackRoute: 'backup/model-b',
-    }).config,
-    { now: () => clockMs, rateMax: 2, rateWindowMs: 60_000 },
+    () => probeConfig,
+    {
+      now: () => clockMs, rateMax: 2, rateWindowMs: 60_000,
+      readSessionConfig: id => (id === 's1' ? probeConfig : undefined),
+    },
   )
   assert.equal(registeredRoute.path, PROBE_ROUTE_PATH)
 
@@ -224,7 +228,7 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
   const rogueRouteRes = await invoke(
     'POST',
     { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
-    JSON.stringify({ provider: 'other-provider', model: 'expensive-model' }),
+    JSON.stringify({ sessionId: 's1', provider: 'other-provider', model: 'expensive-model' }),
   )
   assert.equal(rogueRouteRes.statusCode, 403)
   assert.equal(rogueRouteRes.body.reason, 'route_not_allowed')
@@ -233,14 +237,15 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
   clockMs += 61_000
 
   // 合法 POST（命中已配置主路由与已配置降级路由）
-  const okRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ provider: 'gpt', model: 'gpt-6.2-sol' }))
+  const okRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ sessionId: 's1', provider: 'gpt', model: 'gpt-6.2-sol' }))
   assert.equal(okRes.statusCode, 200)
   assert.equal(okRes.body.ok, true)
   assert.equal(okRes.body.replyPreview, 'OK:gpt-6.2-sol')
 
-  const fallbackRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ provider: 'backup', model: 'model-b' }))
-  assert.equal(fallbackRes.statusCode, 200)
-  assert.equal(fallbackRes.body.replyPreview, 'OK:model-b')
+  // 已删除 fallbackRoute：备用路由不再在测活白名单内，返回 403。
+  const fallbackRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ sessionId: 's1', provider: 'backup', model: 'model-b' }))
+  assert.equal(fallbackRes.statusCode, 403)
+  assert.equal(fallbackRes.body.reason, 'route_not_allowed')
 
   // 触发滑窗限流（rateMax=2），返回 Retry-After，窗口过去后恢复
   const limitedRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, '{}')
@@ -248,7 +253,7 @@ test('registerProbeRoute 注册 POST /plugins/consult-advisor/test 并校验方�
   assert.equal(limitedRes.body.reason, 'rate_limited')
   assert.ok(Number(limitedRes.headers['Retry-After']) >= 1)
   clockMs += 61_000
-  const recoveredRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, '{}')
+  const recoveredRes = await invoke('POST', { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }, JSON.stringify({ sessionId: 's1' }))
   assert.equal(recoveredRes.statusCode, 200)
 
   dispose()
@@ -331,7 +336,7 @@ test('parseAdvisorCommand 支持 test 子命令，matchesMainModel 与 isSameMod
   assert.equal(isSameModel({ provider: 'antigravity', model: 'gemini-4-neon' }, { provider: 'custom-gpt', model: 'gpt-6.2-sol' }), false)
   assert.equal(matchesMainModel({ provider: 'a', model: 'b' }, { scope: 'selected', mainModels: ['a/b'] }), true)
   assert.equal(matchesMainModel({ provider: 'a', model: 'c' }, { scope: 'selected', mainModels: ['a/b'] }), false)
-  assert.equal(matchesMainModel({ provider: 'a', model: 'c' }, { scope: 'selected', mainModels: ['a/b'] }, { model: 'override' }), true)
+  assert.equal(matchesMainModel({ provider: 'a', model: 'c' }, { scope: 'selected', mainModels: ['a/b'] }, { provider: 'a', model: 'override' }), false, '会话模型配置不再绕过全局主模型筛选')
   assert.ok(renderAdvisorStatus({ enabled: true, provider: 'p', model: 'm', strategy: 'proactive', reviewEverySteps: 8 }, true).includes('every 8 steps'))
 })
 
@@ -341,6 +346,7 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
 
   let advisorCalls = 0
   let shouldFail = false
+  let advisorCommand
   const listeners = new Map()
   const includedRegistries = []
   const agentsMap = new Map()
@@ -353,7 +359,7 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
     tools: {
       include(reg) { includedRegistries.push(reg); return () => {} },
     },
-    commands: { register: () => () => {} },
+    commands: { register: def => { advisorCommand = def; return () => {} } },
     systemPrompt: { section: () => () => {}, context: () => () => {} },
     on(event, fn) {
       if (!listeners.has(event)) listeners.set(event, [])
@@ -395,6 +401,9 @@ test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice�
   const agent = { session, model: { current: () => mainSel } }
   agentsMap.set(session.id, agent)
   for (const fn of listeners.get('agent/created') ?? []) await fn({ agent })
+  assert.equal((await advisorCommand.handler({ agent, rawInput: ' custom-gpt/gpt-6.2-sol' })).kind, 'success')
+  assert.equal((await advisorCommand.handler({ agent, rawInput: ' session strategy proactive' })).kind, 'success')
+  assert.equal((await advisorCommand.handler({ agent, rawInput: ' session on' })).kind, 'success')
 
   // proactive 模式下工具对主模型隐藏
   assert.equal(includedRegistries.length, 1)

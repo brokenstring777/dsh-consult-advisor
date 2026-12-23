@@ -118,17 +118,12 @@ async function replayLongTool({ bytes = 200_000, known = true, edited = false, .
       if (edited && asks++ === 0) answers.push({ id: 'consult-advisor-edit', selected: [], custom: 'z'.repeat(180_000) + '_EDIT_END' })
       return { answers }
     },
-    async *advisorHandler(req, n) {
-      if (edited && n === 1) {
-        yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'rate_limit' } } }
-        return
-      }
+    async *advisorHandler() {
       yield { type: 'text-delta', index: 0, text: 'No issues found.' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   })
-  const config = normalizeConfig({ enabled: true, provider: 'openai', model: 'gpt-advisor', confirmBeforeSend: true,
-    ...(edited ? { fallbackRoute: 'backup/second' } : {}), ...options }).config
+  const config = normalizeConfig({ enabled: true, provider: 'openai', model: 'gpt-advisor', confirmBeforeSend: true, ...options }).config
   const result = await createTool(ctx, () => config, createRuntime()).execute({ phase: 'final', focus: '检查' }, makeExec())
   assert.equal(result.status, 'ok')
   return { result, sent: ctx.sent.map(req => req.messages[0].content[0].text), text }
@@ -149,11 +144,11 @@ test('工具入口：可信窗口缺省可完整送达 200 KB，320 KB 封顶，
   }
 })
 
-test('工具入口：改稿后 429 换路仍完整派发已批准的 180 KB，短于预算不提示跳批', async () => {
+test('工具入口：改稿后完整派发已批准的 180 KB，短于预算不提示跳批（fallbackRoute 已移除）', async () => {
   const { result, sent } = await replayLongTool({ edited: true })
-  assert.equal(sent.length, 2)
+  assert.equal(sent.length, 1)
   assert.ok(sent[0].includes('z'.repeat(180_000) + '_EDIT_END'))
-  assert.ok(sent[1] === sent[0] && !sent[1].includes('原始证据'))
+  assert.ok(!sent[0].includes('原始证据'))
   assert.equal(result.payloadTruncated, undefined)
   assert.equal(result.inputTruncation, undefined)
   assert.ok(!result.partialReasons?.includes('input_truncated'))
@@ -1031,48 +1026,6 @@ test('T05：§1.1 第三组 120K/240K 对照、模型窗口计算与切换更小
   })
   assert.equal(budgetTooSmall.insufficientCapacity, true)
   assert.equal(budgetTooSmall.bottleneck, 'fixed_overhead')
-
-  // 3) 切换更小窗口的备用路由时重新预算并触发确认（T05）
-  const confirmCalls = []
-  const events = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '核对大正文' }] } },
-    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'D'.repeat(25_000) + '_TAIL_FB' }] } } },
-  ]
-  const ctxFb = makeToolCtx({
-    events,
-    modelsByProvider: {
-      openai: [{ id: 'gpt-advisor', name: 'Primary', contextWindow: 128_000 }],
-      backup: [{ id: 'small-model', name: 'Small', contextWindow: 8_000 }],
-    },
-    askAnswer(req) {
-      confirmCalls.push(req)
-      return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
-    },
-    async *advisorHandler(req, callNo) {
-      if (callNo === 1) {
-        yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'rate_limit' } } }
-        return
-      }
-      yield { type: 'text-delta', index: 0, text: '1. Checked on smaller fallback route.' }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const toolFb = createTool(ctxFb, {
-    ...BASE_CONFIG,
-    confirmBeforeSend: true,
-    fallbackRoute: 'backup/small-model',
-  }, createRuntime())
-  const resFb = await toolFb.execute({ phase: 'final', focus: '复核' }, makeExec('s-t05-fb'))
-  assert.equal(resFb.status, 'ok')
-  assert.equal(ctxFb.sent.length, 2)
-  assert.equal(confirmCalls.length, 2, '切换更小备用路由前必须再次确认')
-  const firstSentBytes = Buffer.byteLength(ctxFb.sent[0].messages[0].content[0].text, 'utf8')
-  const secondSentBytes = Buffer.byteLength(ctxFb.sent[1].messages[0].content[0].text, 'utf8')
-  assert.ok(secondSentBytes < firstSentBytes, `更小备用路由应重新裁剪（${secondSentBytes} < ${firstSentBytes}）`)
-  assert.equal(resFb.payloadTruncated, true, '备用路由重裁后结果必须反映真实截断状态')
-  assert.equal(resFb.coverage?.status, 'partial')
 })
 
 // =========================================================================
@@ -1843,71 +1796,6 @@ test('深度回归：final-review 不继承 tool 多批开关，audit 切换更�
   const frUsage = frRuntime.sessionUsageOf('s-fr-batch')
   assert.equal(frUsage.totalCalls, 1, 'final-review 单批账本调用次数必须为一次')
   assert.equal(frUsage.totalTokens, 900, 'final-review 单批账本只记录一次实际用量')
-
-  // 2) audit 切换到更小窗口备用路由时重新按新窗口重算、二次确认且保持盲审隔离（不泄露主答）
-  const auditConfirmNotices = []
-  const auditEvents = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { id: 'u-aud-fb', source: { kind: 'user' }, content: [{ type: 'text', text: '独立盲审这份长材料' }] } },
-    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{"path":"big.md"}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'E'.repeat(25_000) + '_AUDIT_TAIL' }] } } },
-    { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'MAIN_DRAFT_NEVER_IN_AUDIT_FALLBACK' }] } } },
-  ]
-  const auditCtxFb = makeToolCtx({
-    events: auditEvents,
-    modelsByProvider: {
-      openai: [{ id: 'gpt-advisor', name: 'Big', contextWindow: 128_000 }],
-      backup: [{ id: 'tiny-audit', name: 'Tiny', contextWindow: 8_000 }],
-    },
-    askAnswer(req) {
-      auditConfirmNotices.push(req.questions?.[0]?.prompt ?? JSON.stringify(req))
-      return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
-    },
-    async *advisorHandler(req, callNo) {
-      assert.ok(!req.messages[0].content[0].text.includes('MAIN_DRAFT_NEVER_IN_AUDIT_FALLBACK'), '备用路由重算绝不得破坏盲审隔离')
-      if (callNo === 1) {
-        yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'rate_limit' } } }
-        return
-      }
-      yield {
-        type: 'text-delta',
-        index: 0,
-        text: JSON.stringify({
-          v: 1, stage: 'blind', status: 'opinion', judgment: 'Fallback audit ok',
-          alternatives: [], risks: [], missing: [], uncertainty: 'medium', externalCheck: [], checks: [],
-        }),
-      }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const auditRuntimeFb = createRuntime()
-  const auditStateFb = createAuditState()
-  const auditSessionFb = { id: 's-aud-fb', header: { origin: 'user' }, append() {} }
-  auditStateFb.mark('s-aud-fb', 60_000)
-  auditStateFb.onHumanMessage('s-aud-fb', 'u-aud-fb')
-  const auditCfgFb = normalizeConfig({
-    enabled: true,
-    provider: 'openai',
-    model: 'gpt-advisor',
-    fallbackRoute: 'backup/tiny-audit',
-    maxOutputTokens: 2048,
-    maxConversationBytes: 120_000,
-  }).config
-  const auditHookFb = createAuditHook({
-    ctx: auditCtxFb,
-    readConfig: () => auditCfgFb,
-    routeOf: () => ({ enabled: true, provider: 'openai', model: 'gpt-advisor' }),
-    runtime: auditRuntimeFb,
-    auditState: auditStateFb,
-  })
-  await auditHookFb({
-    agent: { session: auditSessionFb, model: { current: () => ({ provider: 'deepseek', model: 'main' }) }, inject() {} },
-    signal: new AbortController().signal,
-    turn: 1,
-  })
-  assert.equal(auditCtxFb.sent.length, 2, 'audit 429 后应切到备用路由重试')
-  assert.ok(auditCtxFb.sent[1].messages[0].content[0].text.length < auditCtxFb.sent[0].messages[0].content[0].text.length, '更小窗口备用路由必须按新预算重新裁剪')
-  assert.equal(auditConfirmNotices.length, 2, '更小窗口备用路由必须执行二次确认')
 })
 
 // =========================================================================
@@ -2046,7 +1934,6 @@ test('P0-2 + P1-5/6 回归：多批确认预览覆盖全部批次、含逐项字
   const tool = createTool(ctx, {
     ...BASE_CONFIG,
     confirmBeforeSend: true,
-    fallbackRoute: 'backup/model',
     maxConversationBytes: 8_000,
     multiBatchEnabled: true,
     maxBatchesPerReview: 6,
@@ -2058,7 +1945,6 @@ test('P0-2 + P1-5/6 回归：多批确认预览覆盖全部批次、含逐项字
   assert.equal(askRequests.length, 1)
   const q = askRequests[0].questions[0]
   assert.ok(!q.question.includes('用于一次审阅'), '多批确认不得写「用于一次审阅」')
-  assert.match(q.question, /^【高调用成本】.*最坏物理派发 \d+ 次.*未设置会话或每日调用次数上限/)
   assert.ok(q.detail.includes('逐项外发字节'), '确认卡详情应含逐项外发字节')
   assert.ok(q.detail.includes('[Batch 1/'), '确认预览必须覆盖第 1 批')
   assert.ok(q.detail.includes('[Batch 2/'), '确认预览必须覆盖第 2 批')
@@ -2338,120 +2224,41 @@ test('57f4062 P0-1 回归：长大写 key 线性耗时无回溯 + 20×400KB key 
   )
 })
 
-test('57f4062 P0-2 回归：多批单批换路重试与综合换路重试，确认预览与实际派发逐字节一致', async () => {
-  const extractLastFencedPayload = detail => {
-    const matches = [...detail.matchAll(/(`{3,})\n([\s\S]*?)\n\1/g)]
-    return matches.at(-1)?.[2] ?? ''
-  }
-
+test('57f4062 P0-2 回归：fallbackRoute 已移除，多批审阅仍可正常执行且无跨路由重试确认', async () => {
   const body = `BATCH_A_${'x'.repeat(8_000)}_MID_${'y'.repeat(8_000)}_BATCH_END`
   const events = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '分批换路测试' }] } },
+    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '分批回归测试' }] } },
     { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{"path":"big.js"}' } },
     { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: body }] } } },
   ]
-
-  // 场景 A：第 1 批（单批）429 换路到 backup/small-model
-  const chunkAsks = []
-  const chunkSent = []
-  const ctxChunkFb = makeToolCtx({
+  const asks = []
+  const ctx = makeToolCtx({
     events,
     modelsByProvider: {
       openai: [{ id: 'gpt-advisor', name: 'Primary', contextWindow: 128_000 }],
-      backup: [{ id: 'small-model', name: 'Backup', contextWindow: 128_000 }],
     },
     askAnswer(req) {
-      chunkAsks.push(req.questions[0])
+      asks.push(req.questions[0])
       return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
     },
     async *advisorHandler(req, callNo) {
-      chunkSent.push({ provider: req.provider, model: req.model, text: req.messages[0].content[0].text })
-      if (callNo === 1) {
-        yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'rate_limit' } } }
-        return
-      }
       const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
       yield { type: 'text-delta', index: 0, text: isSynth ? '1. Unified synthesis ok.' : `1. Chunk finding #${callNo}.` }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   })
-  const toolChunkFb = createTool(ctxChunkFb, {
+  const tool = createTool(ctx, {
     ...BASE_CONFIG,
     confirmBeforeSend: true,
-    fallbackRoute: 'backup/small-model',
     maxConversationBytes: 6_000,
     multiBatchEnabled: true,
     maxBatchesPerReview: 8,
     maxConsultationsPerTurn: 10,
   }, createRuntime())
-  const resChunkFb = await toolChunkFb.execute({ phase: 'final' }, makeExec('s-fb-chunk'))
-  assert.equal(resChunkFb.status, 'ok')
-  assert.ok(chunkAsks.length >= 2, '首问 + 单批换路重试确认')
-  const retryChunkAsk = chunkAsks[1]
-  const retryChunkDispatched = chunkSent[1]
-  assert.equal(retryChunkDispatched.model, 'small-model')
-  assert.ok(!retryChunkAsk.detail.includes('分批完整载荷'), '单批重试不得展示全批合并预览')
-  assert.equal(
-    extractLastFencedPayload(retryChunkAsk.detail),
-    retryChunkDispatched.text,
-    '单批换路重试预览必须与实际派发到备用路由的文本逐字节一致',
-  )
-  assert.ok(
-    retryChunkAsk.detail.includes(`本轮对话（${Buffer.byteLength(retryChunkDispatched.text, 'utf8')} 字节`),
-    '单批换路重试字节数必须等于本次 target 载荷实际字节',
-  )
-
-  // 场景 B：所有分批在主路由成功，综合调用 429 换路到 backup/small-model
-  const synthAsks = []
-  const synthSent = []
-  let synthFailedOnce = false
-  const ctxSynthFb = makeToolCtx({
-    events,
-    modelsByProvider: {
-      openai: [{ id: 'gpt-advisor', name: 'Primary', contextWindow: 128_000 }],
-      backup: [{ id: 'small-model', name: 'Backup', contextWindow: 128_000 }],
-    },
-    askAnswer(req) {
-      synthAsks.push(req.questions[0])
-      return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
-    },
-    async *advisorHandler(req, callNo) {
-      const text = req.messages[0].content[0].text
-      synthSent.push({ provider: req.provider, model: req.model, text })
-      const isSynth = text.includes('Multi-batch synthesis')
-      if (isSynth && !synthFailedOnce) {
-        synthFailedOnce = true
-        yield { type: 'finish', reason: { kind: 'error', failure: { status: 429, code: 'rate_limit' } } }
-        return
-      }
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. Synthesis on fallback ok.' : `1. UNIQUE_BATCH_FINDING_${callNo}.` }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const toolSynthFb = createTool(ctxSynthFb, {
-    ...BASE_CONFIG,
-    confirmBeforeSend: true,
-    fallbackRoute: 'backup/small-model',
-    maxConversationBytes: 6_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 8,
-    maxConsultationsPerTurn: 10,
-  }, createRuntime())
-  const resSynthFb = await toolSynthFb.execute({ phase: 'final' }, makeExec('s-fb-synth'))
-  assert.equal(resSynthFb.status, 'ok')
-  assert.equal(synthAsks.length, 2, '首问 + 综合换路重试确认')
-  const retrySynthAsk = synthAsks[1]
-  const retrySynthDispatched = synthSent.at(-1)
-  assert.equal(retrySynthDispatched.model, 'small-model')
-  assert.ok(retrySynthAsk.detail.includes('Multi-batch synthesis'), '综合换路确认必须展示综合正文（含各批输出）')
-  assert.ok(retrySynthAsk.detail.includes('UNIQUE_BATCH_FINDING_1'), '综合换路预览必须包含实际发往备用路由的批输出')
-  assert.ok(!retrySynthAsk.detail.includes('分批完整载荷'), '综合换路重试不得展示原始分批合并预览')
-  assert.equal(
-    extractLastFencedPayload(retrySynthAsk.detail),
-    retrySynthDispatched.text,
-    '综合换路重试预览必须与实际派发到备用路由的综合载荷逐字节一致',
-  )
+  const res = await tool.execute({ phase: 'final' }, makeExec('s-batch-no-fb'))
+  assert.equal(res.status, 'ok')
+  assert.equal(asks.length, 1, '多批审阅整份计划仅确认一次')
 })
 
 test('57f4062 P1-4 回归：多批确认卡面逐项字节按分块实际发送值汇总，与逐批字节对账一致', async () => {

@@ -28,7 +28,7 @@ dsh plugin --profile desktop add "link:$PWD"
 |---|---|
 | `index.js` | Host 侧入口：注册工具、斜杠命令、系统提示段、定时巡检、测活与统计路由 |
 | `src/` | 全部逻辑模块（配置归一、对话重建、脱敏、路由契约、状态、运行时） |
-| `client-src/` | 浏览器侧 8 个源码模块（文案 / 样式 / 目录 / 模型浏览器 / 设置页 / 模型菜单 / 审阅行 / 入口） |
+| `client-src/` | 浏览器侧 7 个源码模块（文案 / 样式 / 目录 / 模型浏览器 / 胶囊单页 / 审阅行 / 入口；不注册设置页） |
 | `client.js` | **生成产物**，由 `npm run build:client` 从 `client-src/` 拼出，不要手改 |
 | `scripts/build-client.mjs` | 零依赖前端打包器；`--check` 用于校验产物与源码同步 |
 | `evaluation/` | 评测脚本与历史验收记录，不是运行时的一部分 |
@@ -62,7 +62,7 @@ npm test
 | 文档 / 翻译 | README 与 `docs/DETAIL.md` 的中英一致性；界面文案补语言 |
 | 评测样本 | `evaluation/samples-v3.json` 里加跨场景样本（写作、方案取舍、数据分析） |
 | Provider 适配 | 让更多模型路由能当顾问，补齐路由契约的观测分支 |
-| UI 体验 | 设置页与模型菜单的可用性、键盘可达性、暗色主题 |
+| UI 体验 | 胶囊单页与模型菜单的可用性、键盘可达性、暗色主题 |
 | 回归防线 | 给 `src/redaction.js`、`src/conversation.js` 补边界用例 |
 
 认领方式：在 issue 上留言即可，不需要先分配。

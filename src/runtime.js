@@ -22,7 +22,7 @@ import {
   isSeqInRanges,
 } from './output-integrity.js'
 import { normalizeUsage } from './usage.js'
-import { estimateTokens } from './budget.js'
+import { estimateReservationTokens } from './budget.js'
 
 function newTurnCounters() {
   return {
@@ -1746,10 +1746,13 @@ export function createRuntime(options = {}) {
             }
             if (entry.nudgeFollowed === true && outcome === 'advice') counters.succeeded += 1
           }
-          if (dispatched && entry.outputDiagnostics && Number.isSafeInteger(entry.outputDiagnostics.maxOutputTokens)) {
+          if (dispatched && entry.outputDiagnostics) {
+            const diagnostics = entry.outputDiagnostics
             state.lastOutputDispatch = {
-              maxOutputTokens: entry.outputDiagnostics.maxOutputTokens,
-              maxOutputTokensSource: entry.outputDiagnostics.maxOutputTokensSource,
+              ...(Number.isSafeInteger(diagnostics.maxOutputTokens) ? { maxOutputTokens: diagnostics.maxOutputTokens } : {}),
+              maxOutputTokensSource: diagnostics.maxOutputTokensSource,
+              ...(Number.isSafeInteger(diagnostics.hostMaxTokens) ? { hostMaxTokens: diagnostics.hostMaxTokens } : {}),
+              ...(typeof diagnostics.hostMaxTokensSource === 'string' ? { hostMaxTokensSource: diagnostics.hostMaxTokensSource } : {}),
               channel: entry.channel ?? effectiveChannel,
             }
           }
@@ -2076,7 +2079,7 @@ export function createRuntime(options = {}) {
       if (maxConcurrent > 0 && activeRequests.size >= maxConcurrent) {
         return { ok: false, reason: 'concurrency_limit', scope: 'concurrency' }
       }
-      const tokens = estimateTokens({ bytes: options.bytes, maxTokens: options.maxTokens })
+      const tokens = estimateReservationTokens({ bytes: options.bytes, maxTokens: options.maxTokens })
       const budget = insights?.budget?.reserve?.(options.sessionId, { tokens, ttlMs: options.ttlMs })
       if (budget !== undefined && budget.ok !== true) {
         return { ok: false, reason: budget.reason ?? 'budget_exceeded', scope: budget.scope }

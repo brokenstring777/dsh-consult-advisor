@@ -29,7 +29,7 @@ const fingerprint = pack => payloadHash(JSON.stringify([
  * 少一个键就等于漏判一种「实际设置变了」，所以它只增不减。
  */
 export const DISPATCH_SCOPE_KEYS = Object.freeze([
-  'enabled', 'strategy', 'confirmBeforeSend', 'fallbackRoute', 'reviewProfile',
+  'enabled', 'strategy', 'confirmBeforeSend', 'reviewProfile',
   'routeContract', 'routeTransport', 'routeSandbox', 'privacyTier', 'secretPolicy', 'redactBeforeSend',
   'contextMode', 'contextModeExplicit', 'contextStrategy', 'contextStrategyExplicit',
   'multiBatchEnabled', 'maxBatchesPerReview', 'maxChunkRetries', 'modelContextWindow',
@@ -177,9 +177,8 @@ export async function prepareDispatch(ctx, options) {
     system: buildAdvisorPolicy(reviewProfile, advisorMode),
     routeContract: config.routeContract, routeTransport: config.routeTransport,
     routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
-    maxTokens: Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? maxOutputTokens : config.maxOutputTokens,
+    ...(Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? { maxTokens: maxOutputTokens } : {}),
     ...(effectiveMaxCollectedChars !== undefined ? { maxCollectedChars: effectiveMaxCollectedChars } : {}),
-    fallbackRoute: config.fallbackRoute,
     payloadText: outbound.payloadText, images: snapshot(outbound.images),
     deliveredEvidenceIds,
     payloadTruncated: outbound.payloadTruncated,

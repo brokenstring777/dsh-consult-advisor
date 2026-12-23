@@ -272,16 +272,18 @@ test('截断 P1-7 & P1-8：partialReasonsOf 接入 coverage.gaps；综合预算�
   assert.equal(res.batchSummary.synthesized, false, '存在缺批时不得同时报告 synthesized=true')
 })
 
-test('截断 P1-9：c88660c 诊断闭环（audit 非思考提示、maxInputTokens 钳制透出、旧配置提示与 fallback 失败透传）', async () => {
-  // 1) audit 非思考通道显式 4096 低于动态 8192 → explicitBelowDynamic=true
+test('截断 P1-9 新口径：显式上限原样透出、maxInputTokens 不再钳制、maxResponseBytes 独立保留与 fallback 重规划透传', async () => {
+  // 1) audit 非思考通道显式 4096 原样保留，不推算动态目标。
   const auditMeta = resolveEffectiveMaxOutputTokensWithMeta({
     config: { maxOutputTokens: 4096, maxOutputTokensExplicit: true },
     channel: 'audit',
   })
-  assert.equal(auditMeta.dynamicCandidate, 8192)
-  assert.equal(auditMeta.explicitBelowDynamic, true)
+  assert.equal(auditMeta.maxTokens, 4096)
+  assert.equal(auditMeta.source, 'explicit_config')
+  assert.equal(auditMeta.explicit, true)
+  assert.equal(auditMeta.clampedBy, 'none')
 
-  // 2) 旧 maxInputTokens 钳制透出 dynamicClampedBy 并在 /advisor status 提示，同时提示旧 maxConv/maxResp
+  // 2) 旧 maxInputTokens 不再参与钳制；status 明示忽略，并分别保留 maxResponseBytes 与 maxConversationBytes。
   const clampedMeta = resolveEffectiveMaxOutputTokensWithMeta({
     config: {
       maxOutputTokens: 8192,
@@ -292,9 +294,8 @@ test('截断 P1-9：c88660c 诊断闭环（audit 非思考提示、maxInputToken
     },
     channel: 'tool',
   })
-  assert.equal(clampedMeta.clampedBy, 'max_input_tokens')
-  assert.equal(clampedMeta.dynamicClampedBy, 'max_input_tokens')
-  assert.equal(clampedMeta.explicitBelowDynamic, false)
+  assert.equal(clampedMeta.maxTokens, 8192)
+  assert.equal(clampedMeta.clampedBy, 'none')
 
   const statusText = renderAdvisorStatus({
     enabled: true,
@@ -309,48 +310,7 @@ test('截断 P1-9：c88660c 诊断闭环（audit 非思考提示、maxInputToken
     maxConversationBytesExplicit: true,
     maxResponseBytes: 16384,
   })
-  assert.ok(statusText.includes('clamped by legacy maxInputTokens'), statusText)
-  assert.ok(statusText.includes('maxConv=120000B'), statusText)
-  assert.ok(statusText.includes('maxResp=16384B'), statusText)
-
-  // 3) fallback 路由同样失败时透传 replanned effectiveRequest 元数据
-  const ctx = {
-    llm: {
-      async prepareCall({ provider }) {
-        if (provider === 'p1') {
-          const err = new Error('503 service unavailable')
-          err.status = 503
-          throw err
-        }
-        return {
-          config: {},
-          stream() {
-            return (async function* () {
-              yield { type: 'finish', reason: { kind: 'max-tokens' } }
-            })()
-          },
-        }
-      },
-    },
-  }
-  const resp = await requestAdvisor(ctx, {
-    provider: 'p1',
-    model: 'm1',
-    fallbackRoute: 'p2/m2',
-    system: 'sys',
-    payloadText: 'hello',
-    maxTokens: 4096,
-    signal: new AbortController().signal,
-    replanForRoute: async () => ({
-      payloadText: 'hello',
-      maxTokens: 8192,
-      maxOutputTokensSource: 'explicit_config',
-      explicitBelowDynamic: true,
-      dynamicCandidate: 16384,
-    }),
-  })
-  assert.equal(resp.status, 'truncated')
-  assert.equal(resp.effectiveRequest?.maxTokens, 8192)
-  assert.equal(resp.effectiveRequest?.explicitBelowDynamic, true)
-  assert.equal(resp.effectiveRequest?.dynamicCandidate, 16384)
+  assert.ok(statusText.includes('maxInputTokens: configured=6000; legacy field ignored for capacity and output-budget clamping'), statusText)
+  assert.ok(statusText.includes('maxConversationBytes: configured=120000B'), statusText)
+  assert.ok(statusText.includes('maxResponseBytes: configured=16384B (local response text limit, unchanged and independent of provider maxTokens)'), statusText)
 })

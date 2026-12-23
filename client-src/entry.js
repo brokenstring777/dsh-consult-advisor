@@ -19,7 +19,7 @@ function register(ctx) {
   // handles.catalogState：该命名空间的来源状态（pending / ready / absent）。
   // handles.remoteVersion：远端状态的变化计数，供 useRemoteReady 当作
   // 「快照」使用——命名空间晚到时计数会变，依赖它的效果因此重跑并重拉目录。
-  var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, pluginNavigation: null, catalogState: 'pending', remoteVersion: 0 }
+  var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, catalogState: 'pending', remoteVersion: 0 }
   var localeListeners = new Set()
   var formListeners = new Set()
   var remoteListeners = new Set()
@@ -200,13 +200,6 @@ function register(ctx) {
       return function () { handles.commandsNamespace = null }
     }, 'consult-advisor: commands namespace handle')
   })
-  ctx.inject(['pluginNavigation'], function (scope) {
-    var nav = safeProp(scope, 'pluginNavigation')
-    handles.pluginNavigation = nav && typeof nav.openBundle === 'function' ? nav : null
-    scope.effect(function () {
-      return function () { handles.pluginNavigation = null }
-    }, 'consult-advisor: plugin navigation handle')
-  })
   if (handles.catalogState === 'pending' && typeof setTimeout === 'function') {
     modelsWaitTimer = setTimeout(function () {
       modelsWaitTimer = null
@@ -243,7 +236,7 @@ function register(ctx) {
     try {
       react = require('react')
     } catch (error) {
-      console.error('[consult-advisor] settings card skipped:', error)
+      console.error('[consult-advisor] capsule skipped:', error)
       return
     }
     if (react === undefined || react === null || typeof react.createElement !== 'function') return
@@ -304,24 +297,10 @@ function register(ctx) {
 
     function mutateOps(form, ops) {
       if (form === undefined || form === null || typeof form.mutate !== 'function') return Promise.resolve(false)
-      return form.mutate(ops).catch(function () { return false })
-    }
-
-    function write(form, field, value) {
-      return mutateOps(form, [{ op: 'set', path: [field], value: value }])
-    }
-
-    function canOpenFullSettings() {
-      return Boolean(handles.pluginNavigation && typeof handles.pluginNavigation.openBundle === 'function')
-    }
-
-    function openFullSettings() {
-      if (!canOpenFullSettings()) return false
       try {
-        handles.pluginNavigation.openBundle('dsh-consult-advisor')
-        return true
+        return Promise.resolve(form.mutate(ops)).catch(function () { return false })
       } catch (_error) {
-        return false
+        return Promise.resolve(false)
       }
     }
 
@@ -337,16 +316,11 @@ function register(ctx) {
       useRemoteReady: useRemoteReady,
       getForm: function () { return handles.form },
       loadCatalog: loadCatalog,
-      fetchStats: fetchStats,
       executeAdvisorCommand: executeAdvisorCommand,
-      canOpenFullSettings: canOpenFullSettings,
-      openFullSettings: openFullSettings,
       valueOf: valueOf,
       mutateOps: mutateOps,
-      write: write,
       createPortal: createPortal,
       renderCatalogBrowser: browserHelpers.renderCatalogBrowser,
-      renderEffortStrip: browserHelpers.renderEffortStrip,
     }
 
     var AdvisorSection = createAdvisorSection(sharedDeps)
@@ -357,9 +331,7 @@ function register(ctx) {
         name: 'settings.section',
         id: 'consult-advisor',
         order: 30,
-        label: function () { return TEXT[pickLang((function () {
-          try { return handles.locale.getSnapshot().active } catch (_error) { return 'zh' }
-        })())].nav },
+        label: function () { return TEXT[readLang()].nav },
       }, AdvisorSection)
     })
 

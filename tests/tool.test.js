@@ -851,7 +851,7 @@ test('P0-07 实测回归：思考模型消耗 outputTokens 但未返回可见正
   assert.match(res.failureText, /561.*思考链|reasoningEffort/)
 })
 
-test('explicitBelowDynamic 诊断闭环：显式 8192 + high 推理触发 max_tokens 截断时提示动态推荐值 16384', async () => {
+test('截断诊断闭环：显式 8192 原样下发并提示来源；未显式配置时不下发 maxTokens、如实说明宿主默认口径', async () => {
   const makeTruncCtx = () => {
     const ctx = makeCtx()
     ctx.llm.prepareCall = async config => ({
@@ -876,8 +876,11 @@ test('explicitBelowDynamic 诊断闭环：显式 8192 + high 推理触发 max_to
   assert.equal(cappedRes.status, 'truncated')
   assert.equal(cappedRes.reason, 'max_tokens')
   assert.match(cappedRes.failureText ?? '', /maxTokens=8192/)
-  assert.match(cappedRes.failureText ?? '', /低于当前推理动态推荐值 16384/)
+  assert.match(cappedRes.failureText ?? '', /来源=explicit_config/)
+  assert.doesNotMatch(cappedRes.failureText ?? '', /动态推荐值|动态预算/)
   assert.match(cappedRes.failureText ?? '', /移除显式 maxOutputTokens/)
+  assert.match(cappedRes.failureText ?? '', /本轮没有给出意见/)
+  assert.ok((cappedRes.failureText ?? '').includes('手动重试模板：缩短 focus、先给结论、最多 3 条依据、全文不超 200 字。'))
 
   const dynamicCfg = normalizeConfig({
     enabled: true,
@@ -889,6 +892,120 @@ test('explicitBelowDynamic 诊断闭环：显式 8192 + high 推理触发 max_to
   }).config
   const dynamicRes = await createTool(makeTruncCtx(), dynamicCfg, createRuntime()).execute({ phase: 'final' }, exec())
   assert.equal(dynamicRes.status, 'truncated')
-  assert.match(dynamicRes.failureText ?? '', /maxTokens=16384/)
   assert.doesNotMatch(dynamicRes.failureText ?? '', /低于当前推理动态推荐值/)
+  assert.match(dynamicRes.failureText ?? '', /插件未下发 maxTokens/)
+  assert.match(dynamicRes.failureText ?? '', /来源=model_default/)
+  assert.match(dynamicRes.failureText ?? '', /宿主 prepareCall 未报告实际生效 maxTokens/)
+  assert.match(dynamicRes.failureText ?? '', /本轮没有给出意见/)
+  assert.match(dynamicRes.failureText ?? '', /缩短 focus/)
+  assert.doesNotMatch(dynamicRes.failureText ?? '', /移除旧显式上限|移除显式 maxOutputTokens|移除旧上限|移除显式上限/)
+  assert.ok((dynamicRes.failureText ?? '').includes('手动重试模板：缩短 focus、先给结论、最多 3 条依据、全文不超 200 字。'))
+})
+
+test('截断文案来源分流：显式 legacy_persisted_2048/explicit_config 保留来源与移除建议，同一模板不触发自动重派', async () => {
+  const template = '手动重试模板：缩短 focus、先给结论、最多 3 条依据、全文不超 200 字。'
+  const run = async rawConfig => {
+    const ctx = makeCtx()
+    ctx.llm.prepareCall = async config => ({
+      config: { ...config },
+      async *stream() {
+        ctx.calls.streamed += 1
+        yield { type: 'finish', reason: { kind: 'max_tokens' } }
+      },
+    })
+    const config = normalizeConfig({
+      enabled: true,
+      pilotPreset: 'pilot',
+      provider: 'llm-deepseek',
+      model: 'deepseek-v4',
+      confirmBeforeSend: false,
+      reasoningEffort: 'high',
+      ...rawConfig,
+    }).config
+    const res = await createTool(ctx, config, createRuntime()).execute({ phase: 'final' }, exec())
+    return { res, ctx }
+  }
+
+  const legacy = await run({ maxOutputTokens: 2048 })
+  assert.equal(legacy.res.status, 'truncated')
+  assert.match(legacy.res.failureText ?? '', /来源=legacy_persisted_2048/)
+  assert.match(legacy.res.failureText ?? '', /移除显式 maxOutputTokens/)
+  assert.ok((legacy.res.failureText ?? '').includes(template))
+  assert.equal(legacy.ctx.calls.streamed, 1, '截断后不得自动重派')
+
+  // explicit_config：保留显式值，同时提示可移除显式 maxOutputTokens 以让模型默认生效。
+  const explicitAbove = await run({ maxOutputTokens: 20_000 })
+  assert.equal(explicitAbove.res.status, 'truncated')
+  assert.match(explicitAbove.res.failureText ?? '', /maxTokens=20000/)
+  assert.match(explicitAbove.res.failureText ?? '', /来源=explicit_config/)
+  assert.match(explicitAbove.res.failureText ?? '', /如不需要可移除显式 maxOutputTokens/)
+  assert.ok((explicitAbove.res.failureText ?? '').includes(template))
+  assert.equal(explicitAbove.ctx.calls.streamed, 1, '截断后不得自动重派')
+})
+
+test('模型声明上限不触发自动 maxTokens：硬顶/默认声明均不下发；显式上限原样保留；宿主填回值如实记录', async () => {
+  const template = '手动重试模板：缩短 focus、先给结论、最多 3 条依据、全文不超 200 字。'
+  const runWithModelInfo = async (modelInfo, rawConfig = {}) => {
+    const ctx = makeCtx()
+    const sentMaxTokens = []
+    ctx.llm.resolveModelInfo = async (provider, id) => ({ provider, id, ...modelInfo })
+    ctx.llm.prepareCall = async config => ({
+      // 模拟宿主 prepareCall：未传 maxTokens 时按模型默认填回。
+      config: { ...config, ...(config.maxTokens === undefined ? { maxTokens: 128_000 } : {}) },
+      adapterDefaults: { maxTokens: config.maxTokens === undefined },
+      async *stream(input) {
+        sentMaxTokens.push(input.maxTokens)
+        ctx.calls.streamed += 1
+        yield { type: 'finish', reason: { kind: 'max_tokens' } }
+      },
+    })
+    const config = normalizeConfig({
+      enabled: true,
+      pilotPreset: 'pilot',
+      provider: 'llm-deepseek',
+      model: 'deepseek-v4',
+      confirmBeforeSend: false,
+      reasoningEffort: 'high',
+      ...rawConfig,
+    }).config
+    const res = await createTool(ctx, config, createRuntime()).execute({ phase: 'final' }, exec())
+    return { res, sentMaxTokens, ctx }
+  }
+  const common = {
+    context: { contextWindow: 400_000 },
+    reasoning: { efforts: [{ id: 'high' }], defaultEffort: 'high' },
+  }
+
+  // 已验证硬顶 32768：不据此上探，插件未下发 maxTokens；宿主 prepareCall 填回 128000。
+  const verified = await runWithModelInfo({ ...common, maxOutputTokens: 32768 })
+  assert.deepEqual(verified.sentMaxTokens, [128_000])
+  assert.equal(verified.ctx.calls.streamed, 1, '失败模板只交付手动重试，不自动重派')
+  assert.equal(verified.res.status, 'truncated')
+  assert.match(verified.res.failureText ?? '', /本轮没有给出意见/)
+  assert.match(verified.res.failureText ?? '', /插件未下发 maxTokens/)
+  assert.match(verified.res.failureText ?? '', /来源=model_default/)
+  assert.match(verified.res.failureText ?? '', /宿主 prepareCall 实际生效 maxTokens=128000（host_default）/)
+  assert.doesNotMatch(verified.res.failureText ?? '', /移除旧显式上限|移除显式 maxOutputTokens|移除旧上限|移除显式上限/)
+  assert.ok((verified.res.failureText ?? '').includes(template))
+
+  // maxTokens/defaultMaxTokens 声明同样不触发插件下发 maxTokens。
+  const declaredOnly = await runWithModelInfo({ ...common, maxTokens: 32768, defaultMaxTokens: 32768 })
+  assert.deepEqual(declaredOnly.sentMaxTokens, [128_000])
+  assert.equal(declaredOnly.ctx.calls.streamed, 1)
+  assert.equal(declaredOnly.res.status, 'truncated')
+  assert.match(declaredOnly.res.failureText ?? '', /插件未下发 maxTokens/)
+  assert.match(declaredOnly.res.failureText ?? '', /来源=model_default/)
+  assert.doesNotMatch(declaredOnly.res.failureText ?? '', /移除旧显式上限|移除显式 maxOutputTokens/)
+  assert.ok((declaredOnly.res.failureText ?? '').includes(template))
+
+  // 显式上限原样保留（不再被声明硬顶钳制），也不自动重派；文案仍带手动重试模板。
+  const explicitOverCap = await runWithModelInfo({ ...common, maxOutputTokens: 32768 }, { maxOutputTokens: 40_000 })
+  assert.deepEqual(explicitOverCap.sentMaxTokens, [40_000])
+  assert.equal(explicitOverCap.ctx.calls.streamed, 1, '显式上限失败后不得自动重派')
+  assert.equal(explicitOverCap.res.status, 'truncated')
+  assert.match(explicitOverCap.res.failureText ?? '', /本轮没有给出意见/)
+  assert.match(explicitOverCap.res.failureText ?? '', /maxTokens=40000/)
+  assert.match(explicitOverCap.res.failureText ?? '', /来源=explicit_config/)
+  assert.match(explicitOverCap.res.failureText ?? '', /宿主 prepareCall 实际生效 maxTokens=40000（request_explicit）/)
+  assert.ok((explicitOverCap.res.failureText ?? '').includes(template))
 })

@@ -12,13 +12,13 @@ import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
-import { estimateTokens } from './budget.js'
+import { estimateReservationTokens } from './budget.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
-import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import {
   assessReview,
@@ -310,7 +310,7 @@ export function createProactivePreStep(deps) {
       // 越线则跳过这一次巡检（静默，主模型不受打扰）。
       // 真正的占用在派发前由预占原子完成。
       const budget = runtime.budgetCheck?.(sessionId, {
-        pendingTokens: estimateTokens({
+        pendingTokens: estimateReservationTokens({
           bytes: Buffer.byteLength(payloadText, 'utf8'),
           maxTokens: effectiveMaxOutputTokens,
         }),
@@ -329,21 +329,10 @@ export function createProactivePreStep(deps) {
         return decision
       }
 
-      const replanForRoute = createRouteReplanner({
-        lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
-        config,
-        channel: 'proactive',
-        primaryOutbound: outbound,
-        reviewProfile: config.reviewProfile,
-        advisorMode: 'silent-review',
-        imageCount: images.length,
-        rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
-      })
-
       const prepared = await prepareDispatch(ctx, {
         agent, config, readConfig: () => readConfig(sessionId), route: routeInfo, readRoute: () => routeOf(sessionId),
-        mainModel: modelSelection, outbound, maxOutputTokens: effectiveMaxOutputTokens, signal: guard.signal, versionCheck: guard.check,
-        replanForRoute,
+        mainModel: modelSelection, outbound, maxOutputTokens: effectiveMaxOutputTokens,
+        signal: guard.signal, versionCheck: guard.check,
         // 巡检确认窗设通道上限：不超过 proactiveTimeoutMs，避免 pre-step 无限阻塞主循环。
         confirmationTimeoutMs: Math.min(
           config.confirmationTimeoutMs ?? 120000,
@@ -431,23 +420,12 @@ export function createProactivePreStep(deps) {
 
       const durationMs = Date.now() - startedAt
       const payloadBytes = response?.payloadBytes
-      const effectiveRoute = response?.fallbackUsed === undefined
-        ? route
-        : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
-      if (response?.fallbackUsed !== undefined) {
-        runtime.recordAdvisorFallback?.({
-          sessionId,
-          channel: 'proactive',
-          from: route,
-          to: effectiveRoute,
-          reason: response.failureKind ?? 'unknown',
-        })
-      }
+      const effectiveRoute = route
       // 返回后第一件事：复核取消、任务版本与实际设置。作废即零送达（不写覆盖、不发 notice），
       // 但已派发的资源照记（usage 进决策日志）。
       const afterResponse = guard.check()
       const superseded = afterResponse !== undefined
-      const effectiveProvider = response?.fallbackUsed?.provider ?? routeInfo.provider
+      const effectiveProvider = routeInfo.provider
       if (superseded || response?.status !== 'ok') {
         const failStatus = superseded ? afterResponse.status : (response?.status ?? 'unavailable')
         const failCount = superseded ? 0 : (runtime.noteProactiveFailure?.(agent.session) ?? 1)

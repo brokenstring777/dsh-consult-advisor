@@ -130,7 +130,7 @@ test('P0-1 回归：COMPACT_TOOL_KEEP 优先于 KNOWN_READONLY_TOOLS，compact +
   assert.ok(!compactedRead.content.includes('_plain_read_END'), '普通只读工具预览不应保留尾部')
 })
 
-test('P0-07 实测回归：布尔 reasoning:true 识别为思考模型获 16384 动态上限；显式 8192 低于动态目标时标明 explicitBelowDynamic', () => {
+test('P0-07 新口径：布尔 reasoning:true 识别为思考模型但不推算输出上限；未显式配置不下发 maxTokens，显式 8192 原样保留', () => {
   const boolCap = resolveRouteCapacity({ modelInfo: { contextWindow: 400_000, reasoning: true } })
   assert.equal(boolCap.supportsReasoning, true)
   const dynamicMeta = resolveEffectiveMaxOutputTokensWithMeta({
@@ -139,9 +139,9 @@ test('P0-07 实测回归：布尔 reasoning:true 识别为思考模型获 16384 
     channel: 'tool',
   })
   assert.equal(dynamicMeta.reasoningActive, true)
-  assert.equal(dynamicMeta.source, 'dynamic_reasoning')
-  assert.equal(dynamicMeta.maxTokens, 16384)
-  assert.equal(dynamicMeta.explicitBelowDynamic, false)
+  assert.equal(dynamicMeta.source, 'model_default')
+  assert.equal(dynamicMeta.maxTokens, undefined)
+  assert.equal(dynamicMeta.explicit, false)
 
   const cappedMeta = resolveEffectiveMaxOutputTokensWithMeta({
     config: normalized({ maxOutputTokens: 8192, reasoningEffort: 'high' }),
@@ -149,8 +149,9 @@ test('P0-07 实测回归：布尔 reasoning:true 识别为思考模型获 16384 
     channel: 'tool',
   })
   assert.equal(cappedMeta.maxTokens, 8192)
-  assert.equal(cappedMeta.dynamicCandidate, 16384)
-  assert.equal(cappedMeta.explicitBelowDynamic, true)
+  assert.equal(cappedMeta.source, 'explicit_config')
+  assert.equal(cappedMeta.explicit, true)
+  assert.equal(cappedMeta.reasoningActive, true)
 })
 
 test('O2 守卫（P0-05A.1 预算优先保真）：预算充足时 compact 与 economy 不抢跑压缩，超预算才压缩且可见', () => {
@@ -184,4 +185,130 @@ test('O2 守卫（P0-05A.1 预算优先保真）：预算充足时 compact 与 e
     assert.equal(tight.trim.messages[1].compacted, true)
     assert.ok(!tight.trim.messages[1].content.includes(tailMarker))
   }
+})
+
+test('预算五情形：未配置/显式0/显式上限/声明上限/未知上限', () => {
+  const reasoning = { efforts: [{ id: 'high' }, { id: 'medium' }, { id: 'low' }], defaultEffort: 'high' }
+  const unknown = resolveRouteCapacity({ modelInfo: { context: { contextWindow: 400_000 }, reasoning } })
+  assert.equal(unknown.maxOutputTokens, 0)
+  const unconfigured = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({ reasoningEffort: 'high' }),
+    routeCapacity: unknown,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(unconfigured.maxTokens, undefined, '未配置：不下发 maxTokens，使用模型默认')
+  assert.equal(unconfigured.source, 'model_default')
+  assert.equal(unconfigured.explicit, false)
+
+  const zeroCfg = normalized({ maxOutputTokens: 0, reasoningEffort: 'high' })
+  assert.equal(zeroCfg.maxOutputTokensExplicit, false, '显式 0 等价于未指定')
+  const zero = resolveEffectiveMaxOutputTokensWithMeta({
+    config: zeroCfg,
+    routeCapacity: unknown,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(zero.maxTokens, undefined)
+  assert.equal(zero.source, 'model_default')
+
+  const explicitCfg = normalized({ maxOutputTokens: 8192, reasoningEffort: 'high' })
+  assert.equal(explicitCfg.maxOutputTokensExplicit, true)
+  const explicit = resolveEffectiveMaxOutputTokensWithMeta({
+    config: explicitCfg,
+    routeCapacity: unknown,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(explicit.maxTokens, 8192, '显式上限原样尊重')
+  assert.equal(explicit.source, 'explicit_config')
+  assert.equal(explicit.explicit, true)
+  assert.equal(explicit.clampedBy, 'none')
+
+  // 声明了可验证硬顶也不上探、不当作自动预算：未显式配置时仍然不下发 maxTokens。
+  const verified = resolveRouteCapacity({
+    modelInfo: { context: { contextWindow: 400_000 }, reasoning, maxOutputTokens: 32768 },
+  })
+  assert.equal(verified.maxOutputTokens, 32768)
+  for (const reasoningEffort of ['high', 'medium', 'low']) {
+    const meta = resolveEffectiveMaxOutputTokensWithMeta({
+      config: normalized({ reasoningEffort }),
+      routeCapacity: verified,
+      reasoningEffort,
+      channel: 'tool',
+    })
+    assert.equal(meta.maxTokens, undefined, `硬顶已知时 ${reasoningEffort} 也不下发 maxTokens`)
+    assert.equal(meta.source, 'model_default')
+  }
+  const explicitOver = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({ maxOutputTokens: 40000, reasoningEffort: 'high' }),
+    routeCapacity: verified,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(explicitOver.maxTokens, 40000, '显式上限不因模型声明上限被改写')
+  assert.equal(explicitOver.clampedBy, 'none')
+
+  // 模型元数据的 maxTokens/defaultMaxTokens 只是适配器/模型声明，不当作插件硬顶或回退值。
+  const declaredOnly = resolveRouteCapacity({
+    modelInfo: { context: { contextWindow: 400_000 }, reasoning, maxTokens: 32768, defaultMaxTokens: 32768 },
+  })
+  assert.equal(declaredOnly.maxOutputTokens, 0)
+  for (const channel of ['tool', 'audit']) {
+    const meta = resolveEffectiveMaxOutputTokensWithMeta({
+      config: normalized({ reasoningEffort: 'high' }),
+      routeCapacity: declaredOnly,
+      reasoningEffort: 'high',
+      channel,
+    })
+    assert.equal(meta.maxTokens, undefined, '声明 maxTokens/defaultMaxTokens 不产生任何输出上限回退')
+    assert.equal(meta.source, 'model_default')
+  }
+})
+
+test('maxInputTokens 不参与容量或输出预算钳制；maxResponseBytes 本地上限保持不变', () => {
+  const reasoning = { efforts: [{ id: 'high' }], defaultEffort: 'high' }
+  const narrow = resolveRouteCapacity({
+    modelInfo: { context: { contextWindow: 40_000 }, reasoning, maxOutputTokens: 32768 },
+  })
+  const auto = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({ reasoningEffort: 'high' }),
+    routeCapacity: narrow,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(auto.maxTokens, undefined)
+  const explicitOverWindow = resolveEffectiveMaxOutputTokensWithMeta({
+    config: normalized({ reasoningEffort: 'high', maxOutputTokens: 20000 }),
+    routeCapacity: narrow,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(explicitOverWindow.maxTokens, 20000, '显式上限不做上下文残余钳制')
+  assert.equal(explicitOverWindow.clampedBy, 'none')
+
+  const inputOnly = normalized({ reasoningEffort: 'high', maxInputTokens: 100 })
+  assert.equal(inputOnly.maxOutputTokens, 4096)
+  const meta = resolveEffectiveMaxOutputTokensWithMeta({
+    config: inputOnly,
+    routeCapacity: narrow,
+    reasoningEffort: 'high',
+    channel: 'tool',
+  })
+  assert.equal(meta.maxTokens, undefined, 'maxInputTokens=100 不得钳制输出或制造上限')
+  const largeInput = normalizeConfig({ maxInputTokens: 100, maxOutputTokens: 8192 })
+  assert.equal(largeInput.ok, true, 'maxOutputTokens > maxInputTokens 不应再报错')
+  assert.equal(largeInput.config.maxOutputTokens, 8192)
+  assert.equal(largeInput.config.maxResponseBytes, 32768, '本地 maxResponseBytes 默认保持不变')
+  const customLocal = normalizeConfig({ maxResponseBytes: 16384 })
+  assert.equal(customLocal.config.maxResponseBytes, 16384, '显式本地 maxResponseBytes 保持独立配置')
+})
+
+test('预算预占：maxTokens 未定义时按保守输出预留估算，不按 0；显式上限按显式值；纯函数 estimateTokens 兼容不变', async () => {
+  const { estimateTokens, estimateReservationTokens, UNBOUNDED_OUTPUT_RESERVATION_TOKENS } = await import('../src/budget.js')
+  assert.equal(estimateTokens({}), 0)
+  assert.equal(estimateTokens({ bytes: 300, maxTokens: 100 }), 200)
+  assert.equal(estimateReservationTokens({ bytes: 300 }), 100 + UNBOUNDED_OUTPUT_RESERVATION_TOKENS)
+  assert.ok(UNBOUNDED_OUTPUT_RESERVATION_TOKENS > 0)
+  assert.equal(estimateReservationTokens({ bytes: 300, maxTokens: 100 }), 200)
 })
