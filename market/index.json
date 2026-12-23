@@ -38,10 +38,10 @@
         "zh": "把任意两个模型组成「主力 + 顾问」搭档。顾问只读对话上下文（按字节预算裁剪/压缩）并给出书面建议，主模型自行核验并完成交付。"
       },
       "icon": "icons/consult-advisor.svg",
-      "author": "raj601822-debug",
-      "homepage": "https://github.com/raj601822-debug/dsh-consult-advisor#readme",
+      "author": "brokenstring777",
+      "homepage": "https://github.com/brokenstring777/dsh-consult-advisor#readme",
       "repository": {
-        "url": "https://github.com/raj601822-debug/dsh-consult-advisor"
+        "url": "https://github.com/brokenstring777/dsh-consult-advisor"
       },
       "metadata": {
         "category": "workflow",
@@ -70,11 +70,11 @@
       "versions": [
         {
           "version": "0.15.0",
-          "publishTimestamp": 1798043000,
+          "publishTimestamp": 1798043253,
           "source": {
             "type": "git",
-            "url": "https://github.com/raj601822-debug/dsh-consult-advisor.git",
-            "commit": "5d82b4b3bd37812f1d42df620b218be629762cdd"
+            "url": "https://github.com/brokenstring777/dsh-consult-advisor.git",
+            "commit": "f7cf82037a30c7f9eae1368bc92869f1e4ea3cb6"
           },
           "engines": {
             "dsh": ">=0.3.0-rc.1 <0.4.0-0"
