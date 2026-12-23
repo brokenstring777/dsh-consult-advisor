@@ -1,7 +1,7 @@
 {
   "version": "0.14.0",
   "date": "2026-12-20",
-  "note": "0.14.0 观察期配置分档（沿用 0.13.0 基线）：DEFAULTS 保留全部 71 个历史键（只兼容隐藏、不改默认/冻结守卫）；O6 公开活跃配置 28 项（主区 16 + 高级 9 + 文档 3）；D7 refinement 已删除，旧三键归入 deprecated 兼容。",
+  "note": "0.14.0 观察期配置分档（沿用 0.13.0 基线，已移除 fallbackRoute）：DEFAULTS 保留全部 70 个历史键（只兼容隐藏、不改默认/冻结守卫）；O6 公开活跃配置 27 项（主区 16 + 高级 8 + 文档 3）；D7 refinement 已删除，旧三键归入 deprecated 兼容。",
   "tiers": [
     {"id": "keep", "label": "保留——有界面 / 明确场景", "summary": "用户可直接在设置页/原生表单操作，或对应明确的高级使用场景；本轮不改行为。"},
     {"id": "keep-internal", "label": "保留——内部边界", "summary": "不面向普通用户，但承担超时、预算、隔离、轮转、单派发契约等运行边界；本轮保留。"},
@@ -20,8 +20,8 @@
     {"key": "reviewEverySteps", "default": 10, "tier": "keep", "reason": "设置页定时巡检间隔（1–100 步）。"},
     {"key": "scope", "default": "all", "tier": "keep", "reason": "设置页生效范围（全部/仅指定主模型）。"},
     {"key": "mainModels", "default": [], "tier": "keep", "reason": "设置页指定主模型清单，与 scope=selected 配合。"},
-    {"key": "maxInputTokens", "default": 6000, "tier": "deprecated", "reason": "旧上限四项之一：只在显式配置时约束 maxOutputTokens，实际窗口由路由/目录与动态预算决定；保留读取兼容旧配置。"},
-    {"key": "maxOutputTokens", "default": 4096, "tier": "deprecated", "reason": "旧上限四项之一：未显式配置时走动态输出预算；显式旧值只作基线并给出移除指引。"},
+    {"key": "maxInputTokens", "default": 6000, "tier": "deprecated", "reason": "历史字段：不参与容量或输出预算钳制，保留读取兼容旧配置。"},
+    {"key": "maxOutputTokens", "default": 4096, "tier": "deprecated", "reason": "未显式配置时插件不下发 maxTokens，使用宿主/模型默认（不做声明上限上探或硬顶回退）；宿主 prepareCall 实际生效值记入 hostMaxTokens。显式配置时原样下发；旧版持久化 2048 保留并提示可移除。"},
     {"key": "maxResponseBytes", "default": 32768, "tier": "keep-internal", "reason": "顾问正文本地字节硬上限（4KiB–128KiB），防止本地输出无限膨胀。"},
     {"key": "modelContextWindow", "default": 0, "tier": "keep", "reason": "明确场景：用户可为上下文窗口未暴露的路由显式声明窗口；0 表示读目录/保守估算。"},
     {"key": "maxConversationBytes", "default": 120000, "tier": "deprecated", "reason": "旧上限四项之一：显式配置变成硬顶，默认走自适应动态预算；保留旧键读取。"},
@@ -53,7 +53,6 @@
     {"key": "maxRefinements", "default": 3, "tier": "deprecated", "reason": "D7 决定删除改进轮次：旧键仅兼容读取、不再产生行为；默认值保留用于冻结守卫与旧配置不崩。"},
     {"key": "routeContract", "default": "single-dispatch", "tier": "keep-internal", "reason": "单次派发契约的内部适配边界，默认拒绝已知会二次派发的适配器。"},
     {"key": "routeTransport", "default": "", "tier": "keep-internal", "reason": "antigravity 传输选择的内部适配边界（single-dispatch 下要求 cli）。"},
-    {"key": "fallbackRoute", "default": "", "tier": "keep", "reason": "明确场景：主路由限流/5xx/不可用时用户显式配置的降级路由（留空不降级）。"},
     {"key": "routeSandbox", "default": false, "tier": "keep-internal", "reason": "顾问路由沙箱开关的内部适配边界。"},
     {"key": "finalReview", "default": true, "tier": "keep", "reason": "设置页『收尾复核』开关，默认开启；本轮不改默认。"},
     {"key": "finalReviewTimeoutMs", "default": 300000, "tier": "keep-internal", "reason": "收尾复核超时的内部边界。"},
@@ -82,5 +81,5 @@
     {"key": "stuckNoProgressSteps", "default": 10, "tier": "deprecated", "reason": "无提醒信号阈值：无进展步数停滞不进入 stuckNudge 文案；标弃用。"},
     {"key": "stuckTestFailuresThreshold", "default": 2, "tier": "keep-internal", "reason": "有提醒信号的卡住阈值：自测失败达到阈值才生成 test_failures 提醒候选；本轮冻结默认值。"}
   ],
-  "o6": {"activeCount": 28, "groups": {"main": ["enabled", "route", "reasoningEffort", "strategy", "finalReview", "reviewEverySteps", "scope", "mainModels", "confirmBeforeSend", "privacyTier", "redactBeforeSend", "secretPolicy", "outboundImagesEnabled", "budgetMaxCallsPerSession", "budgetMaxCallsPerDay", "decisionLogEnabled"], "advanced": ["auditPolicy", "auditFamilyPolicy", "fallbackRoute", "modelContextWindow", "contextStrategy", "maxOutboundImages", "maxOutboundImageBytes", "budgetMaxTokensPerSession", "budgetMaxTokensPerDay"], "deployment": ["pilotPreset", "routeTransport", "routeSandbox"]}, "compatCount": 43, "compatRule": "其余 43 键继续兼容读取、隐藏于公开设置；观察期不物理删除，默认值不变；见 CONFIG-TIERS.zh.md 的 O6 清单。"}
+  "o6": {"activeCount": 27, "groups": {"main": ["enabled", "route", "reasoningEffort", "strategy", "finalReview", "reviewEverySteps", "scope", "mainModels", "confirmBeforeSend", "privacyTier", "redactBeforeSend", "secretPolicy", "outboundImagesEnabled", "budgetMaxCallsPerSession", "budgetMaxCallsPerDay", "decisionLogEnabled"], "advanced": ["auditPolicy", "auditFamilyPolicy", "modelContextWindow", "contextStrategy", "maxOutboundImages", "maxOutboundImageBytes", "budgetMaxTokensPerSession", "budgetMaxTokensPerDay"], "deployment": ["pilotPreset", "routeTransport", "routeSandbox"]}, "compatCount": 43, "compatRule": "其余 43 键继续兼容读取、隐藏于公开设置；观察期不物理删除，默认值不变；见 CONFIG-TIERS.zh.md 的 O6 清单。"}
 }

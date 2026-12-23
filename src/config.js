@@ -27,7 +27,7 @@ export const DEFAULTS = Object.freeze({
   scope: 'all',
   // 仅指定主模型时生效的主模型键列表（每项形如 "provider/model"）。
   mainModels: Object.freeze([]),
-  // 历史校验兼容项（仅在用户显式配置时约束 maxOutputTokens <= maxInputTokens）；
+  // 历史兼容字段，仅保留读取；不参与输出预算钳制或模型上下文容量计算。
   // 实际模型上下文窗口由路由/目录探测或 modelContextWindow 声明，外发对话字节上限由 maxConversationBytes 控制。
   maxInputTokens: 6000,
   // 基础输出 Token 默认值（未显式配置且命中思考/推理模型或 audit 通道时，会按模型容量自动预留推理空间，避免思考耗尽正文）。
@@ -99,11 +99,6 @@ export const DEFAULTS = Object.freeze({
   //   'cli' 按调用传 agyTransport:'cli'，结构性去掉 ACP→CLI 自动换路
   // single-dispatch 契约下 antigravity 必须填 'cli'，否则整轮零确认零派发。
   routeTransport: '',
-  // 降级路由（`provider/model`）：主路由遇到限流 / 5xx / 路由不可用时，
-  // 换这条**用户显式配置**的路由再试一次；留空表示不降级，只报失败。
-  // 这是失败路径上的「换一条路由」，与 #9 的 `gates.fallback`（顾问未按格式输出
-  // → 保守打回）无关，两者不共用字段、不共用判定路径。
-  fallbackRoute: '',
   // 按调用传 agySandbox:true（agy --sandbox，终端受限）。纵深防御，默认关闭：
   // 契约靠 route-observer 的事后观测强制，不靠沙箱。
   routeSandbox: false,
@@ -168,8 +163,8 @@ export const DEFAULTS = Object.freeze({
 /**
  * O6 公开配置面：只有这里列出的键是用户可理解的活跃配置。
  *
- * `DEFAULTS` 保留全部 71 个历史键用于兼容读取与冻结守卫，不在公开界面展示；
- * 主区 16 项默认展开，高级 9 项折叠，部署 3 项仅维护者文档说明。
+ * `DEFAULTS` 保留全部 70 个历史键用于兼容读取与冻结守卫，不在公开界面展示；
+ * 主区 16 项默认展开，高级 8 项折叠，部署 3 项仅维护者文档说明。
  */
 export const CONFIG_GROUPS = Object.freeze({
   main: Object.freeze([
@@ -179,14 +174,14 @@ export const CONFIG_GROUPS = Object.freeze({
     'budgetMaxCallsPerDay', 'decisionLogEnabled',
   ]),
   advanced: Object.freeze([
-    'auditPolicy', 'auditFamilyPolicy', 'fallbackRoute', 'modelContextWindow',
+    'auditPolicy', 'auditFamilyPolicy', 'modelContextWindow',
     'contextStrategy', 'maxOutboundImages', 'maxOutboundImageBytes',
     'budgetMaxTokensPerSession', 'budgetMaxTokensPerDay',
   ]),
   deployment: Object.freeze(['pilotPreset', 'routeTransport', 'routeSandbox']),
 })
 
-/** 28 个活跃配置键（主区 16 + 高级 9 + 仅文档部署 3）。 */
+/** 27 个活跃配置键（主区 16 + 高级 8 + 仅文档部署 3）。 */
 export const ACTIVE_CONFIG_KEYS = Object.freeze([
   ...CONFIG_GROUPS.main, ...CONFIG_GROUPS.advanced, ...CONFIG_GROUPS.deployment,
 ])
@@ -201,6 +196,8 @@ export const PHASES = Object.freeze(['plan', 'stuck', 'pivot', 'final', 'solve',
 
 /** 允许的介入策略。 */
 export const STRATEGIES = Object.freeze(['minimax', 'breakthrough', 'proactive'])
+/** DSH 宿主声明的思考深度档位（与模型菜单的 reasoning.efforts id 一致）。 */
+export const REASONING_EFFORT_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 /** 允许的主模型生效范围。 */
 export const SCOPES = Object.freeze(['all', 'selected'])
@@ -365,8 +362,6 @@ export function normalizeConfig(raw) {
   config.routeContract = read('routeContract', DEFAULTS.routeContract) === 'allow-unverified' ? 'allow-unverified' : 'single-dispatch'
   config.routeTransport = read('routeTransport', DEFAULTS.routeTransport) === 'cli' ? 'cli' : ''
   config.routeSandbox = read('routeSandbox', DEFAULTS.routeSandbox) === true
-  // 降级路由：只接受 `provider/model` 这一种显式写法；写坏了就当没配（不降级）。
-  config.fallbackRoute = text(read('fallbackRoute', DEFAULTS.fallbackRoute))
 
   // pilotPreset 为空串表示不按 preset 筛选：没有 agent preset 的部署
   // （例如 SDK profile）里所有原生顶层会话都在范围内。
@@ -377,13 +372,12 @@ export function normalizeConfig(raw) {
   if (!config.maxInputTokensExplicit) implicitInputBudgets.add(config)
   config.maxInputTokens = positiveInt(rawMaxInputTokens, DEFAULTS.maxInputTokens)
   const rawMaxOutputTokens = read('maxOutputTokens', undefined)
-  config.maxOutputTokensExplicit = rawMaxOutputTokens !== undefined
-    && !(rawMaxOutputTokens === DEFAULTS.maxOutputTokens && implicitOutputBudgets.has(source))
+  const parsedMaxOutputTokens = positiveIntLoose(rawMaxOutputTokens, 0)
+  // 显式 0 等价于未指定：不能变成 0 上限，也不能伪装成显式配置的 4096。
+  config.maxOutputTokensExplicit = parsedMaxOutputTokens > 0
+    && !(parsedMaxOutputTokens === DEFAULTS.maxOutputTokens && implicitOutputBudgets.has(source))
   if (!config.maxOutputTokensExplicit) implicitOutputBudgets.add(config)
-  config.maxOutputTokens = positiveInt(rawMaxOutputTokens, DEFAULTS.maxOutputTokens)
-  if (config.maxInputTokensExplicit && !config.maxOutputTokensExplicit && config.maxOutputTokens > config.maxInputTokens) {
-    config.maxOutputTokens = config.maxInputTokens
-  }
+  config.maxOutputTokens = parsedMaxOutputTokens > 0 ? parsedMaxOutputTokens : DEFAULTS.maxOutputTokens
   config.maxResponseBytes = Math.min(131072, Math.max(4096, positiveInt(read('maxResponseBytes', DEFAULTS.maxResponseBytes), DEFAULTS.maxResponseBytes)))
   config.modelContextWindow = nonNegativeInt(read('modelContextWindow', DEFAULTS.modelContextWindow), DEFAULTS.modelContextWindow)
   const rawConversationBytes = read('maxConversationBytes', undefined)
@@ -441,13 +435,6 @@ export function normalizeConfig(raw) {
   config.stuckNoProgressSteps = positiveInt(read('stuckNoProgressSteps', DEFAULTS.stuckNoProgressSteps), DEFAULTS.stuckNoProgressSteps)
   config.stuckTestFailuresThreshold = positiveInt(read('stuckTestFailuresThreshold', DEFAULTS.stuckTestFailuresThreshold), DEFAULTS.stuckTestFailuresThreshold)
 
-  if (config.enabled) {
-    if (config.provider === '') problems.push('enabled=true 时必须配置 provider')
-    if (config.model === '') problems.push('enabled=true 时必须配置 model')
-  }
-  if (rawMaxInputTokens !== undefined && config.maxOutputTokens > config.maxInputTokens) {
-    problems.push('maxOutputTokens 不得大于 maxInputTokens')
-  }
   if (config.modelContextWindow > 0 && config.maxOutputTokens >= config.modelContextWindow) {
     problems.push('maxOutputTokens 不得大于或等于 modelContextWindow')
   }
@@ -519,14 +506,14 @@ export function isSameModel(modelSelection, route) {
 /**
  * 判断当前主模型是否在顾问生效范围内。
  *
- * 会话内若通过 `/advisor <provider>/<model>` 手动接管了顾问模型，则无视全局主模型筛选直接放行。
+ * 新默认策略下每个对话都必须在本对话内单独配置模型，因此不能再把「有会话模型覆盖」
+ * 当作绕过全局主模型筛选（scope=selected）的理由，否则该筛选会永久失效。
  * @param {{provider?: string, model?: string}|undefined} modelSelection 当前主模型选择。
  * @param {typeof DEFAULTS} config 归一化配置。
  * @param {{provider?: string, model?: string}|undefined} [sessionOverride] 会话级覆盖。
  * @returns {boolean} 是否命中生效范围。
  */
-export function matchesMainModel(modelSelection, config, sessionOverride) {
-  if (sessionOverride && (sessionOverride.provider || sessionOverride.model)) return true
+export function matchesMainModel(modelSelection, config) {
   if (config?.scope !== 'selected') return true
   const currentKey = normalizeModelKey(modelSelection?.provider, modelSelection?.model)
   if (currentKey === '') return false

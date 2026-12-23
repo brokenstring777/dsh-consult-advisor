@@ -12,7 +12,7 @@
 
 import { createHash } from 'node:crypto'
 
-import { estimateTokens } from './budget.js'
+import { estimateReservationTokens } from './budget.js'
 import { escapeTranscriptBody, renderConversation } from './outbound.js'
 import { utf8Bytes } from './evidence-inventory.js'
 
@@ -376,7 +376,7 @@ export function planMultiBatchReview(input) {
   const budgetBytes = Math.max(0, Math.floor(input.effectiveConversationBytes ?? 120_000))
   const maxBatches = Number.isSafeInteger(input.maxBatches) && input.maxBatches >= 1 ? input.maxBatches : 6
   const maxChunkRetries = Number.isSafeInteger(input.maxChunkRetries) && input.maxChunkRetries >= 0 ? input.maxChunkRetries : 1
-  const maxOutputTokens = Number.isSafeInteger(input.maxOutputTokens) && input.maxOutputTokens > 0 ? input.maxOutputTokens : 2048
+  const maxOutputTokens = Number.isSafeInteger(input.maxOutputTokens) && input.maxOutputTokens > 0 ? input.maxOutputTokens : undefined
 
   const requiredItems = (inventory?.items ?? []).filter(item => item.required)
   if (requiredItems.length === 0) {
@@ -582,7 +582,7 @@ function buildBatchPlan(input, context, sharedDraft) {
       maxOutputTokens,
     })
     const payloadBytes = utf8Bytes(payloadText)
-    const estimatedTokens = estimateTokens({ bytes: payloadBytes, maxTokens: maxOutputTokens })
+    const estimatedTokens = estimateReservationTokens({ bytes: payloadBytes, maxTokens: maxOutputTokens })
     return Object.freeze({
       batchIndex,
       batchCount,
@@ -596,7 +596,7 @@ function buildBatchPlan(input, context, sharedDraft) {
 
   // 预估综合调用 Token（任务锚点 + 每批约 2KB 发现摘要 + 输出预留）。
   const estimatedSynthesisBytes = taskBytes + (sharedDraft?.cost ?? 0) + batchCount * 2048 + 1024
-  const estimatedSynthesisTokens = estimateTokens({ bytes: estimatedSynthesisBytes, maxTokens: maxOutputTokens })
+  const estimatedSynthesisTokens = estimateReservationTokens({ bytes: estimatedSynthesisBytes, maxTokens: maxOutputTokens })
   const estimatedTotalTokens = batches.reduce((sum, b) => sum + b.estimatedTokens, 0) + estimatedSynthesisTokens
 
   if (typeof input.budgetCheck === 'function') {

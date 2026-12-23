@@ -103,25 +103,23 @@ test('触发可见性与配置冲突：status 显示生效组合、无兜底警�
     runtimeStatus: { lastOutputDispatch: { maxOutputTokens: 2048, maxOutputTokensSource: 'legacy_persisted_2048', channel: 'tool' } },
   })
   assert.match(text, /Triggers: strategy=breakthrough · finalReview=off · proactive=off · stuckNudge=on/)
-  assert.match(text, /Warning: breakthrough \+ finalReview=off has NO automatic fallback/)
+  assert.match(text, /Note: strategy defaults to breakthrough \(manual consultation\)\. finalReview is off for this conversation/)
   assert.match(text, /Recent 20 turns \(20 recorded\): reminders injected 35 · followed 0 · succeeded 0 · consult calls 0/)
   assert.match(text, /Warning: route conflict — route="minimaxcode\/DeepSeek-Flash" is ignored/)
   assert.match(text, /effective route is antigravity\/claude-opus-5-5/)
-  assert.match(text, /Legacy caps & dynamic targets:/)
-  for (const cap of ['maxOutputTokens:', 'maxInputTokens:', 'maxConversationBytes:', 'maxEvents:']) {
-    assert.ok(text.includes(`- ${cap}`), `status 必须一次列全四项旧上限，缺少 ${cap}\n${text}`)
+  assert.match(text, /Output budget:/)
+  for (const cap of ['maxOutputTokens:', 'maxInputTokens:', 'maxResponseBytes:', 'maxConversationBytes:', 'maxEvents:']) {
+    assert.ok(text.includes(`- ${cap}`), `status 必须列全预算字段，缺少 ${cap}\n${text}`)
   }
-  assert.match(text, /maxOutputTokens: configured=2048 \(explicit\), effective=2048, dynamicTarget=6000 \(unclamped 16384, clamped by max_input_tokens\), binding=explicit maxOutputTokens=2048/)
-  assert.match(text, /currently binds output at 6000/)
-  assert.match(text, /unconstrained dynamic target is 16384/)
-  assert.match(text, /do not raise above the model hard cap/)
-  assert.match(text, /remove maxInputTokens from config to drop this cap/)
+  assert.match(text, /maxOutputTokens: configured=2048 \(explicit\); plugin sends maxTokens=2048; host effective value is reported after dispatch; legacy persisted cap — remove maxOutputTokens to let the host\/model default apply/)
+  assert.match(text, /maxInputTokens: configured=6000; legacy field ignored for capacity and output-budget clamping/)
+  assert.match(text, /maxResponseBytes: configured=default \(32768B\) \(local response text limit, unchanged and independent of provider maxTokens\)/)
   assert.match(text, /maxConversationBytes: configured=120000B \(explicit hard cap\); dynamicTarget=up to 320000B/)
   assert.match(text, /remove maxConversationBytes to enable adaptive up to 320KB/)
   assert.match(text, /maxEvents: configured=2000 \(explicit legacy window; default=4000; binding=event_window; remove maxEvents to use the default 4000\)/)
 })
 
-test('status 数字与实际派发对齐，且不建议把显式上限调到硬顶之上', () => {
+test('status 展示当前显式配置与最近派发值差异，不再宣称模型硬顶或动态目标', () => {
   const aligned = renderAdvisorStatus({
     enabled: true,
     provider: 'p',
@@ -132,7 +130,8 @@ test('status 数字与实际派发对齐，且不建议把显式上限调到硬�
     maxOutputTokensExplicit: true,
     runtimeStatus: { lastOutputDispatch: { maxOutputTokens: 8192, maxOutputTokensSource: 'explicit_config' } },
   })
-  assert.match(aligned, /maxOut=8192 \(actual dispatch explicit_config; config baseline 16384, explicit_config/)
+  assert.match(aligned, /maxOut=16384 \(plugin sends explicit maxTokens; explicit_config\)/)
+  assert.match(aligned, /lastMaxOut=8192 \(explicit_config; last dispatch; current config sends 16384\)/)
   assert.doesNotMatch(aligned, /Warning: breakthrough/)
   const capped = renderAdvisorStatus({
     enabled: true,
@@ -143,7 +142,8 @@ test('status 数字与实际派发对齐，且不建议把显式上限调到硬�
     maxOutputTokens: 8192,
     maxOutputTokensExplicit: true,
   })
-  assert.match(capped, /never set above the model hard cap/)
+  assert.match(capped, /maxOut=8192 \(plugin sends explicit maxTokens; explicit_config\)/)
+  assert.doesNotMatch(capped, /hard cap|dynamic target|dynamicTarget/)
 })
 
 test('日志字段：失败终态 coverage null+原因、截断明细、pluginVersion 与无截断显式 null', () => {
@@ -225,69 +225,30 @@ test('脱敏两档：YAML/XML/JSON/K8s/headers 容器形态与中文/英文自�
   }
 })
 
-test('设置页可见性：显示生效触发组合、无兜底警告、路由冲突与近 N 回合提醒计数', async () => {
+test('设置页只恢复四项全局高级配置：不渲染按对话说明区、触发组合或统计卡片', async () => {
   const harness = createReactHarness()
-  const mod = loadClientModule(harness.react, {
-    fetch: async () => ({
-      ok: true,
-      status: 200,
-      async json() {
-        return {
-          ok: true,
-          global: {
-            totalCalls: 0, okCalls: 0, failedCalls: 0, proactiveCalls: 0, totalDurationMs: 0,
-            inputTokens: 0, outputTokens: 0, totalTokens: 0, hasUsage: false, lastRoute: '', lastStatus: '', sessionCount: 0,
-            recentTurns: { windowSize: 20, turns: 20, nudgeInjected: 7, nudgeFollowed: 2, nudgeSucceeded: 1, calls: 3 },
-          },
-        }
-      },
-    }),
-  })
+  const mod = loadClientModule(harness.react)
   const ctx = createCordisLikeCtx()
   const registrations = []
   const formState = {
-    enabled: true,
-    provider: 'antigravity',
-    model: 'claude-opus-5-5',
-    route: 'minimaxcode/DeepSeek-Flash',
-    strategy: 'breakthrough',
-    finalReview: false,
-    finalReviewProactiveFallback: false,
-    reasoningEffort: 'high',
-    maxOutputTokens: 2048,
-    maxInputTokens: 6000,
-    maxEvents: 2000,
+    enabled: true, provider: 'antigravity', model: 'claude-opus-5-5', route: 'minimaxcode/DeepSeek-Flash',
+    strategy: 'breakthrough', finalReview: false, reasoningEffort: 'high', maxOutputTokens: 2048, maxInputTokens: 6000, maxEvents: 2000,
   }
   ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
   ctx.provide('configForms', {
-    get: () => ({
-      getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }),
-      subscribe: () => () => {},
-      mutate: async () => true,
-    }),
+    get: () => ({ getSnapshot: () => ({ status: 'ready', writable: true, value: { ...formState } }), subscribe: () => () => {}, mutate: async () => true }),
   })
   const modelsNamespace = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
   ctx.provide('remote', { models: modelsNamespace })
   ctx.provide('remote.models', modelsNamespace)
-  ctx.provide('slots', {
-    inject: (_name, cb) => cb(),
-    register: (meta, component) => { registrations.push({ meta, component }); return () => {} },
-  })
+  ctx.provide('slots', { inject: (_name, cb) => cb(), register: (meta, component) => { registrations.push({ meta, component }); return () => {} } })
   mod.apply(ctx)
-  const section = registrations.find(r => r.meta.name === 'settings.section')
-  let tree = harness.render(section.component, {})
-  await flush()
-  tree = harness.rerender()
-  const trigger = findNodes(tree, n => n.props?.['data-section'] === 'triggers')[0]
-  assert.ok(trigger, '设置页应显示生效触发组合区域')
-  const text = collectText(trigger).join(' ')
-  assert.match(text, /疑难会诊/)
-  assert.match(text, /收尾复核：已关闭/)
-  assert.match(text, /没有任何自动兜底/)
-  assert.match(text, /配置冲突/)
-  assert.match(text, /实际生效路由为 antigravity\/claude-opus-5-5/)
-  assert.match(text, /最近 20 个回合的卡住提醒/)
-  assert.match(text, /提醒注入 7 次 · 提醒后调用顾问 2 次 · 成功取得建议 1 次 · 顾问调用共 3 次/)
-  assert.match(text, /卡住提醒：疑难会诊时，连续工具失败或自测失败达到阈值后给主模型的提示/)
-  assert.match(text, /误报：提醒其实没有必要，需人工判断；现有日志不自动统计误报/)
+  const section = registrations.find(r => r.meta.name === 'settings.section' && r.meta.id === 'consult-advisor')
+  assert.ok(section, '应注册 settings.section')
+  const tree = harness.render(section.component, {})
+  assert.equal(findNodes(tree, n => n.props?.['data-per-chat-notice'] !== undefined).length, 0, '不渲染按对话说明区')
+  assert.equal(findNodes(tree, n => n.props?.['data-setting'] !== undefined).length, 4, '只保留四项高级配置')
+  assert.ok(registrations.some(r => r.meta.name === 'conversation.input.right' && r.meta.id === 'consult-advisor'), '日常配置仍走输入框胶囊')
+  harness.unmount()
+  ctx.dispose()
 })

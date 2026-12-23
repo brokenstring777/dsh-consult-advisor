@@ -24,13 +24,7 @@ import {
   shortProviderName,
 } from './views.js'
 
-const VALID_STRATEGIES = new Set(['minimax', 'breakthrough', 'proactive'])
 const VALID_EFFORTS = new Set(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
-const STRATEGY_NAMES = Object.freeze({
-  minimax: '节点把关',
-  breakthrough: '疑难会诊',
-  proactive: '定时巡检',
-})
 
 /**
  * 注册 DSH Go 原生插槽。
@@ -54,14 +48,6 @@ function pickScalar(event) {
     if (Array.isArray(val.values)) return typeof val.values[0] === 'string' ? val.values[0] : ''
   }
   if (typeof event?.args?.value === 'string') return event.args.value
-  return undefined
-}
-
-/** 从 toggle / button 事件里兼容提取布尔目标值。 */
-function pickBool(event) {
-  const val = event?.value
-  if (typeof val === 'boolean') return val
-  if (val && typeof val === 'object' && typeof val.value === 'boolean') return val.value
   return undefined
 }
 
@@ -104,27 +90,6 @@ export function createDshGoHost(deps) {
     }
   }
 
-  /** 切换全局开关（未选模型时交由各面板决定提示或跳转）。 */
-  const toggleEnabled = async (emptyResult, extraRefreshId, requested) => {
-    const config = readConfig()
-    const nextEnabled = typeof requested === 'boolean' ? requested : !config.enabled
-    if (nextEnabled && (config.provider === '' || config.model === '')) {
-      notifyConfigChanged()
-      return emptyResult
-    }
-    const ok = await writeGlobal({ enabled: nextEnabled })
-    notifyConfigChanged()
-    const effects = [{ type: 'refresh' }]
-    if (typeof extraRefreshId === 'string' && extraRefreshId !== '') {
-      effects.push({ type: 'refresh', id: extraRefreshId })
-    }
-    effects.push({
-      type: 'toast',
-      text: ok ? (nextEnabled ? '已开启顾问' : '已关闭顾问') : '保存失败，请重试',
-    })
-    return effects
-  }
-
   /** 切换思考深度并同步刷新双面板。 */
   const setReasoningEffort = async (event, extraRefreshId) => {
     const raw = pickScalar(event)
@@ -140,21 +105,6 @@ export function createDshGoHost(deps) {
     effects.push({
       type: 'toast',
       text: ok ? `思考深度：${next || '默认'}` : '保存失败，请重试',
-    })
-    return effects
-  }
-
-  /** 切换收尾复核开关并同步刷新双面板。 */
-  const setFinalReview = async (nextFinalReview, extraRefreshId) => {
-    const ok = await writeGlobal({ finalReview: nextFinalReview })
-    notifyConfigChanged()
-    const effects = [{ type: 'refresh' }]
-    if (typeof extraRefreshId === 'string' && extraRefreshId !== '') {
-      effects.push({ type: 'refresh', id: extraRefreshId })
-    }
-    effects.push({
-      type: 'toast',
-      text: ok ? `收尾复核：${nextFinalReview ? '开启' : '关闭'}` : '保存失败，请重试',
     })
     return effects
   }
@@ -208,26 +158,10 @@ export function createDshGoHost(deps) {
             }
           },
           actions: {
-            'toggle-enabled': () => toggleEnabled(
-              [{ type: 'open', page: 'panel:advisor-model' }, { type: 'toast', text: '请先选择顾问模型' }],
-              'advisor-model',
-            ),
-            'advisor-strategy': async (_scope, event) => {
-              const value = event?.value?.value
-              if (typeof value !== 'string' || !VALID_STRATEGIES.has(value)) return undefined
-              const ok = await writeGlobal({ strategy: value })
-              notifyConfigChanged()
-              return [
-                { type: 'refresh' },
-                { type: 'toast', text: ok ? `协作模式：${STRATEGY_NAMES[value] ?? value}` : '保存失败，请重试' },
-              ]
-            },
+            'toggle-enabled': () => [{ type: 'toast', text: '顾问按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
+            'advisor-strategy': () => [{ type: 'toast', text: '协作模式在本对话的顾问胶囊中选择（默认会诊）' }],
             'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-model'),
-            'advisor-final-review': (_scope, event) => {
-              const value = event?.value?.value
-              if (value !== 'on' && value !== 'off') return undefined
-              return setFinalReview(value === 'on', 'advisor-model')
-            },
+            'advisor-final-review': () => [{ type: 'toast', text: 'finalReview 未在本对话开启，本轮不提供全局写入' }],
             'open-model-picker': () => ({ open: 'panel:advisor-model' }),
             'copy-stats': scope => {
               const config = readConfig()
@@ -279,68 +213,11 @@ export function createDshGoHost(deps) {
               pickerStep = config.provider === '' ? 'providers' : 'models'
               return { type: 'refresh' }
             },
-            'toggle-enabled': (_scope, event) => {
-              const requested = pickBool(event)
-              const config = readConfig()
-              const willEnable = typeof requested === 'boolean' ? requested : !config.enabled
-              if (willEnable && (config.provider === '' || config.model === '')) {
-                pickerStep = config.provider === '' ? 'providers' : 'models'
-              }
-              return toggleEnabled(
-                [{ type: 'refresh' }, { type: 'toast', text: '请先选择顾问模型' }],
-                'advisor-stats',
-                requested,
-              )
-            },
-            'toggle-final-review': (_scope, event) => {
-              const next = pickBool(event) ?? (readConfig().finalReview === false)
-              return setFinalReview(next, 'advisor-stats')
-            },
+            'toggle-enabled': () => [{ type: 'toast', text: '顾问按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
+            'toggle-final-review': () => [{ type: 'toast', text: 'finalReview 未在本对话开启，本轮不提供全局写入' }],
             'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-stats'),
-            'advisor-provider': async (_scope, event) => {
-              const value = pickScalar(event)
-              if (typeof value !== 'string' || value === '') return undefined
-              if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
-              const config = readConfig()
-              // 换 provider 必须同时把 model 校正到该 provider 的目录里，
-              // 否则会留下不属于这个 provider 的 model，路由表认不出来。
-              const model = resolveModelForProvider(catalogSnapshot, value, config.model)
-              const ok = await writeGlobal({ provider: value, model, route: joinRoute(value, model) })
-              pickerStep = 'models'
-              notifyConfigChanged()
-              const group = catalogSnapshot.find(entry => entry?.id === value)
-              const label = shortProviderName(group, value)
-              return [
-                { type: 'refresh' },
-                { type: 'refresh', id: 'advisor-stats' },
-                { type: 'toast', text: ok ? `顾问服务：${label}` : '保存失败，请重试' },
-              ]
-            },
-            'advisor-model': async (_scope, event) => {
-              const value = pickScalar(event)
-              if (typeof value !== 'string' || value === '' || value === '__more__') return undefined
-              if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
-              const config = readConfig()
-              const route = joinRoute(config.provider, value)
-              const ok = await writeGlobal({
-                provider: config.provider,
-                model: value,
-                route,
-                enabled: true,
-              })
-              pickerStep = 'home'
-              notifyConfigChanged()
-              const group = catalogSnapshot.find(entry => entry?.id === config.provider)
-              const modelObj = Array.isArray(group?.models)
-                ? group.models.find(item => item?.id === value)
-                : undefined
-              const label = shortModelName(modelObj, value)
-              return [
-                { type: 'refresh' },
-                { type: 'refresh', id: 'advisor-stats' },
-                { type: 'toast', text: ok ? `顾问模型：${label}` : '保存失败，请重试' },
-              ]
-            },
+            'advisor-provider': () => [{ type: 'toast', text: '请在桌面端当前对话的顾问胶囊中选择模型' }],
+            'advisor-model': () => [{ type: 'toast', text: '请在桌面端当前对话的顾问胶囊中选择模型' }],
           },
         })
       })

@@ -78,7 +78,7 @@ const FAILURE_TEXT = Object.freeze({
   [FAILURE_KIND.RATE_LIMITED]: '顾问服务限流或配额用尽（429），本轮没有给出意见。',
   [FAILURE_KIND.SERVER_ERROR]: '顾问服务返回错误（5xx），本轮没有给出意见。',
   [FAILURE_KIND.TIMEOUT]: '顾问调用超时，本轮没有给出意见。',
-  [FAILURE_KIND.ROUTE_UNAVAILABLE]: '顾问路由不可用，本轮没有给出意见。',
+  [FAILURE_KIND.ROUTE_UNAVAILABLE]: '顾问模型不可用（路由未就绪或调用失败），本轮没有给出意见。',
   [FAILURE_KIND.UNPARSABLE_OUTPUT]: '顾问输出无法解析，本轮没有给出意见。',
   // 截断不是「调用失败」：撞的是长度上限，文案不说「调用失败」，
   // 但顾问一个字都没产出，所以仍要说清「本轮没有给出意见」。
@@ -92,7 +92,7 @@ const FAILURE_TEXT_EN = Object.freeze({
   [FAILURE_KIND.RATE_LIMITED]: 'The advisor route was rate-limited (429); no advice was given this turn.',
   [FAILURE_KIND.SERVER_ERROR]: 'The advisor route returned a server error (5xx); no advice was given this turn.',
   [FAILURE_KIND.TIMEOUT]: 'The advisor call timed out; no advice was given this turn.',
-  [FAILURE_KIND.ROUTE_UNAVAILABLE]: 'The advisor route was unavailable; no advice was given this turn.',
+  [FAILURE_KIND.ROUTE_UNAVAILABLE]: 'The advisor model was unavailable; no advice was given this turn.',
   [FAILURE_KIND.UNPARSABLE_OUTPUT]: 'The advisor output could not be parsed; no advice was given this turn.',
   // 截断不是「调用失败」：撞的是长度上限，文案不说「调用失败」，
   // 但顾问一个字都没产出，所以仍要说清「no advice was given」。

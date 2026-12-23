@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 
 import {
   READ_RATE_MAX_REQUESTS,
@@ -198,7 +199,7 @@ test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活
       }
     },
   }
-  const dispose = registerProbeRoute(ctx, () => ({
+  const scopedConfig = {
     provider: 'custom-gpt',
     model: 'gpt-6.2-sol',
     reasoningEffort: '',
@@ -206,7 +207,8 @@ test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活
     routeContract: 'allow-unverified',
     routeTransport: '',
     routeSandbox: false,
-  }))
+  }
+  const dispose = registerProbeRoute(ctx, () => scopedConfig, { readSessionConfig: id => (id === 's1' ? scopedConfig : undefined) })
   assert.equal(registeredRoute.path, PROBE_ROUTE_PATH)
 
   const resListeners = new Map()
@@ -222,7 +224,7 @@ test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活
     socket: { remoteAddress: '127.0.0.1' },
     headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
     on(event, fn) {
-      if (event === 'data') fn(Buffer.from('{}'))
+      if (event === 'data') fn(Buffer.from('{"sessionId":"s1"}'))
       if (event === 'end') fn()
     },
   }
@@ -258,7 +260,7 @@ test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After�
       }
     },
   }
-  const dispose = registerProbeRoute(ctx, () => ({
+  const scopedConfig = {
     provider: 'custom-gpt',
     model: 'gpt-6.2-sol',
     reasoningEffort: '',
@@ -266,7 +268,11 @@ test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After�
     routeContract: 'allow-unverified',
     routeTransport: '',
     routeSandbox: false,
-  }), { now: () => clock, rateMax: 1, rateWindowMs: 60_000 })
+  }
+  const dispose = registerProbeRoute(ctx, () => scopedConfig, {
+    now: () => clock, rateMax: 1, rateWindowMs: 60_000,
+    readSessionConfig: id => (id === 's1' ? scopedConfig : undefined),
+  })
 
   const call = async (headers, trackBodyRead = false) => {
     let statusCode = 0
@@ -286,7 +292,7 @@ test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After�
       headers,
       on(event, fn) {
         if (trackBodyRead) bodyRead = true
-        if (event === 'data') fn(Buffer.from('{}'))
+        if (event === 'data') fn(Buffer.from('{"sessionId":"s1"}'))
         if (event === 'end') fn()
       },
     }
@@ -399,7 +405,7 @@ test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与
       }
     },
   }
-  const dispose = registerProbeRoute(ctx, () => ({
+  const scopedConfig = {
     provider: 'custom-gpt',
     model: 'gpt-6.2-sol',
     reasoningEffort: 'medium',
@@ -407,9 +413,14 @@ test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与
     routeContract: 'allow-unverified',
     routeTransport: '',
     routeSandbox: false,
-  }), { now: () => clock, rateMax: 10, rateWindowMs: 60_000, dailyMax: 2 })
+  }
+  const dispose = registerProbeRoute(ctx, () => scopedConfig, {
+    now: () => clock, rateMax: 10, rateWindowMs: 60_000, dailyMax: 2,
+    readSessionConfig: id => (id === 's1' ? scopedConfig : undefined),
+  })
 
-  const post = async bodyObj => {
+    const post = async bodyObj => {
+      const payload = bodyObj && Object.hasOwn(bodyObj, 'sessionId') ? bodyObj : { sessionId: 's1', ...bodyObj }
     let statusCode = 0
     let raw = ''
     const res = {
@@ -424,7 +435,7 @@ test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与
       socket: { remoteAddress: '127.0.0.1' },
       headers: { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
       on(event, fn) {
-        if (event === 'data') fn(Buffer.from(JSON.stringify(bodyObj)))
+        if (event === 'data') fn(Buffer.from(JSON.stringify(payload)))
         if (event === 'end') fn()
       },
     }
@@ -451,7 +462,7 @@ test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与
     on(event, fn) {
       if (event === 'end') releaseFirstBody = fn
       if (event === 'data') {
-        setTimeout(() => fn(Buffer.from('{"reasoningEffort":"high"}')), 0)
+        setTimeout(() => fn(Buffer.from('{"sessionId":"s1","reasoningEffort":"high"}')), 0)
       }
     },
   }
@@ -488,4 +499,109 @@ test('复核回归（顺手小修）：validateRouteShape 支持含 / 的模型�
   assert.equal(validateRouteShape('openrouter/vendor//model').ok, false)
   assert.equal(validateRouteShape('openrouter/../model').ok, false)
   assert.equal(validateRouteShape('openrouter/vendor/').ok, false)
+})
+
+test('P1 registerProbeRoute：必须带真实 sessionId；空/坏 body 与缺失 sessionId 拒绝，未知会话真 404，不降级全局', async () => {
+  let registeredRoute
+  let prepareCalls = 0
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      async prepareCall(route) {
+        prepareCalls += 1
+        return {
+          config: {},
+          stream() {
+            return (async function* () {
+              yield { type: 'text-delta', index: 0, text: `OK:${route.model}` }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            })()
+          },
+        }
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('webServer')) cb({ webServer: { register(route) { registeredRoute = route; return () => {} } } })
+    },
+  }
+  const globalConfig = {
+    provider: 'global-p', model: 'global-m', reasoningEffort: '', fallbackRoute: 'backup/global-backup',
+    routeContract: 'allow-unverified', routeTransport: '', routeSandbox: false,
+  }
+  const sessionConfig = {
+    provider: 'session-p', model: 'session-m', reasoningEffort: '', fallbackRoute: '',
+    routeContract: 'allow-unverified', routeTransport: '', routeSandbox: false,
+  }
+  const dispose = registerProbeRoute(ctx, () => globalConfig, {
+    rateMax: 100, rateWindowMs: 60_000, dailyMax: 100,
+    readSessionConfig: id => (id === 's1' ? sessionConfig : undefined),
+  })
+  const invoke = async bodyText => {
+    const req = new EventEmitter()
+    req.method = 'POST'
+    req.socket = { remoteAddress: '127.0.0.1' }
+    req.headers = { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' }
+    let statusCode
+    let rawBody = ''
+    const res = { writableEnded: false, writeHead(code) { statusCode = code }, end(chunk) { rawBody += chunk ?? ''; this.writableEnded = true } }
+    const pending = registeredRoute.handler(req, res)
+    if (bodyText !== undefined) req.emit('data', Buffer.from(bodyText, 'utf8'))
+    req.emit('end')
+    await pending
+    return { statusCode, body: JSON.parse(rawBody) }
+  }
+
+  // 空体、坏 JSON、非对象、缺 sessionId/空白 sessionId 全部 400，且绝不派发上游。
+  for (const [raw, reason] of [
+    ['', 'empty_body'],
+    ['   ', 'empty_body'],
+    ['{bad json', 'invalid_json'],
+    ['[]', 'invalid_body'],
+    ['null', 'invalid_body'],
+    ['"str"', 'invalid_body'],
+    ['{}', 'session_id_required'],
+    [JSON.stringify({ sessionId: '   ' }), 'session_id_required'],
+    [JSON.stringify({ sessionId: 123 }), 'session_id_required'],
+    [JSON.stringify({ provider: 'global-p', model: 'global-m' }), 'session_id_required'],
+  ]) {
+    const res = await invoke(raw)
+    assert.equal(res.statusCode, 400, `raw=${raw} 必须 400`)
+    assert.equal(res.body.reason, reason, `raw=${raw} 原因应为 ${reason}`)
+    assert.equal(res.body.routeScope, 'session')
+  }
+  assert.equal(prepareCalls, 0, '拒绝请求不得调用上游')
+
+  // 未知 sessionId 必须真 404（不是降级全局，也不是 not_configured）。
+  const missing = await invoke(JSON.stringify({ sessionId: 's-missing' }))
+  assert.equal(missing.statusCode, 404)
+  assert.equal(missing.body.status, 'not_found')
+  assert.equal(missing.body.reason, 'session_not_found')
+  assert.equal(missing.body.routeScope, 'session')
+  assert.equal(prepareCalls, 0, '未知会话不得派发上游')
+
+  // 合法 sessionId 只按该对话生效配置派发，忽略全局 provider/model。
+  const scoped = await invoke(JSON.stringify({ sessionId: 's1' }))
+  assert.equal(scoped.statusCode, 200)
+  assert.equal(scoped.body.ok, true)
+  assert.equal(scoped.body.routeScope, 'session')
+  assert.equal(scoped.body.sessionId, 's1')
+  assert.equal(scoped.body.route, 'session-p/session-m')
+  assert.equal(scoped.body.replyPreview, 'OK:session-m')
+  assert.equal(scoped.body.legacyGlobalRoute, undefined)
+  assert.equal(prepareCalls, 1)
+
+  // 显式覆盖也只允许本对话已选路由；全局旧路由不能被本对话探活借用。
+  const own = await invoke(JSON.stringify({ sessionId: 's1', provider: 'session-p', model: 'session-m' }))
+  assert.equal(own.statusCode, 200)
+  const borrowedGlobal = await invoke(JSON.stringify({ sessionId: 's1', provider: 'global-p', model: 'global-m' }))
+  assert.equal(borrowedGlobal.statusCode, 403)
+  assert.equal(borrowedGlobal.body.reason, 'route_not_allowed')
+  assert.equal(prepareCalls, 2)
+
+  // 合法请求之后未知会话仍是 404，不因有全局配置而回退。
+  const missingAgain = await invoke(JSON.stringify({ sessionId: 's-other' }))
+  assert.equal(missingAgain.statusCode, 404)
+  assert.equal(missingAgain.body.reason, 'session_not_found')
+  assert.equal(prepareCalls, 2)
+  dispose()
 })

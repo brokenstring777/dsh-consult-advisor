@@ -311,9 +311,6 @@ export function advisorCardView(args, value) {
         : (reason || code)
       children.push({ type: 'text', text: `原因：${detail}`, tone: 'muted' })
     }
-    if (typeof value?.fallbackRoute === 'string' && value.fallbackRoute.length > 0) {
-      children.push({ type: 'text', text: `已降级到备用路由：${value.fallbackRoute}`, tone: 'warn' })
-    }
     if (code === 'AUX_DISABLED') {
       children.push({
         type: 'text',

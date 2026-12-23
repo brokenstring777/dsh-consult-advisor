@@ -250,7 +250,7 @@ test('信号4：自测反复失败（pwsh isError=false 但 exit code != 0）触
   assert.ok(stuckNudge(stuck).includes('Self-tests/checks failed'))
 })
 
-test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到轮次上限后停止提醒', () => {
+test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到轮次上限后停止提醒', async () => {
   const runtime = createRuntime()
   const session = { id: 's-reset', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
   const agent = { session }
@@ -259,7 +259,7 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
   const ctx = {
     get: () => undefined,
     tools: { include: () => () => {} },
-    commands: { register: () => () => {} },
+    commands: { register: def => { registered.command = def; return () => {} } },
     systemPrompt: {
       section: () => () => {},
       context: c => { registered.contexts.push(c); return () => {} },
@@ -321,6 +321,8 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
     strategy: 'breakthrough',
     breakthroughMaxPerTurn: 1,
   })
+  assert.equal((await registered.command.handler({ agent, rawInput: ' antigravity/gemini-4-neon' })).kind, 'success')
+  assert.equal((await registered.command.handler({ agent, rawInput: ' session on' })).kind, 'success')
   const nudgeCtx = registered.contexts.find(c => c.name === 'consult-advisor-stuck-nudge')
   assert.ok(nudgeCtx)
   assert.equal(nudgeCtx.interpolate, false)

@@ -145,6 +145,15 @@ const ENABLED = {
   routeTransport: 'cli',
 }
 
+async function activateSession(ctx, agent, provider = ENABLED.provider, model = ENABLED.model) {
+  const command = ctx.registered.commands[0]
+  const pinned = await command.handler({ agent, rawInput: ` ${provider}/${model}` })
+  assert.equal(pinned.kind, 'success')
+  const enabled = await command.handler({ agent, rawInput: ' session on' })
+  assert.equal(enabled.kind, 'success')
+  await new Promise(resolve => setImmediate(resolve))
+}
+
 test('插件导出名字与依赖', () => {
   assert.equal(name, 'consult-advisor')
   assert.deepEqual([...inject], ['tools', 'llm', 'userQuestions', 'systemPrompt', 'commands', 'agents'])
@@ -159,14 +168,15 @@ test('设置表单暴露活配置字段且不含运行限额', () => {
   assert.ok(!json.includes('maxEvents'))
 })
 
-test('关闭时不注册提示词，局部 AgentToolRegistry 已 include 但对 agent 零暴露', async () => {
+test('未配置/关闭会话时注册只读句柄但提示词为空、局部工具对 agent 零暴露', async () => {
   const ctx = fakeCtx()
   apply(ctx, { enabled: false, provider: 'p', model: 'm' })
-  assert.equal(ctx.registered.sections.length, 0, '关掉后提示词整段消失')
+  assert.equal(ctx.registered.sections.length, 1, '全局配置不再作为硬刹车：句柄注册，按会话门控内容')
   assert.equal(ctx.registered.globalRegisterCalls, 0, '禁止向全局 ctx.tools.register 重复注册')
   assert.equal(ctx.registered.included.length, 1, '局部 registry 应通过 ctx.tools.include 挂载')
   const agent = await ctx.agents.add(makeAgent({ sessionId: 's-off', agentPreset: 'pilot' }))
   assert.deepEqual(ctx.tools.getAll(agent), [], '关闭时对 agent 不可见')
+  assert.equal(renderSectionText(ctx.registered.sections[0], { agent }), '', '未启用会话不注入提示词正文')
 })
 
 test('启用后通过 include 挂载局部工具注册表、提示词与 /advisor 命令', () => {
@@ -188,6 +198,7 @@ test('工具可见性：preset、原生顶层、开关三者都要满足', async
   const pilot = await ctx.agents.add(makeAgent({ sessionId: 's-pilot', agentPreset: 'pilot' }))
   const other = await ctx.agents.add(makeAgent({ sessionId: 's-other', agentPreset: 'other' }))
   const sub = await ctx.agents.add(makeAgent({ sessionId: 's-sub', agentPreset: 'pilot', origin: 'subagent' }))
+  await activateSession(ctx, pilot)
   assert.deepEqual(ctx.tools.getAll(pilot).map(t => t.name), ['consult_advisor'])
   assert.deepEqual(ctx.tools.getAll(other), [])
   assert.deepEqual(ctx.tools.getAll(sub), [])
@@ -206,14 +217,15 @@ test('pilotPreset 非空时只匹配该 preset', () => {
   assert.equal(isPilotPreset(undefined, config), false)
 })
 
-test('提示词说明何时咨询，且没有触发词', () => {
+test('提示词说明何时咨询，且没有触发词', async () => {
   const ctx = fakeCtx()
-  apply(ctx, ENABLED)
-  const text = renderSectionText(ctx.registered.sections[0])
-  assert.ok(text.includes('Before acting'))
-  assert.ok(text.includes('When stuck'))
-  assert.ok(text.includes('Before changing approach'))
-  assert.ok(text.includes('believe the task is done'))
+  apply(ctx, { ...ENABLED, strategy: 'breakthrough' })
+  const agent = makeAgent({ sessionId: 's-prompt', agentPreset: 'pilot', modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } })
+  await activateSession(ctx, agent)
+  const text = renderSectionText(ctx.registered.sections[0], { agent })
+  assert.ok(text.includes('For a hard problem or repeated failures'))
+  assert.ok(text.includes('Consider `plan` or `decide`'))
+  assert.ok(text.includes('Skip consultation for routine work'))
   assert.ok(!text.includes('【请顾问】'))
   assert.ok(!text.includes('trigger marker'))
   assert.ok(!text.includes('MUST call the tool'))
@@ -251,7 +263,7 @@ test('volatile 引用配置也能读（设置页写进来的形态）', () => {
   assert.deepEqual(config.mainModels, ['deepseek/deepseek-flash'])
 })
 
-test('设置页关掉开关后，loader/volatile-update 立即刷新工具不可见（不必重载插件）', async () => {
+test('全局 enabled 不再拦截：/advisor off 立即关闭本对话且工具不可见', async () => {
   const enabled = { value: true }
   const ctx = fakeCtx()
   // volatile 引用的真实形态：宿主把新值写进引用并触发 loader/volatile-update。
@@ -263,18 +275,23 @@ test('设置页关掉开关后，loader/volatile-update 立即刷新工具不可
     routeTransport: 'cli',
   })
   const agent = await ctx.agents.add(makeAgent({ sessionId: 's1', agentPreset: 'pilot' }))
+  await activateSession(ctx, agent)
   assert.deepEqual(ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
   assert.equal(ctx.registered.sections.length, 1, '开启时提示词在')
   enabled.value = false
   await ctx.emit('loader/volatile-update', [['enabled']])
-  assert.deepEqual(ctx.tools.getAll(agent), [], '关掉后立刻隐藏')
+  assert.deepEqual(ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'], '改全局 enabled 不影响本对话')
+  const off = await ctx.registered.commands[0].handler({ agent, rawInput: ' off' })
+  assert.equal(off.kind, 'success')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ctx.tools.getAll(agent), [], '本对话 off 后立刻隐藏')
 })
 
 test('commands 是硬依赖：声明在 inject 里，不再靠探测', () => {
   assert.ok([...inject].includes('commands'))
 })
 
-test('/advisor 的全局开关写进 settings', async () => {
+test('/advisor off 只写本对话，不写全局 settings', async () => {
   const writes = []
   const ctx = fakeCtx({
     settings: {
@@ -287,22 +304,26 @@ test('/advisor 的全局开关写进 settings', async () => {
   const command = ctx.registered.commands[0]
   const result = await command.handler({ agent: { session: { id: 's1' } }, rawInput: ' off' })
   assert.equal(result.kind, 'success')
-  assert.deepEqual(writes, [['consult-advisor', { enabled: false }]])
+  assert.deepEqual(writes, [], '/advisor off 不写全局配置')
 })
 
-test('设置写失败时 /advisor 报错', async () => {
+test('/advisor on 未选模型时只提示先选模型，不写全局且不报写失败', async () => {
   const ctx = fakeCtx({ settings: { async update() { throw new Error('read only') } } })
-  apply(ctx, ENABLED)
+  apply(ctx, { ...ENABLED, provider: '', model: '' })
   const command = ctx.registered.commands[0]
-  const result = await command.handler({ agent: { session: { id: 's1' } }, rawInput: ' off' })
+  const result = await command.handler({ agent: { session: { id: 's1' } }, rawInput: ' on' })
   assert.equal(result.kind, 'error')
+  assert.match(result.text, /choose an advisor model in this conversation first/)
 })
 
-test('提示词排在系统尾部以保护前缀缓存，并包含三项行为微调与安全策略预设', () => {
+test('提示词排在系统尾部以保护前缀缓存，并包含三项行为微调与安全策略预设', async () => {
   const ctx = fakeCtx()
   apply(ctx, ENABLED)
+  const agent = makeAgent({ sessionId: 's-prompt-order', agentPreset: 'pilot' })
+  await activateSession(ctx, agent)
+  await ctx.registered.commands[0].handler({ agent, rawInput: ' session strategy minimax' })
   const section = ctx.registered.sections[0]
-  const text = renderSectionText(section)
+  const text = renderSectionText(section, { agent })
   assert.ok(section.order >= 10300, '应排在部署后缀之后，开关时不击穿前缀缓存')
   assert.ok(text.includes('Simply reading files'))
   assert.ok(text.includes('passing your own checks'))
@@ -324,6 +345,7 @@ test('按主模型生效（scope=selected）与防自问自答（主模型=顾�
     agentPreset: 'pilot',
     modelSelection: { provider: 'deepseek', model: 'deepseek-flash' },
   }))
+  await activateSession(ctx, agent)
 
   // 命中主模型列表 → 可见且注入提示词
   assert.deepEqual(ctx.tools.getAll(agent).map(t => t.name), ['consult_advisor'])
@@ -344,6 +366,7 @@ test('按主模型生效（scope=selected）与防自问自答（主模型=顾�
     agentPreset: 'pilot',
     modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' },
   }))
+  await activateSession(ctxAll, agentAll)
   assert.deepEqual(ctxAll.tools.getAll(agentAll), [])
   assert.equal(renderSectionText(sectionAll, { agent: agentAll, modelSelection: { provider: 'antigravity', model: 'gemini-4-hydrogen-medium' } }), '')
   agentAll.model.set({ provider: 'antigravity', model: 'gemini-4-neon' })
@@ -351,11 +374,12 @@ test('按主模型生效（scope=selected）与防自问自答（主模型=顾�
   assert.deepEqual(ctxAll.tools.getAll(agentAll).map(t => t.name), ['consult_advisor'])
 })
 
-test('难题突破模式：提示词切到全场景文案，且连续工具失败 2 次后通过 PromptContext 动态提醒', () => {
+test('难题突破模式：提示词切到全场景文案，且连续工具失败 2 次后通过 PromptContext 动态提醒', async () => {
   const ctx = fakeCtx()
   apply(ctx, { ...ENABLED, strategy: 'breakthrough' })
   const session = { id: 's-brk', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
   const agent = { session }
+  await activateSession(ctx, agent)
   const text = renderSectionText(ctx.registered.sections[0], { agent, modelSelection: { provider: 'deepseek', model: 'deepseek-flash' } })
   assert.ok(text.includes('academic writing'))
   assert.ok(text.includes('slides/PPT'))

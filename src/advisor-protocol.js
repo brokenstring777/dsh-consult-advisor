@@ -10,6 +10,7 @@
 
 import {
   BUDGET_SOURCE_SET,
+  HOST_MAX_TOKEN_SOURCES,
   clipAdvisorOutput,
   LOCAL_CLIP_MARKER,
   OUTPUT_INCOMPLETE_REASONS,
@@ -66,6 +67,12 @@ export function buildOutputTruncation(response, parsed, options = {}) {
   }
   if (typeof options?.maxOutputTokensSource === 'string' && BUDGET_SOURCE_SET.has(options.maxOutputTokensSource)) {
     out.maxOutputTokensSource = options.maxOutputTokensSource
+  }
+  if (Number.isSafeInteger(response?.hostMaxTokens) && response.hostMaxTokens > 0) {
+    out.hostMaxTokens = response.hostMaxTokens
+  }
+  if (typeof response?.hostMaxTokensSource === 'string' && HOST_MAX_TOKEN_SOURCES.includes(response.hostMaxTokensSource)) {
+    out.hostMaxTokensSource = response.hostMaxTokensSource
   }
   const maxResponseBytes = Number.isSafeInteger(parsed?.maxBodyBytes) && parsed.maxBodyBytes > 0
     ? parsed.maxBodyBytes

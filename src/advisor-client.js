@@ -10,7 +10,7 @@ import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context
 import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
-import { classifyFailure, failureText, httpStatusOf, isFallbackEligible, normalizeFallbackRoute, parseHttpStatus } from './failure.js'
+import { classifyFailure, failureText, httpStatusOf, parseHttpStatus } from './failure.js'
 import { isSameModel } from './config.js'
 import { isPhaseTimeout } from './runtime.js'
 
@@ -164,22 +164,12 @@ function isUnsupportedImageError(result) {
 /**
  * 调用顾问路由并读完整个流。
  *
- * **降级路由重试在这一层做**，三个通道（工具 / 收尾审阅 / 巡检）因此共用同一套边界：
- *
- *   1. 只在用户**显式配置**了 `fallbackRoute` 时才换路，绝不「临时挑一条路由兜底」；
- *   2. 只重试一次，失败就照常报错；
- *   3. 只对限流 / 5xx / 路由不可用换路——超时、输出无法解析、被取消一律不换；
- *   4. 可观测路由（antigravity）**不换路**：那条路由的「单次派发」契约正是为了
- *      禁止多次派发，换路会绕过这个契约；
- *   5. 换路或去图是第二次外发，逐次确认开启时须另行确认。
- *      payloadBytes 只记最后一次提交给适配器的正文大小，不是多次派发的合计。
- *
  * 失败时结果带 `failureKind`（可判定类别）与 `failureText`（用户能看懂的一句话），
  * 见 `src/failure.js`。
  *
  * @param {object} ctx 宿主上下文（用到 ctx.llm）。
- * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean, reviewProfile?: string, advisorMode?: string, fallbackRoute?: string}} request 请求参数。
- * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean, failureKind?: string, failureText?: string, fallbackUsed?: {provider: string, model: string}, fallbackTried?: {provider: string, model: string, reason: string}}>} 调用结果。
+ * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean, reviewProfile?: string, advisorMode?: string}} request 请求参数。
+ * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean, failureKind?: string, failureText?: string}>} 调用结果。
  */
 export async function requestAdvisor(ctx, request) {
   const activity = request.activity
@@ -255,139 +245,7 @@ async function requestWithRetry(ctx, request) {
     return decorateFailure(retry)
   }
 
-  // 先分类，再判降级：可降级与否取决于失败**类别**（限流 / 5xx / 路由不可用），
-  // 不是错误文本。
-  const result = decorateFailure(raw)
-  const fallback = resolveFallback(request)
-  if (fallback !== undefined && shouldFallback(result, fallback)) {
-    // 先记实际消耗再释放预占，备用路由重新申请余额。
-    request.settleBeforeRetry(raw)
-    let targetFields = { ...request, ...fallback }
-    let retryNotice = '切换备用路由，第二次发送。'
-    let replannedMeta
-    if (typeof request.replanForRoute === 'function') {
-      const replanned = await request.replanForRoute(fallback)
-      if (replanned?.blocked === true) {
-        return decorateFailure({ status: 'blocked_content', reason: 'conversation_contains_sensitive_content' })
-      }
-      if (replanned?.insufficientCapacity === true) {
-        return {
-          ...result,
-          fallbackTried: {
-            provider: fallback.provider,
-            model: fallback.model,
-            reason: result.failureKind,
-            failureKind: 'route_unavailable',
-          },
-        }
-      }
-      if (replanned && typeof replanned.payloadText === 'string') {
-        targetFields = {
-          ...targetFields,
-          payloadText: replanned.payloadText,
-          ...(Array.isArray(replanned.images) ? { images: replanned.images } : {}),
-          ...(Array.isArray(replanned.deliveredEvidenceIds) ? { deliveredEvidenceIds: replanned.deliveredEvidenceIds } : {}),
-          ...(typeof replanned.payloadTruncated === 'boolean' ? { payloadTruncated: replanned.payloadTruncated } : {}),
-          ...(replanned.inputTruncation !== undefined ? { inputTruncation: replanned.inputTruncation } : { inputTruncation: undefined }),
-          ...(replanned.coverage !== undefined ? { coverage: replanned.coverage } : {}),
-          ...(Array.isArray(replanned.itemBreakdown) ? { itemBreakdown: replanned.itemBreakdown } : { itemBreakdown: undefined }),
-          ...(typeof replanned.imagesMissing === 'boolean' ? { imagesMissing: replanned.imagesMissing } : {}),
-          ...(Number.isSafeInteger(replanned.maxTokens) && replanned.maxTokens > 0 ? { maxTokens: replanned.maxTokens } : {}),
-          ...(typeof replanned.maxOutputTokensSource === 'string' && replanned.maxOutputTokensSource !== ''
-            ? { maxOutputTokensSource: replanned.maxOutputTokensSource }
-            : {}),
-          ...(typeof replanned.explicitBelowDynamic === 'boolean'
-            ? { explicitBelowDynamic: replanned.explicitBelowDynamic }
-            : {}),
-          ...(Number.isSafeInteger(replanned.dynamicCandidate) && replanned.dynamicCandidate > 0
-            ? { dynamicCandidate: replanned.dynamicCandidate }
-            : {}),
-        }
-        replannedMeta = {
-          payloadText: targetFields.payloadText,
-          ...(Array.isArray(targetFields.deliveredEvidenceIds) ? { deliveredEvidenceIds: targetFields.deliveredEvidenceIds } : {}),
-          payloadTruncated: targetFields.payloadTruncated,
-          inputTruncation: targetFields.inputTruncation,
-          coverage: targetFields.coverage,
-          imagesMissing: targetFields.imagesMissing,
-          ...(Number.isSafeInteger(targetFields.maxTokens) && targetFields.maxTokens > 0 ? { maxTokens: targetFields.maxTokens } : {}),
-          ...(typeof targetFields.maxOutputTokensSource === 'string' && targetFields.maxOutputTokensSource !== ''
-            ? { maxOutputTokensSource: targetFields.maxOutputTokensSource }
-            : {}),
-          ...(typeof targetFields.explicitBelowDynamic === 'boolean'
-            ? { explicitBelowDynamic: targetFields.explicitBelowDynamic }
-            : {}),
-          ...(Number.isSafeInteger(targetFields.dynamicCandidate) && targetFields.dynamicCandidate > 0
-            ? { dynamicCandidate: targetFields.dynamicCandidate }
-            : {}),
-        }
-        if (replanned.resized === true) {
-          retryNotice = '切换备用路由（目标模型窗口更小，已重新裁剪），第二次发送。'
-        }
-      }
-    }
-    const target = Object.freeze(targetFields)
-    const blocked = await request.confirmRetry?.(target, retryNotice)
-    if (blocked) return blocked
-    const retry = await dispatchOnce(ctx, target)
-    request.collectReservation?.(retry.reservation)
-    if (retry.status === 'ok') {
-      return {
-        ...retry,
-        fallbackUsed: { provider: fallback.provider, model: fallback.model },
-        ...(replannedMeta !== undefined ? { effectiveRequest: replannedMeta } : {}),
-      }
-    }
-    // 备用路由也失败：**报主路由的类别**（它解释了为什么会发生这次切换，
-    // 也是用户自己配的那条路由），备用路由自己的类别与重算元数据单列在 fallbackTried / effectiveRequest 里。
-    const fallbackFailure = decorateFailure(retry)
-    return {
-      ...fallbackFailure,
-      failureKind: result.failureKind,
-      failureText: result.failureText,
-      ...(replannedMeta !== undefined ? { effectiveRequest: replannedMeta } : {}),
-      fallbackTried: {
-        provider: fallback.provider,
-        model: fallback.model,
-        reason: result.failureKind,
-        failureKind: fallbackFailure.failureKind,
-        ...(typeof fallbackFailure.status === 'string' ? { status: fallbackFailure.status } : {}),
-        ...(typeof fallbackFailure.reason === 'string' ? { failureReason: fallbackFailure.reason } : {}),
-      },
-    }
-  }
-  return result
-}
-
-/**
- * 解析出这次请求允许的降级路由（不可观测路由才允许）。
- * @param {object} request 请求参数。
- * @returns {{provider: string, model: string}|undefined} 降级路由。
- */
-function resolveFallback(request) {
-  const fallback = normalizeFallbackRoute(request?.fallbackRoute)
-  if (fallback === undefined) return undefined
-  // 可观测路由（antigravity）的「单次派发」契约禁止多次派发：换路会绕过它。
-  if (isObservableRoute(request.provider) || isObservableRoute(fallback.provider)) return undefined
-  if (isSameModel(request, fallback) || isSameModel(request.mainModel, fallback)) return undefined
-  return fallback
-}
-
-/**
- * 判断一次失败是否值得换一条路由重试。
- * @param {object} response 顾问调用结果（带 failureKind）。
- * @param {{provider: string, model: string}|undefined} fallback 降级路由。
- * @returns {boolean} 是否应当降级重试。
- */
-function shouldFallback(response, fallback) {
-  if (response?.status !== 'unavailable') return false
-  if (fallback === undefined) return false
-  const status = parseHttpStatus(response.httpStatus) ?? failureHttpStatus(response.failure)
-  // 4xx 表示请求/凭据/权限问题，只有明确的 429 限流允许换路。
-  if (Number.isInteger(status) && status >= 400 && status < 500 && status !== 429) return false
-  const kind = typeof response.failureKind === 'string' ? response.failureKind : ''
-  if (kind === '') return false
-  return isFallbackEligible(kind)
+  return decorateFailure(raw)
 }
 
 function decorateFailure(result) {
@@ -431,8 +289,22 @@ async function dispatchOnce(ctx, request) {
   try {
     // 流中断、契约校验失败等早退同样保留最后上报的用量。
     let usage
-    const response = await dispatchBody(ctx, request, handle, value => { usage = value })
-    const result = usage === undefined ? response : { ...response, usage }
+    let preparedMeta
+    const response = await dispatchBody(ctx, request, handle, value => { usage = value }, meta => { preparedMeta = meta })
+    let result = usage === undefined ? response : { ...response, usage }
+    if (preparedMeta !== undefined) {
+      const requestedExplicitly = Number.isSafeInteger(maxTokens) && maxTokens > 0
+      const hostMaxTokensSource = preparedMeta.maxTokens === undefined
+        ? 'unset'
+        : (requestedExplicitly
+          ? 'request_explicit'
+          : (preparedMeta.adapterDefaulted === true ? 'host_default' : 'host_config'))
+      result = {
+        ...result,
+        ...(preparedMeta.maxTokens === undefined ? {} : { hostMaxTokens: preparedMeta.maxTokens }),
+        hostMaxTokensSource,
+      }
+    }
     // 句柄随结果交回调用方：结算要等实际用量记完，不能在这里释放。
     return handle === undefined ? result : { ...result, reservation: handle }
   } catch (error) {
@@ -442,7 +314,7 @@ async function dispatchOnce(ctx, request) {
   }
 }
 
-async function dispatchBody(ctx, request, reservationHandle, onUsage) {
+async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared) {
   const activity = request.activity
   const {
     provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
@@ -482,7 +354,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
     prepared = await ctx.llm.prepareCall({
       provider,
       model,
-      maxTokens,
+      ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
       ...(effectiveEffort === '' ? {} : { reasoningEffort: effectiveEffort }),
     }, signal)
   } catch (error) {
@@ -498,6 +370,14 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage) {
       ...thrown.failure === undefined ? {} : { failure: thrown.failure },
     }
   }
+
+  const preparedMaxTokens = Number.isSafeInteger(prepared.config?.maxTokens) && prepared.config.maxTokens > 0
+    ? prepared.config.maxTokens
+    : undefined
+  onPrepared?.({
+    maxTokens: preparedMaxTokens,
+    adapterDefaulted: prepared.adapterDefaults?.maxTokens === true,
+  })
 
   if (signal.aborted) return { status: abortStatus(signal) }
   const stale = request.guard?.(request)

@@ -478,7 +478,8 @@ const SCRUBBERS = [
     // 带主机的 `file://host/path` URI（如 `file://fileserver/share/a.txt`、`file://localhost/Users/alice/a.txt`），
     // 保留 `file://` 协议前缀；`file:///Users/...` 与 `file:///C:/...` 仍由下方规则处理保持精确兼容。
     id: 'file-host-uri-path',
-    pattern: /(?<=file:\/\/)[A-Za-z0-9._-]+(?:\/[^\s"'`),}\]]+)+/gi,
+    // `\/Y+` 等价于 `(?:\/Y+)+`（Y 含 `/`），去掉嵌套量词，避免重叠字符类在回溯时拆分路径段。
+    pattern: /(?<=file:\/\/)[A-Za-z0-9._-]+\/[^\s"'`),}\]]+/gi,
     replacement: '[路径已省略]',
   },
   {
@@ -828,9 +829,16 @@ const YAML_VALUE_DECORATOR = '(?:(?:&[A-Za-z0-9_-]+|![!A-Za-z0-9_./:-]+)[ \\t]+)
 const ASSIGNED_KEY_PREFIX =
   `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*${YAML_VALUE_DECORATOR})`
 
-/** 双引号内凭据值原子（允许空格、重音、中文、emoji 及 JSON 转义序列；排除闭合双引号、未转义反斜杠与控制字符；零回溯）。 */
+/**
+ * 双引号内凭据值原子（允许空格、重音、中文、emoji 及 JSON 转义序列；排除闭合双引号、未转义反斜杠与控制字符）。
+ * 通用反斜杠分支用 `(?!u)` 与 Unicode 分支互斥，避免 `\uXXXX` 既能整体匹配又能拆成 `\`+`u`+四位十六进制而指数回溯。
+ */
 const DOUBLE_QUOTED_CRED_VALUE =
-  '(?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[^"\\\\\\x00-\\x1f]){8,}'
+  '(?:\\\\(?:u[0-9a-fA-F]{4}|(?!u)[^\\r\\n])|[^"\\\\\\x00-\\x1f]){8,}'
+
+/** name/value（或 value/name）对的值原子：与上条同样保证 `\uXXXX` 只走 Unicode 分支，并排除两种引号。 */
+const CONTAINER_PAIR_QUOTED_VALUE =
+  '(?:\\\\(?:u[0-9a-fA-F]{4}|(?!u)[^\\r\\n])|[^"\'\\\\\\r\\n]){8,}'
 
 /** 单引号内凭据值原子（允许空格与非 ASCII，排除闭合单引号、未转义反斜杠与控制字符；零回溯）。 */
 const SINGLE_QUOTED_CRED_VALUE =
@@ -1121,11 +1129,11 @@ function maskNaturalLanguageCredentials(text) {
 const KV_PAIR_NAME_KEYS = '(?:name|key|header)'
 const KV_PAIR_VALUE_KEYS = '(?:value|val|secret)'
 const JSON_KV_PAIR_FORWARD_RE = new RegExp(
-  `((?:\\\\)?["']${KV_PAIR_NAME_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["']([^"'\\\\\\r\\n]{1,64})(?:\\\\)?["']\\s*,\\s*(?:\\\\)?["']${KV_PAIR_VALUE_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["'])(?!\\[凭据已脱敏\\])((?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[^"'\\\\\\r\\n]){8,})((?:\\\\)?["'])`,
+  `((?:\\\\)?["']${KV_PAIR_NAME_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["']([^"'\\\\\\r\\n]{1,64})(?:\\\\)?["']\\s*,\\s*(?:\\\\)?["']${KV_PAIR_VALUE_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["'])(?!\\[凭据已脱敏\\])(${CONTAINER_PAIR_QUOTED_VALUE})((?:\\\\)?["'])`,
   'gi',
 )
 const JSON_KV_PAIR_REVERSE_RE = new RegExp(
-  `((?:\\\\)?["']${KV_PAIR_VALUE_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["'])(?!\\[凭据已脱敏\\])((?:\\\\(?:u[0-9a-fA-F]{4}|[^\\r\\n])|[^"'\\\\\\r\\n]){8,})((?:\\\\)?["']\\s*,\\s*(?:\\\\)?["']${KV_PAIR_NAME_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["']([^"'\\\\\\r\\n]{1,64})(?:\\\\)?["'])`,
+  `((?:\\\\)?["']${KV_PAIR_VALUE_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["'])(?!\\[凭据已脱敏\\])(${CONTAINER_PAIR_QUOTED_VALUE})((?:\\\\)?["']\\s*,\\s*(?:\\\\)?["']${KV_PAIR_NAME_KEYS}(?:\\\\)?["']\\s*:\\s*(?:\\\\)?["']([^"'\\\\\\r\\n]{1,64})(?:\\\\)?["'])`,
   'gi',
 )
 

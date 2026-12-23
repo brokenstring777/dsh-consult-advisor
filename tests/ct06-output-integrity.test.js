@@ -318,7 +318,7 @@ test('CT-06 P0-2: 多字节 UTF-8 本地裁剪逐字节一致，尾注不撑破 
 // P1-3 · 持久化输出预算来源
 // ============================================================================
 
-test('CT-06 P1-3: 区分无配置/动态推理/audit 动态/旧版持久化 2048/用户显式上限，保留显式值且与 prepareCall.maxTokens 一致', async () => {
+test('CT-06 P1-3 新口径: 未配置/思考/audit 均不下发 maxTokens；旧版 2048 与用户显式上限原样保留', async () => {
   const thinkingCap = resolveRouteCapacity({
     modelInfo: {
       context: { contextWindow: 1_000_000 },
@@ -329,23 +329,23 @@ test('CT-06 P1-3: 区分无配置/动态推理/audit 动态/旧版持久化 2048
     modelInfo: { context: { contextWindow: 200_000 } },
   })
 
-  // 1) 无配置普通模型 -> default (4096)
+  // 1) 无配置普通模型 -> 不下发 maxTokens（model_default）
   const implicit = normalized({})
   const rDefault = resolveEffectiveMaxOutputTokensWithMeta({ config: implicit, routeCapacity: plainCap, channel: 'tool' })
-  assert.equal(rDefault.maxTokens, 4096)
-  assert.equal(rDefault.source, 'default')
+  assert.equal(rDefault.maxTokens, undefined)
+  assert.equal(rDefault.source, 'model_default')
   assert.equal(rDefault.legacyMigrationHint, false)
 
-  // 2) 无配置思考模型高推理 -> dynamic_reasoning (16384)
+  // 2) 无配置思考模型高推理 -> 不下发 maxTokens，不做动态预算
   const rDynamic = resolveEffectiveMaxOutputTokensWithMeta({ config: implicit, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' })
-  assert.equal(rDynamic.maxTokens, 16384)
-  assert.equal(rDynamic.source, 'dynamic_reasoning')
+  assert.equal(rDynamic.maxTokens, undefined)
+  assert.equal(rDynamic.source, 'model_default')
   assert.equal(rDynamic.legacyMigrationHint, false)
 
-  // 3) 无配置普通模型 audit -> dynamic_audit (8192)
+  // 3) 无配置普通模型 audit -> 不下发 maxTokens
   const rAudit = resolveEffectiveMaxOutputTokensWithMeta({ config: implicit, routeCapacity: plainCap, channel: 'audit' })
-  assert.equal(rAudit.maxTokens, 8192)
-  assert.equal(rAudit.source, 'dynamic_audit')
+  assert.equal(rAudit.maxTokens, undefined)
+  assert.equal(rAudit.source, 'model_default')
 
   // 4) 旧版持久化 maxOutputTokens=2048 + 高推理思考模型 -> 保留 2048 不改写配置，给出只读迁移提示
   const legacyRaw = {
@@ -362,7 +362,8 @@ test('CT-06 P1-3: 区分无配置/动态推理/audit 动态/旧版持久化 2048
   assert.equal(rLegacy.maxTokens, 2048)
   assert.equal(rLegacy.source, 'legacy_persisted_2048')
   assert.equal(rLegacy.legacyMigrationHint, true)
-  assert.equal(rLegacy.dynamicCandidate, 16384)
+  assert.equal(rLegacy.explicit, true)
+  assert.equal(rLegacy.dynamicCandidate, undefined)
   assert.equal(legacyRaw.maxOutputTokens, 2048, '迁移提示不得自动改写用户原始配置')
 
   // 5) 用户显式上限 -> explicit_config
@@ -532,7 +533,7 @@ test('CT-06 P2-5: 最小诊断字段全链路串通，无法观测显式标 unkn
     parsed: { ok: true, truncated: false, outputBytesBefore: 420, bodyBytesAfterClip: 420, markerBytes: 0, outputBytesAfter: 420, maxBodyBytes: 32768 },
     partialReasons: [],
     maxOutputTokens: 16384,
-    maxOutputTokensSource: 'dynamic_reasoning',
+    maxOutputTokensSource: 'legacy_persisted_2048',
     maxResponseBytes: 32768,
     hostVisibility: 'unknown',
   })
@@ -543,7 +544,7 @@ test('CT-06 P2-5: 最小诊断字段全链路串通，无法观测显式标 unkn
   assert.equal(diag.bridgeInputVisibility, 'unobserved', 'antigravity 外部桥接输入阶段应显式标为 unobserved')
   assert.deepEqual(diag.partialReasons, [])
   assert.equal(diag.maxOutputTokens, 16384)
-  assert.equal(diag.maxOutputTokensSource, 'dynamic_reasoning')
+  assert.equal(diag.maxOutputTokensSource, 'legacy_persisted_2048')
   assert.equal(diag.maxResponseBytes, 32768)
   assert.equal(diag.outputBytesBefore, 420)
   assert.equal(diag.outputBytesAfter, 420)
@@ -590,8 +591,8 @@ test('CT-06 补充闭环: /advisor status 显示旧版持久化 2048 来源与�
     provider: 'custom-claude',
     model: 'claude-opus-5-5',
   })
-  assert.ok(statusText.includes('maxOut=2048 (legacy_persisted_2048'), `应展示实际 2048 与来源: ${statusText}`)
-  assert.ok(statusText.includes('remove maxOutputTokens'), '应提示移除旧配置以启用动态默认')
+  assert.ok(statusText.includes('maxOut=2048 (plugin sends explicit maxTokens; legacy_persisted_2048)'), `应展示显式 2048 与来源: ${statusText}`)
+  assert.ok(statusText.includes('remove maxOutputTokens'), '应提示移除旧配置以让宿主/模型默认生效')
 
   const card = advisorCardView({}, buildResult('ok', {
     verdict: 'insufficient_evidence',
@@ -1041,16 +1042,19 @@ test('CT-06 审查 P1-5: 未超 8192 码点不追加尾锚点以免被推过阈�
   assert.ok(renderedOver.includes('provider_error'), `尾锚点应标明残缺原因: ${renderedOver.slice(-300)}`)
 })
 
-test('CT-06 审查 P1-7: 模型硬顶或显式 maxInputTokens 小于 256 时，256 地板绝不反超硬上限', () => {
+test('CT-06 审查 P1-7 新口径: 小声明或不显式时不下发 maxTokens；显式 maxOutputTokens=100 原样尊重，不设 256 地板', () => {
   const implicit = normalized({})
   const tinyModelCap = resolveRouteCapacity({ modelInfo: { context: { contextWindow: 8192 }, maxOutputTokens: 100 } })
   const rModelCap = resolveEffectiveMaxOutputTokensWithMeta({ config: implicit, routeCapacity: tinyModelCap, channel: 'tool' })
-  assert.equal(rModelCap.maxTokens, 100, 'modelCap=100 绝不得被 256 地板反超')
-  assert.equal(rModelCap.clampedBy, 'model_cap')
+  assert.equal(rModelCap.maxTokens, undefined, '未显式配置时不因模型声明 maxOutputTokens=100 回退或钳制')
+  assert.equal(rModelCap.clampedBy, 'none')
 
   const tinyInputCfg = normalized({ maxInputTokens: 100 })
   const rBoth = resolveEffectiveMaxOutputTokensWithMeta({ config: tinyInputCfg, routeCapacity: tinyModelCap, channel: 'tool' })
-  assert.equal(rBoth.maxTokens, 100, 'modelCap=100 且 explicitInputCap=100 时绝不得抬回 256')
+  assert.equal(rBoth.maxTokens, undefined)
+  const explicitTiny = normalized({ maxInputTokens: 100, maxOutputTokens: 100 })
+  const rExplicit = resolveEffectiveMaxOutputTokensWithMeta({ config: explicitTiny, routeCapacity: tinyModelCap, channel: 'tool' })
+  assert.equal(rExplicit.maxTokens, 100, '显式 100 原样尊重，不设 256 地板')
 })
 
 test('CT-06 审查 P2 组合回归: finish.reason=null 防崩溃、probe 拒残缺、卡片合并组合原因、诊断白名单、多批完整透传与 review NO_CONCERNS 零字节', async () => {

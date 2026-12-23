@@ -51,7 +51,9 @@ import {
   GENERATION_SET,
   HOST_VIS_SET,
   LOCAL_SET,
+  OUTPUT_DIAGNOSTIC_REASONS,
   OUTPUT_INCOMPLETE_REASONS,
+  HOST_MAX_TOKEN_SOURCES,
 } from './output-integrity.js'
 
 /** 默认日志文件名。 */
@@ -274,6 +276,8 @@ export const COVERAGE_MISSING_REASONS = Object.freeze([
   'not_captured', 'pre_dispatch', 'not_built', 'legacy_unknown',
 ])
 const COVERAGE_MISSING_REASON_SET = new Set(COVERAGE_MISSING_REASONS)
+const OUTPUT_DIAGNOSTIC_REASON_SET = new Set(OUTPUT_DIAGNOSTIC_REASONS)
+const HOST_MAX_TOKEN_SOURCE_SET = new Set(HOST_MAX_TOKEN_SOURCES)
 
 function normalizeOutputTruncation(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -306,6 +310,18 @@ function normalizeOutputDiagnostics(value) {
   }
   const maxOutputTokens = nonNegInt(value.maxOutputTokens, MAX_LOG_TOKENS)
   if (maxOutputTokens !== undefined) out.maxOutputTokens = maxOutputTokens
+  for (const key of ['actualInputTokens', 'actualOutputTokens', 'actualTotalTokens']) {
+    const actual = nonNegInt(value[key], MAX_LOG_TOKENS)
+    if (actual !== undefined) out[key] = actual
+  }
+  if (Array.isArray(value.truncationReasons)) {
+    const reasons = OUTPUT_DIAGNOSTIC_REASONS.filter(reason => value.truncationReasons.includes(reason))
+    if (reasons.length > 0) out.truncationReasons = reasons
+  }
+  if (OUTPUT_DIAGNOSTIC_REASON_SET.has(value.truncationReason)) out.truncationReason = value.truncationReason
+  const hostMaxTokens = nonNegInt(value.hostMaxTokens, MAX_LOG_TOKENS)
+  if (hostMaxTokens !== undefined) out.hostMaxTokens = hostMaxTokens
+  if (HOST_MAX_TOKEN_SOURCE_SET.has(value.hostMaxTokensSource)) out.hostMaxTokensSource = value.hostMaxTokensSource
   for (const key of ['maxResponseBytes', 'outputBytesBefore', 'bodyBytesAfterClip', 'markerBytes', 'outputBytesAfter']) {
     const bytes = nonNegInt(value[key], MAX_LOG_BYTES)
     if (bytes !== undefined) out[key] = bytes

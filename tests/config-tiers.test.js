@@ -12,10 +12,10 @@ import { ACTIVE_CONFIG_KEYS, COMPAT_CONFIG_KEYS, CONFIG_GROUPS, DEFAULTS, normal
 const tiers = JSON.parse(readFileSync(new URL('../docs/config-tiers.json', import.meta.url), 'utf8'))
 const doc = readFileSync(new URL('../docs/CONFIG-TIERS.zh.md', import.meta.url), 'utf8')
 
-test('配置分档：71 个 DEFAULTS 键逐项有档位与理由，无遗漏无重复', () => {
+test('配置分档：70 个 DEFAULTS 键逐项有档位与理由，无遗漏无重复', () => {
   const keys = Object.keys(DEFAULTS)
-  assert.equal(keys.length, 71)
-  assert.equal(tiers.items.length, 71)
+  assert.equal(keys.length, 70)
+  assert.equal(tiers.items.length, 70)
   const tierIds = new Set(tiers.tiers.map(t => t.id))
   const seen = new Set()
   for (let i = 0; i < keys.length; i += 1) {
@@ -31,12 +31,12 @@ test('配置分档：71 个 DEFAULTS 键逐项有档位与理由，无遗漏无�
 
 test('配置分档：五个档位的数量与指定分类一致', () => {
   const count = id => tiers.items.filter(i => i.tier === id).length
-  assert.equal(count('keep'), 30)
+  assert.equal(count('keep'), 29)
   assert.equal(count('keep-internal'), 26)
   assert.equal(count('freeze-constant-legacy-key'), 2)
   assert.equal(count('deprecated'), 12)
   assert.equal(count('freeze-pending'), 1)
-  assert.equal(count('keep') + count('keep-internal') + count('freeze-constant-legacy-key') + count('deprecated') + count('freeze-pending'), 71)
+  assert.equal(count('keep') + count('keep-internal') + count('freeze-constant-legacy-key') + count('deprecated') + count('freeze-pending'), 70)
 
   // 指定项必须落在指定档位
   for (const key of ['auditDepth', 'auditTemplate']) {
@@ -55,7 +55,7 @@ test('配置分档：五个档位的数量与指定分类一致', () => {
   }
 })
 
-test('配置分档文档折叠呈现全部 71 键', () => {
+test('配置分档文档折叠呈现全部 70 键', () => {
   const detailsOpen = (doc.match(/<details>/g) ?? []).length
   const detailsClose = (doc.match(/<\/details>/g) ?? []).length
   assert.equal(detailsOpen, 5)
@@ -65,23 +65,24 @@ test('配置分档文档折叠呈现全部 71 键', () => {
     assert.ok(doc.includes(item.reason), `文档缺少 ${item.key} 的理由`)
   }
   assert.match(doc, /只标不删/)
-  assert.match(doc, /\*\*合计\*\* \| \*\*71\*\*/)
+  assert.match(doc, /\*\*合计\*\* \| \*\*70\*\*/)
 })
 
-test('O6 公开配置面：28 个活跃键分组固定，其余 43 键保留兼容读取', () => {
+test('O6 公开配置面：27 个活跃键分组固定，其余 43 键保留兼容读取', () => {
   assert.equal(CONFIG_GROUPS.main.length, 16)
-  assert.equal(CONFIG_GROUPS.advanced.length, 9)
+  assert.equal(CONFIG_GROUPS.advanced.length, 8)
   assert.equal(CONFIG_GROUPS.deployment.length, 3)
-  assert.equal(ACTIVE_CONFIG_KEYS.length, 28)
-  assert.equal(new Set(ACTIVE_CONFIG_KEYS).size, 28)
+  assert.equal(ACTIVE_CONFIG_KEYS.length, 27)
+  assert.equal(new Set(ACTIVE_CONFIG_KEYS).size, 27)
   assert.equal(COMPAT_CONFIG_KEYS.length, 43)
-  assert.equal(new Set([...ACTIVE_CONFIG_KEYS, ...COMPAT_CONFIG_KEYS]).size, 71)
+  assert.equal(new Set([...ACTIVE_CONFIG_KEYS, ...COMPAT_CONFIG_KEYS]).size, 70)
   for (const key of ACTIVE_CONFIG_KEYS) assert.ok(Object.hasOwn(DEFAULTS, key), `活跃键不在 DEFAULTS: ${key}`)
+  assert.ok(!Object.hasOwn(DEFAULTS, 'fallbackRoute'), 'fallbackRoute 已删除')
   assert.ok(COMPAT_CONFIG_KEYS.includes('provider') && COMPAT_CONFIG_KEYS.includes('model'), 'provider/model 是兼容别名')
   assert.ok(COMPAT_CONFIG_KEYS.includes('multiBatchEnabled'), 'multiBatch 继续冻结')
   assert.ok(ACTIVE_CONFIG_KEYS.includes('confirmBeforeSend'), '确认开关仍对用户可见')
   assert.ok(ACTIVE_CONFIG_KEYS.includes('finalReview'), 'finalReview 是否默认开启不由本轮改变')
-  assert.equal(tiers.o6.activeCount, 28)
+  assert.equal(tiers.o6.activeCount, 27)
   assert.deepEqual(tiers.o6.groups, JSON.parse(JSON.stringify(CONFIG_GROUPS)))
   assert.match(doc, /## O6 公开配置面/)
 })

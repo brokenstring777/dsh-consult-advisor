@@ -35,14 +35,14 @@ import { randomUUID } from 'node:crypto'
 
 import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
-import { estimateTokens } from './budget.js'
+import { estimateReservationTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { classifyTurnDelivery } from './delivery.js'
-import { createRouteReplanner, prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { FINAL_EVIDENCE_CHECK, REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import { writeDiag } from './diag.js'
 import {
@@ -575,7 +575,7 @@ export function createFinalReviewHook(deps) {
         // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗。
         // 真正的占用在派发前由预占原子完成。
         const pendingBudget = runtime.budgetCheck?.(sessionId, {
-          pendingTokens: estimateTokens({
+          pendingTokens: estimateReservationTokens({
             bytes: Buffer.byteLength(payloadText, 'utf8'),
             maxTokens: effectiveMaxOutputTokens,
           }),
@@ -595,20 +595,10 @@ export function createFinalReviewHook(deps) {
           })
           return
         }
-        const replanForRoute = createRouteReplanner({
-          lookupCapacity: targetRoute => lookupRouteCapacity(ctx, targetRoute, config, guard.signal),
-          config,
-          channel: 'finalReview',
-          primaryOutbound: effectiveOutbound,
-          reviewProfile: config.reviewProfile,
-          advisorMode: 'silent-review',
-          imageCount: images.length,
-          rebuildForCapacity: fallbackCapacity => prepareOutbound(conversation.messages, snapshot, fallbackCapacity),
-        })
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: () => readConfig(sessionId), route: routeInfo, readRoute: () => routeOf(sessionId),
-          mainModel, outbound: effectiveOutbound, maxOutputTokens: effectiveMaxOutputTokens, signal: guard.signal, versionCheck: guard.check,
-          replanForRoute,
+          mainModel, outbound: effectiveOutbound, maxOutputTokens: effectiveMaxOutputTokens,
+          signal: guard.signal, versionCheck: guard.check,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与收尾复核超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
@@ -669,18 +659,7 @@ export function createFinalReviewHook(deps) {
         const payloadBytes = response.payloadBytes
         const recordUsage = response.usage
         const recordDispatched = response.dispatched === true
-        const effectiveRoute = response.fallbackUsed === undefined
-          ? route
-          : `${response.fallbackUsed.provider}/${response.fallbackUsed.model}`
-        if (response.fallbackUsed !== undefined) {
-          runtime.recordAdvisorFallback?.({
-            sessionId,
-            channel: 'finalReview',
-            from: route,
-            to: effectiveRoute,
-            reason: response.failureKind ?? 'unknown',
-          })
-        }
+        const effectiveRoute = route
 
         // 返回后第一件事：复核任务版本与实际设置。
         // 顾问可能是在用户已经发完新消息之后才返回的——此时它的建议属于旧任务，
@@ -697,16 +676,10 @@ export function createFinalReviewHook(deps) {
           return
         }
 
-        const effectiveProvider = response.fallbackUsed?.provider ?? routeInfo.provider
+        const effectiveProvider = routeInfo.provider
         if (response.status !== 'ok') {
           const resolvedFailMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
           const resolvedFailSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
-          const resolvedFailExplicitBelowDynamic = typeof response.effectiveRequest?.explicitBelowDynamic === 'boolean'
-            ? response.effectiveRequest.explicitBelowDynamic
-            : primaryOutputBudget.explicitBelowDynamic === true
-          const resolvedFailDynamicCandidate = Number.isSafeInteger(response.effectiveRequest?.dynamicCandidate) && response.effectiveRequest.dynamicCandidate > 0
-            ? response.effectiveRequest.dynamicCandidate
-            : primaryOutputBudget.dynamicCandidate
           const failedOutputTruncation = (response.status === 'truncated' || response.truncated === true || response.outputTruncation !== undefined)
             ? buildOutputTruncation(response, undefined, {
               maxOutputTokens: resolvedFailMaxTokens,
@@ -723,9 +696,13 @@ export function createFinalReviewHook(deps) {
             maxResponseBytes: config.maxResponseBytes,
             hostVisibility: 'not_delivered',
           })
-          const maxTokensHint = resolvedFailExplicitBelowDynamic && resolvedFailDynamicCandidate > resolvedFailMaxTokens
-            ? `当前显式输出上限 maxTokens=${resolvedFailMaxTokens}（来源=${resolvedFailSource}）低于当前推理动态推荐值 ${resolvedFailDynamicCandidate}，思考过程可能占满额度，建议调大至 >=${resolvedFailDynamicCandidate} 或移除显式 maxOutputTokens`
-            : `当前输出上限 maxTokens=${resolvedFailMaxTokens}，来源=${resolvedFailSource}，思考过程可能占满额度`
+          const explicitStyleOutputCap = resolvedFailSource === 'legacy_persisted_2048' || resolvedFailSource === 'explicit_config'
+          const hostCapNote = Number.isSafeInteger(response.hostMaxTokens) && response.hostMaxTokens > 0
+            ? `宿主 prepareCall 实际生效 maxTokens=${response.hostMaxTokens}（${response.hostMaxTokensSource ?? 'unknown'}）`
+            : '宿主 prepareCall 未报告实际生效 maxTokens'
+          const maxTokensHint = explicitStyleOutputCap
+            ? `当前显式输出上限 maxTokens=${resolvedFailMaxTokens}（来源=${resolvedFailSource}）；${resolvedFailSource === 'legacy_persisted_2048' ? '旧版持久化上限，可移除显式 maxOutputTokens（旧上限）以让模型默认生效' : '如不需要可移除显式 maxOutputTokens 以让模型默认生效'}；${hostCapNote}`
+            : `插件未下发 maxTokens（来源=${resolvedFailSource}），由模型/宿主默认决定；${hostCapNote}`
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
             ? `${response.failureText ?? ''}（${maxTokensHint}）`
             : (response.failureText ?? '')

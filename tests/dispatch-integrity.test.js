@@ -731,17 +731,10 @@ for (const channel of channels) {
     assert.equal(records[0].payloadBytes, Buffer.byteLength(text))
     assert.equal((await run(channel, { edit, config, decline: 2 })).sent.length, 0)
   })
-  test(`B1 ${channel}: 备用接收方单独确认，且排除主模型`, async () => {
+  test(`B1 ${channel}: fallbackRoute 已移除，429/503 仅派发一次不换路`, async () => {
     for (const status of [429, 503]) {
-      const opts = { failure: { status }, config: fallback }
-      const { cards, sent } = await run(channel, opts)
-      assert.deepEqual(sent.map(x => x.model), ['first', 'second'])
-      assert.equal(cards.length, 2)
-      assert.match(cards[1].question, /remote\/second/)
-      assert.ok(cards[1].detail.includes(sent[1].messages[0].content[0].text))
-      assert.equal((await run(channel, { ...opts, decline: 2 })).sent.length, 1)
-      const same = await run(channel, { ...opts, config: { fallbackRoute: 'LOCAL/main', confirmBeforeSend: false } })
-      assert.equal(same.sent.length, 1)
+      const { sent } = await run(channel, { failure: { status }, config: fallback })
+      assert.equal(sent.length, 1)
     }
   })
   test(`B1 ${channel}: 400/401 禁止通用换路`, async () => {

@@ -1,20 +1,20 @@
 /**
  * `/advisor` 斜杠命令（对齐 MiniMax Code）。
  *
- * MiniMax 的 `/advisor` 与设置页的「顾问」开关是**同一个全局开关**：
- *   - 没有参数 / `on`：打开全局开关（已开则报告当前模型）
- *   - `off`：关闭全局开关
+ * 顾问按对话自决，`/advisor on|off` 只作用于当前对话，不写全局配置：
+ *   - 没有参数：只读报告当前对话状态
+ *   - `on`：本对话已选顾问模型时开启；未选模型只提示先选模型
+ *   - `off`：只关闭本对话
  *   - `status`：只读查看
  *   - `test`：发一条极短探活请求，验证当前顾问模型能否正常应答
  *   - `models`：列出当前宿主支持的 provider / model 清单（手机端没有原生选择器时的入口）
  *   - `<provider>/<model>` 或 `<model>`：给本会话指定顾问模型
- *   - `reset`：清掉本会话的模型覆盖，回到全局配置
+ *   - `reset`：清掉本对话全部选择，回到默认关闭/默认会诊策略
  *   - `audit`：给**下一条人工消息**登记一次独立复核（只登记，不派发、不改全局开关）
  *   - `audit off|cancel|revoke|clear`：撤销登记
  *   - `audit status|show`：只读查看登记与本轮进展
  *
- * 写全局开关走宿主的 settings 服务（写进 profile patch 的 volatile 字段），
- * 因此不需要重启，设置页与模型菜单会同时跟着变。
+ * 所有写操作只写当前对话覆盖；全局配置不再作为默认顾问或硬刹车。
  */
 
 import {
@@ -23,7 +23,7 @@ import {
   resolveRouteCapacity,
 } from './context-budget.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
-import { parseRouteText, parseSessionScopeCommand } from './session-scope.js'
+import { parseRouteText, parseSessionScopeCommand, SESSION_SCOPE_MIGRATION_MARKER } from './session-scope.js'
 
 /** 命令名（不含斜杠）。 */
 export const COMMAND_NAME = 'advisor'
@@ -38,7 +38,7 @@ const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, list th
  */
 export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
-  if (text === '') return { action: 'on' }
+  if (text === '') return { action: 'status' }
   const lower = text.toLowerCase()
   const sessionParsed = parseSessionScopeCommand(text)
   if (sessionParsed !== null) return { action: 'session', session: sessionParsed }
@@ -72,13 +72,14 @@ function formatDuration(ms) {
 export function renderAdvisorStatus(state, isDefault = true) {
   let headline
   if (!state.enabled) {
-    headline = state.blockedByGlobalOff === true
-      ? 'Advisor: off (blocked by global switch; this session preference is on). Run `/advisor on` to turn the global switch back on (same switch as Settings → 顾问).'
-      : `Advisor: off. Run \`/advisor on\` to turn it back on (same switch as Settings → 顾问).`
+    const modelMissing = state.provider === '' || state.model === ''
+    headline = modelMissing
+      ? 'Advisor: off for this conversation. No advisor model is configured for this conversation; run `/advisor <provider>/<model>` to configure it here, then `/advisor on` or `/advisor session on`.'
+      : 'Advisor: off for this conversation. The model is configured for this conversation; run `/advisor on` or `/advisor session on` to enable the advisor here.'
   } else if (state.provider === '' || state.model === '') {
-    headline = 'Advisor: on, but no advisor model is configured. Run `/advisor <provider>/<model>`.'
+    headline = 'Advisor: off for this conversation. No advisor model is configured for this conversation; `/advisor on` requires selecting an advisor model here first (`/advisor <provider>/<model>`).'
   } else {
-    const suffix = isDefault ? ' (from settings)' : ' (this session)'
+    const suffix = ' (this conversation)'
     const extras = []
     if (state.strategy === 'breakthrough') extras.push('strategy: breakthrough')
     else if (state.strategy === 'proactive') extras.push(`strategy: proactive (every ${state.reviewEverySteps ?? 10} steps)`)
@@ -94,28 +95,24 @@ export function renderAdvisorStatus(state, isDefault = true) {
 
   // 触发组合可见性：策略、收尾复核、定时巡检与近期提醒响应一目了然；
   // breakout + finalReview 关时主模型不调工具就没有任何自动兜底，必须明文警告。
-  const strategyName = typeof state.strategy === 'string' && state.strategy !== '' ? state.strategy : 'minimax'
-  const finalReviewKnown = typeof state.finalReview === 'boolean'
+  const strategyName = typeof state.strategy === 'string' && state.strategy !== '' ? state.strategy : 'breakthrough'
   const proactiveSweep = strategyName === 'proactive'
   const triggerParts = [
     `strategy=${strategyName}`,
-    `finalReview=${finalReviewKnown ? (state.finalReview ? 'on' : 'off') : 'unknown'}`,
+    `finalReview=${state.finalReview === true ? 'on' : 'off'}`,
     `proactive=${proactiveSweep ? 'on' : 'off'}`,
     `stuckNudge=${strategyName === 'breakthrough' ? 'on' : 'off'}`,
   ]
-  if (proactiveSweep && finalReviewKnown && state.finalReview === false) {
-    triggerParts.push(`proactiveEarlyStopFallback=${state.finalReviewProactiveFallback === true ? 'on' : 'off'}`)
-  }
   lines.push(`Triggers: ${triggerParts.join(' · ')}`)
   if (state.sessionSources && typeof state.sessionSources === 'object') {
     const sources = state.sessionSources
-    const enabledDesc = state.blockedByGlobalOff === true
-      ? 'off (blocked by global; session=on)'
-      : `${state.enabled ? 'on' : 'off'} (${sources.enabled})`
-    lines.push(`Session scope: enabled=${enabledDesc} · strategy=${strategyName} (${sources.strategy}) · model=${state.provider && state.model ? `${state.provider}/${state.model}` : 'unset'} (${sources.route})`)
+    const enabledDesc = `${state.enabled && state.provider !== '' && state.model !== '' ? 'on' : 'off'} (${sources.enabled})`
+    const effortDesc = typeof state.reasoningEffort === 'string' && state.reasoningEffort !== '' ? state.reasoningEffort : 'adapter default'
+    const finalReviewDesc = `${state.finalReview === true ? 'on' : 'off'} (${sources.finalReview ?? 'default'})`
+    lines.push(`Session scope: enabled=${enabledDesc} · strategy=${strategyName} (${sources.strategy}) · model=${state.provider && state.model ? `${state.provider}/${state.model}` : 'unset'} (${sources.route}) · effort=${effortDesc} (${sources.reasoningEffort ?? 'default'}) · finalReview=${finalReviewDesc}`)
   }
-  if (strategyName === 'breakthrough' && finalReviewKnown && state.finalReview === false) {
-    lines.push('Warning: breakthrough + finalReview=off has NO automatic fallback — the only trigger is the main model calling consult_advisor after a reminder. Enable finalReview or switch strategy (e.g. proactive).')
+  if (strategyName === 'breakthrough' && state.finalReview !== true) {
+    lines.push('Note: strategy defaults to breakthrough (manual consultation). finalReview is off for this conversation; no automatic turn-end review or proactive sweep will run unless you turn on `/advisor session finalReview on` (or switch strategy to proactive).')
   }
   // 显式独立复核（audit）只读提示：无登记时也显示可用性与用法；不登记、不派发、不改配置。
   const auditPolicy = state.auditPolicy === 'off' ? 'off' : 'explicit'
@@ -191,64 +188,41 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (typeof state.auditPolicy === 'string' && state.auditPolicy !== '') {
     effectiveParts.push(`audit=${state.auditPolicy}`)
   }
-  if (typeof state.fallbackRoute === 'string' && state.fallbackRoute.trim() !== '') {
-    effectiveParts.push(`fallback=${state.fallbackRoute.trim()}`)
-  }
   if (state.strictPhaseContract === true) {
     effectiveParts.push('phaseContract=strict')
   }
   let budgetMeta
-  let unconstrainedMeta
-  let routeCapacity
+  const routeCapacity = typeof state.modelContextWindow === 'number' && Number.isSafeInteger(state.modelContextWindow) && state.modelContextWindow > 0
+    ? { contextWindow: state.modelContextWindow, windowSource: 'config' }
+    : undefined
   if (typeof state.maxOutputTokens === 'number' && Number.isSafeInteger(state.maxOutputTokens) && state.maxOutputTokens > 0) {
-    routeCapacity = typeof state.modelContextWindow === 'number' && Number.isSafeInteger(state.modelContextWindow) && state.modelContextWindow > 0
-      ? { contextWindow: state.modelContextWindow, windowSource: 'config' }
-      : undefined
-    const budgetConfig = {
-      maxOutputTokens: state.maxOutputTokens,
-      maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
-      maxInputTokens: state.maxInputTokens,
-      maxInputTokensExplicit: state.maxInputTokensExplicit === true,
-      reasoningEffort: state.reasoningEffort,
-    }
     budgetMeta = resolveEffectiveMaxOutputTokensWithMeta({
-      config: budgetConfig,
+      config: {
+        maxOutputTokens: state.maxOutputTokens,
+        maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
+        reasoningEffort: state.reasoningEffort,
+      },
       routeCapacity,
       reasoningEffort: state.reasoningEffort,
       channel: 'tool',
     })
-    unconstrainedMeta = resolveEffectiveMaxOutputTokensWithMeta({
-      config: { ...budgetConfig, maxInputTokensExplicit: false },
-      routeCapacity,
-      reasoningEffort: state.reasoningEffort,
-      channel: 'tool',
-    })
-    const clampNote = budgetMeta.dynamicClampedBy === 'max_input_tokens'
-      ? '; dynamic target clamped by legacy maxInputTokens — remove maxInputTokens to unlock full output budget'
-      : (budgetMeta.clampedBy === 'max_input_tokens'
-        ? '; clamped by legacy maxInputTokens — remove maxInputTokens to unlock full output budget'
-        : '')
-    const hardClamp = budgetMeta.clampedBy === 'model_cap' || budgetMeta.clampedBy === 'context_window'
-      || budgetMeta.dynamicClampedBy === 'model_cap' || budgetMeta.dynamicClampedBy === 'context_window'
-    const hardCapSuffix = hardClamp
-      ? ` (already at model/window hard cap ${budgetMeta.dynamicCandidate}; do not raise above it)`
-      : ' (never set above the model hard cap)'
-    const hintSuffix = budgetMeta.source === 'legacy_persisted_2048'
-      ? (budgetMeta.explicitBelowDynamic && budgetMeta.dynamicCandidate > budgetMeta.maxTokens
-        ? `; legacy persisted cap (dynamic target ${budgetMeta.dynamicCandidate}) — remove maxOutputTokens to use dynamic defaults${hardCapSuffix}`
-        : `; legacy persisted cap — remove maxOutputTokens to use dynamic defaults${hardCapSuffix}`)
-      : (budgetMeta.explicitBelowDynamic && budgetMeta.dynamicCandidate > budgetMeta.maxTokens
-        ? `; explicit cap below dynamic target ${budgetMeta.dynamicCandidate} for reasoning — raise or remove maxOutputTokens${hardCapSuffix}`
-        : '; config baseline (route capacity applied per call)')
-    // 与实际派发对齐：若已有真实派发记录，用实际生效的 maxOutputTokens 显示，并在括号里说明配置基线与来源。
+  }
+  if (budgetMeta !== undefined) {
     const last = state.runtimeStatus?.lastOutputDispatch
-    const actualMax = last && Number.isSafeInteger(last.maxOutputTokens) && last.maxOutputTokens > 0 ? last.maxOutputTokens : undefined
-    if (actualMax !== undefined && actualMax !== budgetMeta.maxTokens) {
-      effectiveParts.push(`maxOut=${actualMax} (actual dispatch ${last.maxOutputTokensSource ?? ''}; config baseline ${budgetMeta.maxTokens}, ${budgetMeta.source}${hintSuffix}${clampNote})`)
-    } else if (actualMax !== undefined) {
-      effectiveParts.push(`maxOut=${actualMax} (actual dispatch = config ${budgetMeta.source}${hintSuffix}${clampNote})`)
+    if (budgetMeta.explicit) {
+      effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (plugin sends explicit maxTokens; ${budgetMeta.source})`)
     } else {
-      effectiveParts.push(`maxOut=${budgetMeta.maxTokens} (${budgetMeta.source}${hintSuffix}${clampNote})`)
+      effectiveParts.push('maxOut=plugin-unset (model_default; plugin does not send maxTokens)')
+    }
+    if (last && (last.hostMaxTokens !== undefined || last.hostMaxTokensSource !== undefined)) {
+      const hostValue = Number.isSafeInteger(last.hostMaxTokens) ? `${last.hostMaxTokens}` : 'not reported'
+      effectiveParts.push(`hostMaxOut=${hostValue} (${last.hostMaxTokensSource ?? 'unknown'}; last dispatch)`)
+    } else if (!budgetMeta.explicit) {
+      effectiveParts.push('hostMaxOut=not reported yet (host prepareCall decides; check after first dispatch)')
+    }
+    if (last && Number.isSafeInteger(last.maxOutputTokens) && last.maxOutputTokens > 0
+      && budgetMeta.explicit && last.maxOutputTokens !== budgetMeta.maxTokens) {
+      effectiveParts.push(`lastMaxOut=${last.maxOutputTokens} (${last.maxOutputTokensSource ?? 'unknown'}; last dispatch; current config sends ${budgetMeta.maxTokens})`)
     }
   }
   if (state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' && state.maxConversationBytes > 0 && state.maxConversationBytes <= 120000) {
@@ -281,23 +255,17 @@ export function renderAdvisorStatus(state, isDefault = true) {
     lines.push(`Effort: adapter default (fallback-unsupported: model does not support reasoning; configured "${effortMeta.configuredEffort}" omitted)`)
   }
   if (budgetMeta !== undefined) {
-    // 四项历史上限一次列全：每项给出当前值/来源、动态目标、绑定约束与移除指引。
-    const dynamicTarget = budgetMeta.dynamicCandidate
-    const unconstrainedTarget = unconstrainedMeta?.dynamicCandidate ?? dynamicTarget
-    const binding = budgetMeta.clampedBy !== 'none'
-      ? budgetMeta.clampedBy
-      : (state.maxOutputTokensExplicit === true
-        ? `explicit maxOutputTokens=${state.maxOutputTokens}`
-        : (budgetMeta.dynamicClampedBy !== 'none' ? budgetMeta.dynamicClampedBy : 'none'))
-    const inputBinding = budgetMeta.dynamicClampedBy === 'max_input_tokens' || budgetMeta.clampedBy === 'max_input_tokens'
-    const hardBy = budgetMeta.dynamicClampedBy !== 'none'
-      ? `clamped by ${budgetMeta.dynamicClampedBy}`
-      : 'model capacity permitting'
-    lines.push('Legacy caps & dynamic targets:')
-    lines.push(`  - maxOutputTokens: configured=${state.maxOutputTokens}${state.maxOutputTokensExplicit === true ? ' (explicit)' : ' (implicit default)'}, effective=${budgetMeta.maxTokens}, dynamicTarget=${dynamicTarget}${unconstrainedTarget !== dynamicTarget ? ` (unclamped ${unconstrainedTarget}, ${hardBy})` : ` (${hardBy})`}, binding=${binding}; ` + (budgetMeta.source === 'legacy_persisted_2048' || budgetMeta.explicitBelowDynamic
-      ? `remove maxOutputTokens (and maxInputTokens if it binds) to use the dynamic target; do not raise above the model hard cap${budgetMeta.dynamicClampedBy === 'model_cap' || budgetMeta.dynamicClampedBy === 'context_window' ? ` (${dynamicTarget})` : ''}`
-      : (state.maxOutputTokensExplicit === true ? 'baseline is at/above the dynamic target; keep or remove it (never above the model hard cap)' : 'dynamic baseline in effect; no legacy output cap to remove')))
-    lines.push(`  - maxInputTokens: ${state.maxInputTokensExplicit === true ? `configured=${state.maxInputTokens} (legacy validation cap); ${inputBinding ? `currently binds output at ${budgetMeta.dynamicCandidate}` : `not binding while maxOutputTokens=${state.maxOutputTokens} is lower`}${unconstrainedTarget !== budgetMeta.dynamicCandidate ? `; unconstrained dynamic target is ${unconstrainedTarget}` : ''}; remove maxInputTokens from config to drop this cap (do not replace it with a value above the model hard cap)` : `configured=${state.maxInputTokens ?? 'not set'} (not explicit; no legacy constraint to remove)`}`)
+    lines.push('Output budget:')
+    if (budgetMeta.explicit) {
+      const legacyHint = budgetMeta.source === 'legacy_persisted_2048'
+        ? '; legacy persisted cap — remove maxOutputTokens to let the host/model default apply'
+        : ''
+      lines.push(`  - maxOutputTokens: configured=${budgetMeta.maxTokens} (explicit); plugin sends maxTokens=${budgetMeta.maxTokens}; host effective value is reported after dispatch${legacyHint}`)
+    } else {
+      lines.push('  - maxOutputTokens: not explicitly configured; plugin does not send maxTokens; host prepareCall decides the effective value (reported as hostMaxOut after dispatch, not an unlimited claim)')
+    }
+    lines.push(`  - maxInputTokens: configured=${state.maxInputTokens ?? 'default'}; legacy field ignored for capacity and output-budget clamping`)
+    lines.push(`  - maxResponseBytes: configured=${Number.isSafeInteger(state.maxResponseBytes) && state.maxResponseBytes > 0 ? `${state.maxResponseBytes}B` : 'default (32768B)'} (local response text limit, unchanged and independent of provider maxTokens)`)
     lines.push(`  - maxConversationBytes: ${state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' ? `configured=${state.maxConversationBytes}B (explicit hard cap); dynamicTarget=up to 320000B when the model window is verified${routeCapacity ? ` (declared window ${routeCapacity.contextWindow})` : ' (window unverified here, stays 120000B)'}; binding=${state.maxConversationBytesExplicit ? 'conversation_bytes' : 'model_window'}; remove maxConversationBytes to enable adaptive up to 320KB` : `configured=${state.maxConversationBytes ?? 'default'}B (implicit adaptive default, up to 320000B with verified window; no legacy cap to remove)`}`)
     lines.push(`  - maxEvents: configured=${state.maxEvents ?? 'default'}${state.maxEventsExplicit === true ? ` (explicit legacy window; default=${4000}; binding=event_window; remove maxEvents to use the default 4000)` : ' (default/implicit; no explicit legacy cap to remove)'}`)
   }
@@ -403,7 +371,8 @@ export function renderAdvisorStatus(state, isDefault = true) {
  * @param {(sessionId: string) => {provider?: string, model?: string}} io.readSession 读会话覆盖。
  * @param {(sessionId: string, patch: object) => object} io.writeSession 写会话覆盖。
  * @param {(sessionId: string) => void} io.resetSession 清会话覆盖。
- * @param {(patch: object) => Promise<boolean>} io.writeGlobal 写全局开关/路由。
+ * @param {(patch: object) => Promise<boolean>} [io.writeGlobal] 已废弃：命令不再写全局启停。
+ * @param {(patch: object) => Promise<boolean>} [io.rememberSelection] 仅记住上次选择（模型/思考深度/协作模式）作新对话预填，绝不写 enabled。
  * @param {() => Promise<{groups?: Array<object>, error?: string}>} [io.readCatalog] 读宿主模型目录。
  * @param {(input: object) => {kind: string, text: string}} [io.armAudit] 独立复核的标记/撤销/状态（不派发）。
  * @returns {object} CommandDefinition。
@@ -412,7 +381,7 @@ export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'on | off | status | test | reset | audit [off|status] | provider/model | session on|off|enabled <on|off|inherit>|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status' },
+    input: { hint: 'status | on | off | test | reset | audit [off|status] | provider/model | session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
@@ -426,32 +395,57 @@ export function createAdvisorCommand(io) {
       const auditStatus = typeof sessionId === 'string' && typeof io.readAuditStatus === 'function'
         ? io.readAuditStatus(sessionId)
         : undefined
-      const activeProvider = session.provider || global.provider
-      const activeModel = session.model || global.model
-      const globalEnabled = global.enabled === true
-      const enabledForSession = globalEnabled && session.enabled !== false
-      const blockedByGlobalOff = !globalEnabled && session.enabled === true
-      const strategyForSession = typeof session.strategy === 'string' ? session.strategy : global.strategy
-      const routePinned = typeof session.provider === 'string' || typeof session.model === 'string'
+      // 每个对话默认关闭；模型、思考深度与协作模式优先认本对话覆盖，未设置时预填上次记住的选择。
+      const sessionHasRoute = typeof session.provider === 'string' && session.provider !== ''
+        && typeof session.model === 'string' && session.model !== ''
+      const globalHasRoute = typeof global.provider === 'string' && global.provider !== ''
+        && typeof global.model === 'string' && global.model !== ''
+      const activeProvider = sessionHasRoute ? session.provider : (globalHasRoute ? global.provider : '')
+      const activeModel = sessionHasRoute ? session.model : (globalHasRoute ? global.model : '')
+      const enabledForSession = session.enabled === true
+      const enabledReason = enabledForSession
+        ? (activeProvider !== '' && activeModel !== '' ? 'enabled' : 'model_unconfigured')
+        : (session.enabled === false ? 'session_off' : 'session_not_enabled')
+      const sessionHasStrategy = typeof session.strategy === 'string' && session.strategy !== ''
+      const globalHasStrategy = typeof global.strategy === 'string' && global.strategy !== ''
+      const strategyForSession = sessionHasStrategy ? session.strategy : (globalHasStrategy ? global.strategy : 'breakthrough')
+      const sessionHasEffort = typeof session.reasoningEffort === 'string' && session.reasoningEffort !== ''
+      const reasoningEffortForSession = sessionHasEffort
+        ? session.reasoningEffort
+        : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : '')
+      const sessionHasFinalReview = typeof session.finalReview === 'boolean'
+      const finalReviewForSession = sessionHasFinalReview ? session.finalReview : false
+      const routePinned = sessionHasRoute
+      const routePresent = activeProvider !== '' && activeModel !== ''
       const sessionSources = {
-        enabled: typeof session.enabled === 'boolean' ? 'session' : 'global',
-        strategy: typeof session.strategy === 'string' ? 'session' : 'global',
-        route: routePinned ? 'session' : 'global',
+        enabled: typeof session.enabled === 'boolean' ? 'session' : 'default',
+        strategy: sessionHasStrategy ? 'session' : (globalHasStrategy ? 'remembered' : 'default'),
+        route: routePinned ? 'session' : (globalHasRoute ? 'remembered' : 'none'),
+        reasoningEffort: sessionHasEffort ? 'session' : (reasoningEffortForSession !== '' ? 'remembered' : 'default'),
+        finalReview: sessionHasFinalReview ? 'session' : 'default',
+      }
+      const rememberPatch = async patch => {
+        if (typeof io.rememberSelection !== 'function' || !patch || typeof patch !== 'object') return
+        const safe = {}
+        for (const key of ['provider', 'model', 'route', 'reasoningEffort', 'strategy']) {
+          if (Object.hasOwn(patch, key)) safe[key] = patch[key]
+        }
+        if (Object.keys(safe).length === 0) return
+        try { await io.rememberSelection(safe, sessionId) } catch { /* 记住失败不阻断本对话命令 */ }
       }
       const modelInfo = typeof io.readModelInfo === 'function' && activeProvider && activeModel
         ? io.readModelInfo(activeProvider, activeModel)
         : undefined
       const current = {
         enabled: enabledForSession,
-        blockedByGlobalOff,
+        enabledReason,
         provider: activeProvider,
         model: activeModel,
         modelInfo,
-        route: routePinned ? `${activeProvider}/${activeModel}` : global.route,
+        route: routePresent ? `${activeProvider}/${activeModel}` : '',
         strategy: strategyForSession,
         sessionSources,
         reviewEverySteps: global.reviewEverySteps,
-        finalReviewProactiveFallback: global.finalReviewProactiveFallback,
         maxEvents: global.maxEvents,
         maxEventsExplicit: global.maxEventsExplicit,
         scope: global.scope,
@@ -460,15 +454,14 @@ export function createAdvisorCommand(io) {
         contextModeExplicit: global.contextModeExplicit,
         privacyTier: global.privacyTier,
         confirmBeforeSend: global.confirmBeforeSend,
-        finalReview: global.finalReview,
-        finalReviewProactiveFallback: global.finalReviewProactiveFallback,
+        finalReview: finalReviewForSession,
+        finalReviewProactiveFallback: false,
         auditPolicy: global.auditPolicy,
         auditFamilyPolicy: global.auditFamilyPolicy,
         auditDepth: global.auditDepth,
         auditTemplate: global.auditTemplate,
-        fallbackRoute: global.fallbackRoute,
         strictPhaseContract: global.strictPhaseContract,
-        reasoningEffort: global.reasoningEffort,
+        reasoningEffort: reasoningEffortForSession,
         modelContextWindow: global.modelContextWindow,
         maxOutputTokens: global.maxOutputTokens,
         maxOutputTokensExplicit: global.maxOutputTokensExplicit,
@@ -484,13 +477,14 @@ export function createAdvisorCommand(io) {
       }
       const isDefault = !session.provider && !session.model
         && typeof session.enabled !== 'boolean' && typeof session.strategy !== 'string'
+        && typeof session.reasoningEffort !== 'string' && typeof session.finalReview !== 'boolean'
 
       if (parsed.action === 'audit' || parsed.action === 'audit-revoke' || parsed.action === 'audit-status') {
         if (typeof io.armAudit !== 'function') {
           return { kind: 'error', text: 'Advisor audit: this channel is unavailable in this host.' }
         }
         return io.armAudit({
-          config: { ...global, enabled: current.enabled, strategy: current.strategy, provider: current.provider, model: current.model },
+          config: { ...global, enabled: current.enabled, strategy: current.strategy, provider: current.provider, model: current.model, reasoningEffort: current.reasoningEffort },
           route: { enabled: current.enabled, provider: current.provider, model: current.model },
           sessionId: typeof sessionId === 'string' ? sessionId : '',
           mode: parsed.action === 'audit' ? 'mark' : parsed.action === 'audit-revoke' ? 'revoke' : 'status',
@@ -503,50 +497,109 @@ export function createAdvisorCommand(io) {
         const spec = parsed.session
         if (spec.kind === 'status') return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
         if (spec.kind === 'bad') {
-          return { kind: 'error', text: `Advisor session: ${spec.error}. Use session on|off|enabled <on|off|inherit>|inherit|strategy <mode|inherit>|model <provider/model|inherit>|reset|status.` }
+          return { kind: 'error', text: `Advisor session: ${spec.error}. Use session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status.` }
         }
         if (typeof sessionId !== 'string' || sessionId === '') {
           return { kind: 'error', text: 'Advisor session: no current session to scope this to.' }
         }
         if (spec.kind === 'reset') {
           io.resetSession(sessionId)
+          const resetProvider = globalHasRoute ? global.provider : ''
+          const resetModel = globalHasRoute ? global.model : ''
+          const resetStrategy = globalHasStrategy ? global.strategy : 'breakthrough'
+          const resetEffort = typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''
           const reset = {
             ...current,
-            enabled: globalEnabled,
-            blockedByGlobalOff: false,
-            provider: global.provider,
-            model: global.model,
-            route: global.route,
-            strategy: global.strategy,
-            sessionSources: { enabled: 'global', strategy: 'global', route: 'global' },
+            enabled: false,
+            enabledReason: 'session_not_enabled',
+            provider: resetProvider,
+            model: resetModel,
+            route: resetProvider !== '' && resetModel !== '' ? `${resetProvider}/${resetModel}` : '',
+            strategy: resetStrategy,
+            reasoningEffort: resetEffort,
+            finalReview: false,
+            sessionSources: {
+              enabled: 'default',
+              strategy: globalHasStrategy ? 'remembered' : 'default',
+              route: globalHasRoute ? 'remembered' : 'none',
+              reasoningEffort: resetEffort !== '' ? 'remembered' : 'default',
+              finalReview: 'default',
+            },
           }
           return { kind: 'success', text: renderAdvisorStatus(reset, true) }
         }
-        const patch = spec.kind === 'enabled' ? { enabled: spec.value }
+        if (spec.kind === 'enabled' && spec.value === true) {
+          if (activeProvider === '' || activeModel === '') {
+            return {
+              kind: 'error',
+              text: 'Advisor: choose an advisor model in this conversation first (`/advisor <provider>/<model>` or the chat capsule). Nothing was enabled.',
+            }
+          }
+        }
+        const patch = spec.kind === 'enabled'
+          ? {
+            enabled: spec.value,
+            ...(spec.value === true && !sessionHasRoute ? { provider: activeProvider, model: activeModel } : {}),
+            ...(spec.value === true && !sessionHasStrategy && globalHasStrategy ? { strategy: strategyForSession } : {}),
+            ...(spec.value === true && !sessionHasEffort && reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+          }
           : spec.kind === 'strategy' ? { strategy: spec.value }
-            : spec.value === undefined ? { provider: undefined, model: undefined }
-              : { provider: spec.value.provider, model: spec.value.model }
+            : spec.kind === 'reasoningEffort' ? { reasoningEffort: spec.value === null ? undefined : spec.value }
+              : spec.kind === 'finalReview' ? { finalReview: spec.value === null ? undefined : spec.value }
+                : spec.value === undefined ? { provider: undefined, model: undefined }
+                  : { provider: spec.value.provider, model: spec.value.model }
         const next = io.writeSession(sessionId, patch)
-        const nextProvider = next.provider || global.provider
-        const nextModel = next.model || global.model
-        const nextRoutePinned = typeof next.provider === 'string' || typeof next.model === 'string'
+        if (spec.kind === 'strategy') {
+          await rememberPatch({ strategy: spec.value })
+        } else if (spec.kind === 'reasoningEffort') {
+          await rememberPatch({ reasoningEffort: spec.value === null ? '' : spec.value })
+        } else if (spec.kind === 'model') {
+          await rememberPatch(spec.value === undefined
+            ? { provider: '', model: '', route: '' }
+            : { provider: spec.value.provider, model: spec.value.model, route: `${spec.value.provider}/${spec.value.model}` })
+        }
+        const nextHasRoute = typeof next.provider === 'string' && next.provider !== ''
+          && typeof next.model === 'string' && next.model !== ''
+        const nextProvider = nextHasRoute ? next.provider : (spec.kind === 'model' && spec.value === undefined ? '' : (globalHasRoute ? global.provider : ''))
+        const nextModel = nextHasRoute ? next.model : (spec.kind === 'model' && spec.value === undefined ? '' : (globalHasRoute ? global.model : ''))
+        const nextRoutePresent = nextProvider !== '' && nextModel !== ''
+        const nextEnabled = next.enabled === true
+        const nextHasStrategy = typeof next.strategy === 'string' && next.strategy !== ''
+        const nextStrategy = nextHasStrategy ? next.strategy : (globalHasStrategy ? global.strategy : 'breakthrough')
+        const nextHasEffort = typeof next.reasoningEffort === 'string' && next.reasoningEffort !== ''
+        const nextEffort = nextHasEffort
+          ? next.reasoningEffort
+          : (spec.kind === 'reasoningEffort' && spec.value === null ? '' : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''))
+        const nextHasFinalReview = typeof next.finalReview === 'boolean'
+        const nextFinalReview = nextHasFinalReview ? next.finalReview : false
         const updated = {
           ...current,
-          enabled: globalEnabled && next.enabled !== false,
-          blockedByGlobalOff: !globalEnabled && next.enabled === true,
+          enabled: nextEnabled,
+          enabledReason: nextEnabled
+            ? (nextRoutePresent ? 'enabled' : 'model_unconfigured')
+            : (next.enabled === false ? 'session_off' : 'session_not_enabled'),
           provider: nextProvider,
           model: nextModel,
-          route: nextRoutePinned ? `${nextProvider}/${nextModel}` : global.route,
-          strategy: typeof next.strategy === 'string' ? next.strategy : global.strategy,
+          route: nextRoutePresent ? `${nextProvider}/${nextModel}` : '',
+          strategy: nextStrategy,
+          reasoningEffort: nextEffort,
+          finalReview: nextFinalReview,
           sessionSources: {
-            enabled: typeof next.enabled === 'boolean' ? 'session' : 'global',
-            strategy: typeof next.strategy === 'string' ? 'session' : 'global',
-            route: nextRoutePinned ? 'session' : 'global',
+            enabled: typeof next.enabled === 'boolean' ? 'session' : 'default',
+            strategy: nextHasStrategy ? 'session' : (globalHasStrategy ? 'remembered' : 'default'),
+            route: nextHasRoute ? 'session' : (nextRoutePresent ? 'remembered' : 'none'),
+            reasoningEffort: nextHasEffort ? 'session' : (nextEffort !== '' ? 'remembered' : 'default'),
+            finalReview: nextHasFinalReview ? 'session' : 'default',
           },
         }
         const nextIsDefault = !next.provider && !next.model
           && typeof next.enabled !== 'boolean' && typeof next.strategy !== 'string'
-        return { kind: 'success', text: renderAdvisorStatus(updated, nextIsDefault) }
+          && typeof next.reasoningEffort !== 'string' && typeof next.finalReview !== 'boolean'
+        const statusText = renderAdvisorStatus(updated, nextIsDefault)
+        return {
+          kind: 'success',
+          text: spec.kind === 'enabled' && spec.value === true ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}` : statusText,
+        }
       }
       if (parsed.action === 'test') {
         if (current.provider === '' || current.model === '') {
@@ -558,7 +611,7 @@ export function createAdvisorCommand(io) {
         const result = await io.probeRoute({
           provider: current.provider,
           model: current.model,
-          reasoningEffort: global.reasoningEffort,
+          reasoningEffort: current.reasoningEffort,
         })
         if (result?.ok === true) {
           const preview = result.replyPreview ? ` · "${result.replyPreview}"` : ''
@@ -589,49 +642,82 @@ export function createAdvisorCommand(io) {
         return { kind: 'success', text: lines.join('\n') }
       }
       if (parsed.action === 'on') {
-        if (global.enabled !== true) {
-          const ok = await io.writeGlobal({ enabled: true })
-          if (!ok) return { kind: 'error', text: 'Advisor: could not write the global switch.' }
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          return { kind: 'error', text: 'Advisor: no current conversation to enable.' }
         }
-        const effectiveEnabled = session.enabled !== false
+        if (activeProvider === '' || activeModel === '') {
+          return {
+            kind: 'error',
+            text: 'Advisor: choose an advisor model in this conversation first (`/advisor <provider>/<model>` or the chat capsule). `/advisor on` did not enable anything.',
+          }
+        }
+        const next = io.writeSession(sessionId, {
+          enabled: true,
+          ...(!sessionHasRoute ? { provider: activeProvider, model: activeModel } : {}),
+          ...(!sessionHasStrategy && globalHasStrategy ? { strategy: strategyForSession } : {}),
+          ...(!sessionHasEffort && reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+        })
         return {
           kind: 'success',
           text: renderAdvisorStatus({
             ...current,
-            enabled: effectiveEnabled,
-            blockedByGlobalOff: false,
-            sessionSources: { ...sessionSources, enabled: typeof session.enabled === 'boolean' ? 'session' : 'global' },
-          }, isDefault),
+            enabled: next.enabled === true,
+            enabledReason: 'enabled',
+            strategy: typeof next.strategy === 'string' && next.strategy !== '' ? next.strategy : strategyForSession,
+            reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? next.reasoningEffort : reasoningEffortForSession,
+            sessionSources: {
+              ...sessionSources,
+              enabled: 'session',
+              strategy: typeof next.strategy === 'string' && next.strategy !== '' ? 'session' : sessionSources.strategy,
+              route: typeof next.provider === 'string' && next.provider !== '' && typeof next.model === 'string' && next.model !== '' ? 'session' : sessionSources.route,
+              reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
+            },
+          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}`,
         }
       }
       if (parsed.action === 'off') {
-        if (global.enabled === true) {
-          const ok = await io.writeGlobal({ enabled: false })
-          if (!ok) return { kind: 'error', text: 'Advisor: could not write the global switch.' }
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          return { kind: 'error', text: 'Advisor: no current conversation to disable.' }
         }
+        io.writeSession(sessionId, { enabled: false })
         return {
           kind: 'success',
           text: renderAdvisorStatus({
             ...current,
             enabled: false,
-            blockedByGlobalOff: session.enabled === true,
-            sessionSources: { ...sessionSources, enabled: typeof session.enabled === 'boolean' ? 'session' : 'global' },
-          }, isDefault),
+            enabledReason: 'session_off',
+            sessionSources: { ...sessionSources, enabled: 'session' },
+          }, false),
         }
       }
       if (parsed.action === 'reset') {
-        if (typeof sessionId === 'string') io.resetSession(sessionId)
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          return { kind: 'error', text: 'Advisor: no current conversation to reset.' }
+        }
+        io.resetSession(sessionId)
+        const resetProvider = globalHasRoute ? global.provider : ''
+        const resetModel = globalHasRoute ? global.model : ''
+        const resetStrategy = globalHasStrategy ? global.strategy : 'breakthrough'
+        const resetEffort = typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''
         return {
           kind: 'success',
           text: renderAdvisorStatus({
             ...current,
-            enabled: globalEnabled,
-            blockedByGlobalOff: false,
-            provider: global.provider,
-            model: global.model,
-            route: global.route,
-            strategy: global.strategy,
-            sessionSources: { enabled: 'global', strategy: 'global', route: 'global' },
+            enabled: false,
+            enabledReason: 'session_not_enabled',
+            provider: resetProvider,
+            model: resetModel,
+            route: resetProvider !== '' && resetModel !== '' ? `${resetProvider}/${resetModel}` : '',
+            strategy: resetStrategy,
+            reasoningEffort: resetEffort,
+            finalReview: false,
+            sessionSources: {
+              enabled: 'default',
+              strategy: globalHasStrategy ? 'remembered' : 'default',
+              route: globalHasRoute ? 'remembered' : 'none',
+              reasoningEffort: resetEffort !== '' ? 'remembered' : 'default',
+              finalReview: 'default',
+            },
           }, true),
         }
       }
@@ -642,18 +728,28 @@ export function createAdvisorCommand(io) {
         const next = io.writeSession(sessionId, {
           provider: parsed.provider,
           model: parsed.model,
-          enabled: true,
         })
+        await rememberPatch({
+          provider: parsed.provider,
+          model: parsed.model,
+          route: `${parsed.provider}/${parsed.model}`,
+        })
+        const nextEnabled = next.enabled === true
         return {
           kind: 'success',
           text: renderAdvisorStatus({
             ...current,
-            enabled: globalEnabled,
-            blockedByGlobalOff: !globalEnabled,
+            enabled: nextEnabled,
+            enabledReason: nextEnabled ? 'enabled' : (next.enabled === false ? 'session_off' : 'session_not_enabled'),
             provider: next.provider,
             model: next.model,
             route: `${next.provider}/${next.model}`,
-            sessionSources: { enabled: 'session', strategy: sessionSources.strategy, route: 'session' },
+            sessionSources: {
+              enabled: typeof next.enabled === 'boolean' ? 'session' : 'default',
+              strategy: typeof next.strategy === 'string' && next.strategy !== '' ? 'session' : sessionSources.strategy,
+              route: 'session',
+              reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
+            },
           }, false),
         }
       }

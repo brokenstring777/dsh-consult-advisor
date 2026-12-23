@@ -551,6 +551,8 @@ test('AD-07：Cordis 0.3 活跃分发中注销监听器不再执行，且 apply(
     })
     try {
       const cmd = commands.find(c => c.name === 'advisor')
+      assert.equal((await cmd.handler({ agent, rawInput: ' custom-adv/adv-model' })).kind, 'success')
+      assert.equal((await cmd.handler({ agent, rawInput: ' session on' })).kind, 'success')
       const markRes = await cmd.handler({ agent, rawInput: 'audit' })
       assert.equal(markRes.kind, 'success')
 
@@ -585,7 +587,7 @@ test('AD-07：Cordis 0.3 活跃分发中注销监听器不再执行，且 apply(
 // AD-08: syncPrompt() 独立生命周期、幂等防重注册、部分失败反向清理与兜底
 // =============================================================================
 
-test('AD-08：全局/会话开关往返 10 次与热更新下，严格同名 systemPrompt 零重注册异常、零重复、零残留', async () => {
+test('AD-08：全局 enabled 变化不影响句柄、会话开关往返与热更新下严格同名 systemPrompt 零重注册异常、零重复、零残留', async () => {
   const bus = createCordis03Bus()
   const prompt = createStrictSystemPrompt()
   const commands = []
@@ -599,107 +601,62 @@ test('AD-08：全局/会话开关往返 10 次与热更新下，严格同名 sys
   const ref = key => ({ get: () => state[key] })
   const session = { id: 's-prompt-10', header: { agentPreset: 'pilot', delegationDepth: 0, isSeeded: false } }
   const agent = { id: session.id, session, model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) } }
-
-  const settings = {
-    invalidate() {},
-    async update(_ns, patch) {
-      Object.assign(state, patch)
-      await bus.emit('loader/volatile-update', Object.keys(patch).map(k => [k]))
-    },
-  }
-
   const ctx = {
     agents: { list: () => [agent], get: id => (id === session.id ? agent : undefined) },
     tools: { include: () => () => {} },
     commands: { register(def) { commands.push(def); return () => {} } },
     systemPrompt: prompt.api,
-    get: name => (name === 'settings' ? settings : undefined),
+    get: () => undefined,
     on: bus.on,
     logger: { info() {}, warn() {}, error() {} },
   }
-
   const dispose = apply(ctx, {
-    enabled: ref('enabled'),
-    pilotPreset: 'pilot',
-    provider: ref('provider'),
-    model: ref('model'),
-    route: ref('route'),
-    strategy: ref('strategy'),
-    routeTransport: 'cli',
+    enabled: ref('enabled'), pilotPreset: 'pilot', provider: ref('provider'), model: ref('model'),
+    route: ref('route'), strategy: ref('strategy'), routeTransport: 'cli',
   })
-
   try {
-    assert.equal(prompt.stats().activeSections, 0)
-    assert.equal(prompt.stats().activeContexts, 0)
-
+    // 删除全局硬刹车后，句柄常驻；是否注入由每个会话的 activeForStep 决定。
+    assert.equal(prompt.stats().activeSections, 1)
+    assert.equal(prompt.stats().activeContexts, 1)
     const cmd = commands.find(c => c.name === 'advisor')
     assert.ok(cmd)
+    const secCalls = prompt.stats().sectionRegisterCalls
+    const ctxCalls = prompt.stats().contextRegisterCalls
 
-    // 1) 全局开关往返 10 次（含 loader/volatile-update 与 /advisor on/off 交替）
+    // 全局 enabled 在两种取值间往返，句柄始终 1/1 且不重注册。
     for (let i = 0; i < 10; i += 1) {
-      if (i % 2 === 0) {
-        state.enabled = true
-        await bus.emit('loader/volatile-update', [['enabled']])
-      } else {
-        const onRes = await cmd.handler({ agent, rawInput: 'on' })
-        assert.equal(onRes.kind, 'success')
-      }
-      assert.equal(prompt.stats().activeSections, 1, `第 ${i + 1} 轮开启后 section 应恰为 1`)
-      assert.equal(prompt.stats().activeContexts, 1, `第 ${i + 1} 轮开启后 context 应恰为 1`)
-
-      // 同状态下重复热更新事件必须严格幂等（不触发同名重注册抛错）
+      state.enabled = i % 2 === 0
+      await bus.emit('loader/volatile-update', [['enabled']])
       await bus.emit('loader/volatile-update', [['strategy']])
       await bus.emit('app-boot/config-reload')
       assert.equal(prompt.stats().activeSections, 1)
       assert.equal(prompt.stats().activeContexts, 1)
-
-      if (i % 2 === 0) {
-        state.enabled = false
-        await bus.emit('loader/volatile-update', [['enabled']])
-      } else {
-        const offRes = await cmd.handler({ agent, rawInput: 'off' })
-        assert.equal(offRes.kind, 'success')
-      }
-      assert.equal(prompt.stats().activeSections, 0, `第 ${i + 1} 轮关闭后 section 应清零`)
-      assert.equal(prompt.stats().activeContexts, 0, `第 ${i + 1} 轮关闭后 context 应清零`)
     }
+    assert.equal(prompt.stats().sectionRegisterCalls, secCalls)
+    assert.equal(prompt.stats().contextRegisterCalls, ctxCalls)
 
-    // 2) 会话覆盖往返 10 次（/advisor <provider>/<model> ↔ /advisor reset）
-    state.enabled = true
-    await bus.emit('loader/volatile-update', [['enabled']])
-    const regsBeforeSessionLoop = {
-      sec: prompt.stats().sectionRegisterCalls,
-      ctx: prompt.stats().contextRegisterCalls,
-    }
+    // 会话级开启/关闭/换模型/reset 往返：全局句柄不随之增删或重注册。
     for (let i = 0; i < 10; i += 1) {
-      const setRes = await cmd.handler({ agent, rawInput: `custom-p/model-${i}` })
-      assert.equal(setRes.kind, 'success')
-      const resetRes = await cmd.handler({ agent, rawInput: 'reset' })
-      assert.equal(resetRes.kind, 'success')
+      assert.equal((await cmd.handler({ agent, rawInput: `custom-p/model-${i}` })).kind, 'success')
+      assert.equal((await cmd.handler({ agent, rawInput: ' on' })).kind, 'success')
+      assert.equal((await cmd.handler({ agent, rawInput: ' off' })).kind, 'success')
+      assert.equal((await cmd.handler({ agent, rawInput: ' reset' })).kind, 'success')
       assert.equal(prompt.stats().activeSections, 1)
       assert.equal(prompt.stats().activeContexts, 1)
     }
-    assert.equal(prompt.stats().sectionRegisterCalls, regsBeforeSessionLoop.sec, '会话覆盖往返不得重复注册 section')
-    assert.equal(prompt.stats().contextRegisterCalls, regsBeforeSessionLoop.ctx, '会话覆盖往返不得重复注册 context')
+    assert.equal(prompt.stats().sectionRegisterCalls, secCalls, '会话往返不得重复注册 section')
+    assert.equal(prompt.stats().contextRegisterCalls, ctxCalls, '会话往返不得重复注册 context')
   } finally {
     dispose()
   }
-
-  // 卸载后彻底清零且可无冲突热重载
   assert.equal(prompt.stats().activeSections, 0)
   assert.equal(prompt.stats().activeContexts, 0)
-
   const disposeReload = apply(ctx, {
-    enabled: ref('enabled'),
-    pilotPreset: 'pilot',
-    provider: ref('provider'),
-    model: ref('model'),
-    route: ref('route'),
-    strategy: ref('strategy'),
-    routeTransport: 'cli',
+    enabled: ref('enabled'), pilotPreset: 'pilot', provider: ref('provider'), model: ref('model'),
+    route: ref('route'), strategy: ref('strategy'), routeTransport: 'cli',
   })
-  assert.equal(prompt.stats().activeSections, 1, '热重载后 section 应恰为 1')
-  assert.equal(prompt.stats().activeContexts, 1, '热重载后 context 应恰为 1')
+  assert.equal(prompt.stats().activeSections, 1)
+  assert.equal(prompt.stats().activeContexts, 1)
   disposeReload()
   assert.equal(prompt.stats().activeSections, 0)
   assert.equal(prompt.stats().activeContexts, 0)
@@ -728,15 +685,13 @@ test('AD-08：单侧注入抛错（context 失败 / section 失败 / dispose 失
       routeTransport: 'cli',
     })
     try {
-      state.enabled = true
-      // 不得抛 AggregateError
-      await bus.emit('loader/volatile-update', [['enabled']])
+      // 句柄常驻尝试在 apply 内发生：context 注入失败应反向清理刚注册的 section。
       assert.equal(prompt.stats().activeSections, 0, 'context 注入失败必须反向清理刚注册的 section，零残留')
       assert.equal(prompt.stats().activeContexts, 0)
       assert.equal(prompt.stats().sectionDisposeCalls, 1, '反向清理必须真实调用 section disposer')
       assert.ok(warnings.length >= 1)
 
-      // 故障恢复后再次刷新 → 两条同时干净注册，无重复、无冲突
+    // 故障恢复后再次刷新 → 两条同时干净注册，无重复、无冲突
       await bus.emit('loader/volatile-update', [['enabled']])
       assert.equal(prompt.stats().activeSections, 1)
       assert.equal(prompt.stats().activeContexts, 1)

@@ -105,7 +105,7 @@ export const Config = z.object({
     .description({ zh: '隐私档位：发送窗口内对话与工具输出，或只发送对话文字（工具结果与图片不出本机）。', en: 'Privacy tier: send bounded conversation with tool outputs, or text-only summary without tool results.' }),
   /** 发送前是否弹出确认预览卡；关闭后进入静默外发模式（仅 /advisor audit 仍保留逐包确认）。 */
   confirmBeforeSend: z.boolean().default(true).volatile()
-    .description({ zh: '外发前确认：开启时每次外发先弹预览确认卡；关闭后进入静默外发（含备用路由整包重发）。', en: 'Confirm before sending: show a preview card before each outbound send; turning off enables silent sending (including fallback retries).' }),
+    .description({ zh: '外发前确认：开启时每次外发先弹预览确认卡；关闭后进入静默外发。', en: 'Confirm before sending: show a preview card before each outbound send; turning off enables silent sending.' }),
   /** 图片外发总闸门：关掉就完全不外发图片。 */
   outboundImagesEnabled: z.boolean().default(true).volatile()
     .description({ zh: '外发图片：关掉就完全不把图片发给顾问。', en: 'Send images: turn off to never send images to the advisor.' }),
@@ -121,15 +121,6 @@ export const Config = z.object({
   /** 正文命中高置信凭据时的动作：mask 原地打码；block 整包拦截。 */
   secretPolicy: z.string().default('mask').volatile()
     .description({ zh: '凭据处理：命中密钥时打码继续，或整包拦截不发。', en: 'Secret handling: mask and continue, or block the whole request.' }),
-  /**
-   * 降级路由（`provider/model`）：主路由遇到限流 / 5xx / 路由不可用时，
-   * 换这条**用户显式配置**的路由再试一次；留空表示不降级，只报失败。
-   *
-   * 这是失败路径上的「换一条路由」，与 #9 的 `gates.fallback`（顾问未按格式输出
-   * → 保守打回）无关：两者不共用字段、不共用判定路径。
-   */
-  fallbackRoute: z.string().default('').volatile()
-    .description({ zh: '降级路由：主路由限流或出错时换这条路由重试一次（留空则不降级）。', en: 'Fallback route: retry once on this route when the main one is rate-limited or fails (empty disables it).' }),
   /** 上下文覆盖策略：economy 经济 / smart 智能 / complete 完整。 */
   contextStrategy: z.string().default('smart').volatile()
     .description({ zh: '上下文策略：经济 / 智能 / 完整三档，决定证据覆盖的积极程度。', en: 'Context strategy: economy / smart / complete evidence coverage.' }),
@@ -188,13 +179,29 @@ export function apply(ctx, rawConfig) {
   // 会话级作用域：enabled/strategy/provider/model 稀疏覆盖；缺省字段继承全局。
   const advisorState = createAdvisorState()
   let sessionProjectionHandle = null
+  // 迁移期间采用 fail-closed：每次 hydrate 都检查。只要投影给出 enabled=true 却缺少新版持久化
+  // 迁移标记，且本进程未显式开启过该对话，就一律拦截，避免首次 hydrate 恰好是关闭态时旧
+  // enabled=true 在后续折叠中被静默放行。只有本对话显式 enabled:true 重新开启才解除。
+  const explicitlyEnabledSessions = new Set()
+  // 命令处理器同步写入覆盖时，本次 command/done 尚未提交，会话投影仍是旧状态。
+  // 这段时间里禁止 hydrate 用旧投影回写内存，否则会吞掉刚写入的 enabled/strategy/route
+  // 或把 reset 掉的旧覆盖复活；提交后的 session/event 会正常回灌并校正。
+  const commandWriteInFlight = new Set()
   const hydrateSessionFromProjection = session => {
     if (sessionProjectionHandle === null || !session || typeof session !== 'object') return
     const sessionId = session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
+    if (commandWriteInFlight.has(sessionId)) return
     try {
       const state = sessionProjectionHandle.stateOf(session)
-      if (state !== undefined) advisorState.replace(sessionId, overrideFromProjectionState(state))
+      if (state !== undefined) {
+        const restored = overrideFromProjectionState(state)
+        const policyMigrated = state?.migrated === 3
+        if (restored.enabled === true && !policyMigrated && !explicitlyEnabledSessions.has(sessionId)) {
+          delete restored.enabled
+        }
+        advisorState.replace(sessionId, restored)
+      }
     } catch {
       // 投影不可读时保持内存覆盖；旧宿主或不支持投影的会话仍可本次运行使用。
     }
@@ -250,40 +257,51 @@ export function apply(ctx, rawConfig) {
       provider: pendingRouteOverride.provider,
       model: pendingRouteOverride.model,
     }
-    const problems = res.problems.filter(
-      problem => problem !== 'enabled=true 时必须配置 provider' && problem !== 'enabled=true 时必须配置 model',
-    )
-    if (merged.enabled) {
-      if (merged.provider === '') problems.push('enabled=true 时必须配置 provider')
-      if (merged.model === '') problems.push('enabled=true 时必须配置 model')
-    }
+    const problems = [...res.problems]
     return { ok: problems.length === 0, config: merged, problems }
   }
 
   /**
-   * 某会话的有效配置：会话覆盖逐字段优先于全局，其余字段实时继承全局。
-   * provider/model 的旧会话覆盖继续生效；sessionScopeRevision 进入派发指纹。
+   * 某会话的有效配置：
+   * - enabled 只看本对话开关；全局 enabled 不再是硬刹车，也不自动开启新对话；
+   * - provider/model、strategy 与 reasoningEffort 优先认本对话选择，未设置时预填上次记住的选择（全局配置）；
+   * - 记住只做预填：未在本对话开启时 live() 仍为 false，零派发；
+   * - finalReview 只看本对话开关，全局旧值不随会话开启静默生效；
+   * - 其余非触发类配置（隐私/预算等）继续读全局。
    */
   const effectiveConfig = sessionId => {
     const base = current().config
     const override = advisorState.get(sessionId)
     const hasEnabled = typeof override.enabled === 'boolean'
+    const hasFinalReview = typeof override.finalReview === 'boolean'
     const hasStrategy = typeof override.strategy === 'string' && STRATEGIES.includes(override.strategy)
-    const hasRoute = typeof override.provider === 'string' || typeof override.model === 'string'
-    if (!hasEnabled && !hasStrategy && !hasRoute) return base
-    const provider = override.provider || base.provider
-    const model = override.model || base.model
-    // 全局总开关作为硬刹车：全局关闭时，任何会话覆盖都不得开启外发。
-    const enabled = base.enabled === true && override.enabled !== false
+    const hasReasoningEffort = typeof override.reasoningEffort === 'string' && override.reasoningEffort !== ''
+    const hasSessionRoute = typeof override.provider === 'string' && override.provider !== ''
+      && typeof override.model === 'string' && override.model !== ''
+    const baseStrategy = STRATEGIES.includes(base.strategy) ? base.strategy : 'breakthrough'
+    const provider = hasSessionRoute ? override.provider : (typeof base.provider === 'string' ? base.provider : '')
+    const model = hasSessionRoute ? override.model : (typeof base.model === 'string' ? base.model : '')
+    const enabled = override.enabled === true
+    const finalReview = hasFinalReview ? override.finalReview : false
+    const enabledReason = enabled
+      ? (provider !== '' && model !== '' ? 'enabled' : 'model_unconfigured')
+      : (override.enabled === false ? 'session_off' : 'session_not_enabled')
+    const strategy = hasStrategy ? override.strategy : baseStrategy
     return {
       ...base,
       enabled,
-      strategy: hasStrategy ? override.strategy : base.strategy,
+      enabledReason,
+      strategy,
+      finalReview,
+      finalReviewProactiveFallback: false,
       provider,
       model,
-      route: provider !== '' && model !== '' ? `${provider}/${model}` : base.route,
-      sessionScopeOrigin: 'session',
-      sessionScopeRevision: advisorState.revisionOf(sessionId),
+      route: provider !== '' && model !== '' ? `${provider}/${model}` : '',
+      reasoningEffort: hasReasoningEffort ? override.reasoningEffort : base.reasoningEffort,
+      ...(hasEnabled || hasFinalReview || hasStrategy || hasSessionRoute || hasReasoningEffort ? {
+        sessionScopeOrigin: 'session',
+        sessionScopeRevision: advisorState.revisionOf(sessionId),
+      } : {}),
     }
   }
 
@@ -305,9 +323,20 @@ export function apply(ctx, rawConfig) {
     const config = effectiveConfig(sessionId)
     return {
       enabled: config.enabled,
+      enabledReason: config.enabledReason,
       provider: config.provider,
       model: config.model,
     }
+  }
+
+  /**
+   * 提示词句柄注册只要求全局配置本身有效；启用、模型、策略与触发均由每个会话的 activeForStep 判定，
+   * 不再读取全局 enabled 作为硬刹车。
+   */
+  const globalReady = () => {
+    const result = current()
+    const config = result.config
+    return result.ok
   }
 
   /**
@@ -443,7 +472,7 @@ export function apply(ctx, rawConfig) {
   // 幂等防重注册、单侧注入抛错自动反向清理并兜底吞错（AD-08）。
   const promptLifecycle = createPromptLifecycle({
     ctx,
-    isWanted: () => live(undefined),
+    isWanted: globalReady,
     buildSection: () => ({
       // 放到所有内建与部署后缀（DEPLOYMENT_PERSONA_SUFFIX=10200）之后，
       // 这样开关 `/advisor` 只会改动系统提示尾部，不击穿前缀缓存。
@@ -553,16 +582,32 @@ export function apply(ctx, rawConfig) {
       readRecentTurnStats: () => insights.recentTurnStats?.(),
       readAuditStatus: sessionId => auditState.statusOf?.(sessionId),
       writeSession: (sessionId, patch) => {
-        const next = advisorState.set(sessionId, patch)
-        syncPrompt()
-        toolVisibility.refreshSession(sessionId)
-        return next
+        // 只有本对话在升级后的显式重新开启（enabled:true，由 /advisor on 或胶囊触发，
+        // 响应带持久化迁移标记）才受信任；/advisor none|off 关闭会撤销本进程信任，
+        // 旧投影的 enabled=true 仍会在每次 hydrate 被拦截。
+        if (patch?.enabled === true) explicitlyEnabledSessions.add(sessionId)
+        else if (Object.hasOwn(patch ?? {}, 'enabled')) explicitlyEnabledSessions.delete(sessionId)
+        commandWriteInFlight.add(sessionId)
+        try {
+          const next = advisorState.set(sessionId, patch)
+          syncPrompt()
+          toolVisibility.refreshSession(sessionId)
+          return next
+        } finally {
+          commandWriteInFlight.delete(sessionId)
+        }
       },
       resetSession: sessionId => {
-        const next = advisorState.reset(sessionId)
-        syncPrompt()
-        toolVisibility.refreshSession(sessionId)
-        return next
+        explicitlyEnabledSessions.delete(sessionId)
+        commandWriteInFlight.add(sessionId)
+        try {
+          const next = advisorState.reset(sessionId)
+          syncPrompt()
+          toolVisibility.refreshSession(sessionId)
+          return next
+        } finally {
+          commandWriteInFlight.delete(sessionId)
+        }
       },
       readCatalog,
       readModelInfo: (provider, model) => {
@@ -584,6 +629,21 @@ export function apply(ctx, rawConfig) {
         })
       },
       writeGlobal,
+      rememberSelection: async (patch, sessionId) => {
+        if (!patch || typeof patch !== 'object') return false
+        const allowed = {}
+        for (const key of ['provider', 'model', 'route', 'reasoningEffort', 'strategy']) {
+          if (Object.hasOwn(patch, key)) allowed[key] = patch[key]
+        }
+        if (Object.keys(allowed).length === 0) return false
+        const hasSid = typeof sessionId === 'string' && sessionId !== ''
+        if (hasSid) commandWriteInFlight.add(sessionId)
+        try {
+          return await writeGlobal(allowed)
+        } finally {
+          if (hasSid) commandWriteInFlight.delete(sessionId)
+        }
+      },
       armAudit: input => armAudit({
         config: input.config,
         route: input.route,
@@ -597,6 +657,16 @@ export function apply(ctx, rawConfig) {
   // 设置页「测试应答」按钮与「本次运行统计」走的宿主 HTTP 端点（仅在有 webServer 时挂载）。
   const disposeProbeRoute = registerProbeRoute(ctx, () => current().config, {
     budgetCheck: () => runtime.budgetCheck?.(''),
+    readSessionConfig: sessionId => {
+      try {
+        const agent = ctx.agents.get(sessionId)
+        if (!agent || !agent.session) return undefined
+        hydrateSessionFromProjection(agent.session)
+        return effectiveConfig(sessionId)
+      } catch {
+        return undefined
+      }
+    },
   })
   const disposeStatsRoute = registerStatsRoute(ctx, runtime, {
     auditSummary: () => auditState.registrationSummary?.(),

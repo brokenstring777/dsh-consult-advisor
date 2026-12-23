@@ -2,7 +2,7 @@
  * CA-03：配置 A/B/C 离线重放的回归。
  *
  * 这里只钉住三条「换版本时必须仍然成立」的结构事实：
- *   1. 同一材料、同一模型下，A/B 的输出上限来源必须不同（A 是旧显式 2048，B 是自动预算）；
+ *   1. 同一材料、同一模型下，A 仍下发旧显式 2048，B/C 不下发 maxTokens（model_default）；
  *   2. 解除旧约束会**减少**小窗口模型的输入预算（输出预留变大），这是取舍而不是纯收益；
  *   3. 重放是确定性的：同一 seed 两次跑出同一批数字。
  */
@@ -16,24 +16,25 @@ const SHORT = FIXTURES.find(fixture => fixture.id === 'short-control')
 const GEMINI = MODELS['antigravity/gemini-4-neon']
 const SMALL = MODELS['provider/medium-32k']
 
-test('重放：同一材料下 A 走旧显式 2048，B/C 走自动输出预算', () => {
+test('重放：同一材料下 A 走旧显式 2048，B/C 不下发 maxTokens、使用模型默认', () => {
   const session = makeSession(SHORT.spec)
   const a = replay(session, ARMS.A, GEMINI)
   const b = replay(session, ARMS.B, GEMINI)
   assert.equal(a.maxOutputTokens, 2048)
   assert.equal(a.maxOutputTokensSource, 'legacy_persisted_2048')
-  assert.ok(b.maxOutputTokens > a.maxOutputTokens, `B 的输出上限应更高，实际 ${b.maxOutputTokens}`)
-  assert.notEqual(b.maxOutputTokensSource, 'legacy_persisted_2048')
+  assert.equal(b.maxOutputTokens, undefined, 'B 不得再推算或下发 maxTokens')
+  assert.equal(b.maxOutputTokensSource, 'model_default')
   // 小窗口下旧 6000 显式输入上限不会把输出钳到 6000 以下以外的意外值。
   assert.equal(a.payloadBytes, b.payloadBytes, '短会话装得下时外发内容必须完全一致')
 })
 
-test('重放：解除旧约束在小窗口模型上少装输入（输出预留变大），是取舍不是纯收益', () => {
+test('重放：未下发 maxTokens 时本地按 4096 预占输出预算，小窗口可用输入少于旧显式 2048，是取舍不是纯收益', () => {
   const session = makeSession(FIXTURES.find(fixture => fixture.id === 'mid-1200').spec)
   const a = replay(session, ARMS.A, SMALL)
   const b = replay(session, ARMS.B, SMALL)
   assert.equal(a.maxOutputTokens, 2048)
-  assert.equal(b.maxOutputTokens, 4096)
+  assert.equal(b.maxOutputTokens, undefined)
+  assert.equal(b.maxOutputTokensSource, 'model_default')
   assert.ok(a.effectiveConversationBytes > b.effectiveConversationBytes, 'A 的输出预留更小，因此可用输入字节更多')
   assert.ok(a.payloadBytes > b.payloadBytes, 'A 的实际外发字节应更大')
   assert.equal(a.coverageStatus, 'partial')

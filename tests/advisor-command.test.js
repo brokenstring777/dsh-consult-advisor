@@ -31,9 +31,9 @@ function harness(initial = GLOBAL) {
 }
 
 test('解析 /advisor 的各种参数', () => {
-  // MiniMax 口径：裸 `/advisor` 就是开开关，不是只读查看。
-  assert.deepEqual(parseAdvisorCommand(''), { action: 'on' })
-  assert.deepEqual(parseAdvisorCommand('   '), { action: 'on' })
+  // 裸 /advisor 只读查看本对话状态；on/off 只作用于本对话。
+  assert.deepEqual(parseAdvisorCommand(''), { action: 'status' })
+  assert.deepEqual(parseAdvisorCommand('   '), { action: 'status' })
   assert.deepEqual(parseAdvisorCommand(' off '), { action: 'off' })
   assert.deepEqual(parseAdvisorCommand('ON'), { action: 'on' })
   assert.deepEqual(parseAdvisorCommand('none'), { action: 'off' })
@@ -66,44 +66,54 @@ test('无 sessionId 时不给覆盖，也不崩', () => {
   assert.deepEqual(state.get(undefined), {})
 })
 
-test('/advisor off 写全局开关，on 写回', async () => {
-  const { command, writes, global } = harness()
-  const off = await command.handler({ ...session('s1'), rawInput: ' off' })
-  assert.equal(off.kind, 'success')
-  assert.equal(global.enabled, false)
-  assert.deepEqual(writes, [{ enabled: false }])
+test('/advisor on|off 只作用于本对话，无记住模型时 on 须先选模型，其他对话不受影响', async () => {
+  const { command: emptyCmd, state: emptyState, writes: emptyWrites } = harness({ ...GLOBAL, enabled: false, provider: '', model: '' })
+  const noModel = await emptyCmd.handler({ ...session('s1'), rawInput: ' on' })
+  assert.equal(noModel.kind, 'error')
+  assert.match(noModel.text, /choose an advisor model in this conversation first/)
+  assert.deepEqual(emptyState.get('s1'), {}, '无记住模型且未选模型时 on 不得开启')
+  assert.deepEqual(emptyWrites, [], '不得写全局配置')
 
+  const { command, state, writes, global } = harness({ ...GLOBAL, enabled: false })
+  await command.handler({ ...session('s1'), rawInput: ' custom-claude/claude-sonnet-5-5' })
+  assert.deepEqual(state.get('s1'), { provider: 'custom-claude', model: 'claude-sonnet-5-5' })
   const on = await command.handler({ ...session('s1'), rawInput: ' on' })
   assert.equal(on.kind, 'success')
-  assert.equal(global.enabled, true)
+  assert.equal(state.get('s1').enabled, true)
+  assert.equal(state.get('s2').enabled, undefined, '其他对话不被开启')
+  const active = await command.handler({ ...session('s1'), rawInput: ' status' })
+  assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this conversation\)/)
+  const off = await command.handler({ ...session('s1'), rawInput: ' off' })
+  assert.equal(off.kind, 'success')
+  assert.equal(state.get('s1').enabled, false)
+  assert.equal(global.enabled, false)
+  assert.deepEqual(writes, [])
 })
 
-test('/advisor 不带参数 = 打开开关（与设置页同一个开关）', async () => {
-  const { command, global } = harness({ ...GLOBAL, enabled: false })
+test('裸 /advisor 只报本对话状态，不改会话也不改全局', async () => {
+  const { command, state, global, writes } = harness({ ...GLOBAL, enabled: true })
   const shown = await command.handler({ ...session('s1'), rawInput: '' })
   assert.equal(shown.kind, 'success')
+  assert.match(shown.text, /Advisor: off for this conversation/)
+  assert.deepEqual(state.get('s1'), {})
   assert.equal(global.enabled, true)
-  assert.ok(shown.text.includes('antigravity/gemini-4-hydrogen-medium'))
-  assert.ok(shown.text.includes('from settings'))
+  assert.deepEqual(writes, [])
 })
 
-test('/advisor provider/model 给本会话换模型并只记会话偏好，不污染全局且受全局硬刹车约束', async () => {
+test('/advisor provider/model 只记本对话模型；全局开关关闭不拦截本对话手动开启', async () => {
   const { command, state, global, writes } = harness({ ...GLOBAL, enabled: false })
   const result = await command.handler({ ...session('s1'), rawInput: ' custom-claude/claude-sonnet-5-5' })
   assert.equal(result.kind, 'success')
   assert.ok(result.text.includes('custom-claude/claude-sonnet-5-5'))
-  assert.match(result.text, /blocked by global/)
-  assert.deepEqual(state.get('s1'), { provider: 'custom-claude', model: 'claude-sonnet-5-5', enabled: true })
-  assert.equal(global.enabled, false, '本会话开/换模型不得改写全局开关')
+  assert.deepEqual(state.get('s1'), { provider: 'custom-claude', model: 'claude-sonnet-5-5' }, '选模型只保存配置，不隐式开启')
+  assert.equal(global.enabled, false)
   assert.deepEqual(writes, [])
 
-  // 全局打开后本会话固定模型立即生效；随后全局关闭作为硬刹车再次阻断。
-  await command.handler({ ...session('s1'), rawInput: ' on' })
+  const on = await command.handler({ ...session('s1'), rawInput: ' on' })
+  assert.equal(on.kind, 'success')
   const active = await command.handler({ ...session('s1'), rawInput: ' status' })
-  assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this session\)/)
-  const braked = await command.handler({ ...session('s1'), rawInput: ' off' })
-  assert.match(braked.text, /Advisor: off \(blocked by global switch/)
-  assert.match(braked.text, /enabled=off \(blocked by global; session=on\)/)
+  assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this conversation\)/)
+  assert.match(active.text, /Session scope: enabled=on \(session\) · strategy=breakthrough \(default\)/)
 })
 
 test('/advisor status 只读，不改任何状态', async () => {
@@ -111,31 +121,18 @@ test('/advisor status 只读，不改任何状态', async () => {
   state.set('s1', { provider: 'p', model: 'm' })
   const shown = await command.handler({ ...session('s1'), rawInput: ' status' })
   assert.ok(shown.text.includes('p/m'))
-  assert.ok(shown.text.includes('this session'))
+  assert.ok(shown.text.includes('this conversation'))
   assert.deepEqual(writes, [])
   assert.equal(global.enabled, true)
 })
 
-test('/advisor reset 清掉会话覆盖，回到全局配置', async () => {
+test('/advisor reset 清掉会话覆盖，回到默认关闭与默认会诊策略', async () => {
   const { command, state } = harness()
-  state.set('s1', { provider: 'x', model: 'y' })
+  state.set('s1', { provider: 'x', model: 'y', enabled: true })
   const result = await command.handler({ ...session('s1'), rawInput: ' reset' })
   assert.deepEqual(state.get('s1'), {})
-  assert.ok(result.text.includes('from settings'))
-  assert.ok(result.text.includes('antigravity/gemini-4-hydrogen-medium'))
-})
-
-test('写全局开关失败时报错，不谎报成功', async () => {
-  const state = createAdvisorState()
-  const command = createAdvisorCommand({
-    readConfig: () => ({ ...GLOBAL, enabled: false }),
-    readSession: id => state.get(id),
-    writeSession: (id, patch) => state.set(id, patch),
-    resetSession: id => state.reset(id),
-    writeGlobal: async () => false,
-  })
-  const result = await command.handler({ ...session('s1'), rawInput: ' on' })
-  assert.equal(result.kind, 'error')
+  assert.match(result.text, /Advisor: off for this conversation/)
+  assert.match(result.text, /strategy=breakthrough \(default\)/)
 })
 
 test('无法识别的参数报错而不是静默忽略', async () => {
@@ -147,7 +144,7 @@ test('无法识别的参数报错而不是静默忽略', async () => {
 
 test('renderAdvisorStatus 关闭时给出一句提示', () => {
   assert.ok(renderAdvisorStatus({ ...GLOBAL, enabled: false }).includes('off'))
-  assert.ok(renderAdvisorStatus({ enabled: true, provider: '', model: '' }).includes('no advisor model'))
+  assert.ok(renderAdvisorStatus({ enabled: true, provider: '', model: '' }).includes('No advisor model is configured for this conversation'))
 })
 
 test('/advisor models 列出宿主当前支持的模型', async () => {
@@ -190,15 +187,15 @@ test('/advisor models 在空目录时给出明确错误', async () => {
   assert.ok(result.text.includes('empty catalog'))
 })
 
-test('renderAdvisorStatus 在显式 maxOutputTokens 低于推理动态目标时给出明确提示', () => {
+test('renderAdvisorStatus 区分显式 maxOutputTokens 与模型默认，并展示宿主 prepareCall 实际生效 maxTokens', () => {
   const capped = renderAdvisorStatus({
     ...GLOBAL,
     reasoningEffort: 'high',
     maxOutputTokens: 8192,
     maxOutputTokensExplicit: true,
   })
-  assert.ok(capped.includes('maxOut=8192 (explicit_config; explicit cap below dynamic target 16384'), capped)
-  assert.ok(capped.includes('raise or remove maxOutputTokens'), capped)
+  assert.ok(capped.includes('maxOut=8192 (plugin sends explicit maxTokens; explicit_config)'), capped)
+  assert.ok(!capped.includes('dynamic target'), capped)
 
   const legacy = renderAdvisorStatus({
     ...GLOBAL,
@@ -206,7 +203,7 @@ test('renderAdvisorStatus 在显式 maxOutputTokens 低于推理动态目标时�
     maxOutputTokens: 2048,
     maxOutputTokensExplicit: true,
   })
-  assert.ok(legacy.includes('maxOut=2048 (legacy_persisted_2048; legacy persisted cap (dynamic target 16384)'), legacy)
+  assert.ok(legacy.includes('maxOut=2048 (plugin sends explicit maxTokens; legacy_persisted_2048)'), legacy)
   assert.ok(legacy.includes('remove maxOutputTokens'), legacy)
 
   const sufficient = renderAdvisorStatus({
@@ -215,6 +212,16 @@ test('renderAdvisorStatus 在显式 maxOutputTokens 低于推理动态目标时�
     maxOutputTokens: 16384,
     maxOutputTokensExplicit: true,
   })
-  assert.ok(sufficient.includes('maxOut=16384 (explicit_config; config baseline'), sufficient)
-  assert.ok(!sufficient.includes('explicit cap below dynamic target'), sufficient)
+  assert.ok(sufficient.includes('maxOut=16384 (plugin sends explicit maxTokens; explicit_config)'), sufficient)
+  const unset = renderAdvisorStatus({ ...GLOBAL, maxOutputTokens: 4096, maxOutputTokensExplicit: false })
+  assert.ok(unset.includes('maxOut=plugin-unset (model_default; plugin does not send maxTokens)'), unset)
+  assert.ok(unset.includes('hostMaxOut=not reported yet'), unset)
+  assert.ok(!unset.includes('无上限') && !unset.includes('Output is unlimited'), unset)
+  const hosted = renderAdvisorStatus({
+    ...GLOBAL,
+    maxOutputTokens: 4096,
+    maxOutputTokensExplicit: false,
+    runtimeStatus: { lastOutputDispatch: { maxOutputTokensSource: 'model_default', hostMaxTokens: 128000, hostMaxTokensSource: 'host_default' } },
+  })
+  assert.ok(hosted.includes('hostMaxOut=128000 (host_default; last dispatch)'), hosted)
 })

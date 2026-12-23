@@ -1,7 +1,7 @@
 // GENERATED FILE — DO NOT EDIT DIRECTLY.
 // Edit modules in client-src/ and run `npm run build:client`.
 //
-// consult-advisor 的浏览器半边：设置页「顾问」小节 + 对话框底部「顾问」胶囊与悬浮控制面板。
+// consult-advisor 的浏览器半边：精简设置页「顾问」小节（四项全局高级配置）+ 对话框底部「顾问」胶囊。
 // 零外部打包依赖，手写 lazy-CJS bundle（window.__ModuleLoader__.load），只 require('react')。
 window.__ModuleLoader__.load({
   id: 'dsh-consult-advisor',
@@ -18,18 +18,22 @@ window.__ModuleLoader__.load({
         title: '顾问',
         description: '把两个不同的模型组成「主力 + 顾问」搭档。支持节点把关、疑难会诊与定时巡检三种模式；顾问只给建议，不改文件、不跑命令。',
         enabled: '启用顾问',
-        enabledHint: '关闭后暂停顾问，上次选择的顾问模型与推理强度会自动保留，重新打开即恢复。',
-        enabledHintNeedModel: '尚未选择顾问模型。请先点下方「选择模型」；选好后会自动开启顾问。',
+        enabledHint: '全局关闭会暂停所有对话的顾问外发（硬刹车）。每个新对话仍需在本对话内单独配置模型并启用。',
+        enabledHintNeedModel: '先选择顾问模型；选择模型后开启',
+        reenableHint: '该对话来自旧版升级，已按失败关闭暂停派发；请在本对话重新开启一次顾问。',
         model: '顾问模型',
-        modelHint: '不设默认模型，请选择与主模型不同的模型；同一路由会自动跳过、不调用顾问。选择会被记住。',
+        modelHint: '不设默认顾问，也不跨对话继承模型；每个新对话必须在本对话内单独配置顾问模型。请选择与主模型不同的模型；同一路由会自动跳过。',
         pickModel: '选择模型',
         changeModel: '更换模型',
         collapsePicker: '收起列表',
-        lastRemembered: '已关闭（记住上次：',
+        lastRemembered: '已关闭（全局模型配置：',
         lastRememberedEnd: '）',
         effort: '推理强度',
         effortHint: '仅作用于顾问模型；留空表示用该适配器的默认档位。',
         effortDefault: '默认',
+        thinkingDepth: '思考深度',
+        thinkingDepthHint: '仅作用于本对话的顾问；默认档位继承全局或适配器默认。',
+        thinkingDepthUnavailable: '该模型未声明可用的思考深度档位。',
         clearModel: '清除',
         testBtn: '测试应答',
         testingBtn: '测试中…',
@@ -40,13 +44,13 @@ window.__ModuleLoader__.load({
         strategy: '协作模式',
         strategyMinimax: '节点把关',
         strategyMinimaxShort: '把关',
-        strategyMinimaxHint: '对齐 MiniMax Code 经典节奏：动手前、卡住、换方向、交付前四个节点介入，顾问输出约 300 词精炼三段复核。',
+        strategyMinimaxHint: '关键节点复核',
         strategyBreakthrough: '疑难会诊',
         strategyBreakthroughShort: '会诊',
-        strategyBreakthroughHint: '常规直出任务尽量少打扰，遇到难题、关键决策、证据冲突或连续失败时请顾问会诊；适用编程、论文、PPT、方案取舍等常见多步任务，允许给出推导、结构与关键改法。',
+        strategyBreakthroughHint: '遇难题请顾问',
         strategyProactive: '定时巡检',
         strategyProactiveShort: '巡检',
-        strategyProactiveHint: '对齐 MiniMax Code v3.1.22 主动巡检模式：不交由主模型自主调用，由运行时每隔固定步数自动请顾问审阅进展并注入建议。',
+        strategyProactiveHint: '定时巡查',
         reviewEverySteps: '巡检间隔',
         reviewEveryStepsHint: '每隔多少步自动请顾问巡检一次（默认 10 步，可填 1–100）。',
         finalReview: '收尾复核',
@@ -193,24 +197,25 @@ window.__ModuleLoader__.load({
         sessionOff: '本对话关',
         sessionInherit: '跟随全局',
         sessionStrategyLabel: '本对话策略',
-        sessionModelLabel: '本对话顾问模型',
+        sessionModelLabel: '顾问模型',
         sessionPickModel: '固定模型…',
-        sessionInheritModel: '恢复全局模型',
+        sessionInheritModel: '清除本对话模型',
         sessionReset: '全部恢复跟随全局',
         sessionUnavailable: '当前未识别到会话，无法设置本对话覆盖。',
-        capsuleGlobalHint: '以下为全局默认；本对话的覆盖见上方「本对话」，已覆盖的字段不会被这里的改动改变。',
+        capsuleGlobalHint: '以下为全局设置；顾问模型不跨对话继承，每个新对话须在本对话内单独配置。',
         capsuleSessionPausedShort: '本对话已关',
         capsuleStatusOn: '已开启',
         capsuleStatusSessionOff: '本对话已关',
         capsuleStatusGlobalOff: '全局已关闭',
         capsuleStatusNoModel: '未选模型',
+        capsuleStatusReenable: '迁移待重开',
         capsuleTabSession: '本对话',
-        capsuleTabGlobal: '全局默认',
-        sessionEffectiveAllDefault: '当前生效 · 使用全局默认',
+        capsuleTabGlobal: '全局设置',
+        sessionEffectiveAllDefault: '本对话生效 · 使用全局设置（模型须本对话配置）',
         sessionEffectiveCustomCount: '当前生效 · {n} 项仅本对话',
-        sessionEffectivePausedTitle: '已暂停 · 仅本对话',
-        sessionEnableToggleLabel: '本对话启用',
-        sessionPausedOnlyHint: '仅暂停本对话，其他对话不受影响',
+        sessionEffectivePausedTitle: '本对话未启用',
+        sessionEnableToggleLabel: '启用顾问',
+        sessionPausedOnlyHint: '默认关闭；打开后仅在本对话启用',
         sessionCustomizeToggle: '单独调整本对话策略或模型',
         sessionSourceDefaultTag: '默认',
         sessionSourceLocalTag: '仅本对话',
@@ -225,7 +230,7 @@ window.__ModuleLoader__.load({
         sessionGoGlobalBtn: '去「全局默认」→',
         globalScopeIntro: '修改此处将作为默认，作用于所有未单独设置的对话。',
         globalSwitchLabel: '全局总开关',
-        globalModelLabel: '默认顾问模型',
+        globalModelLabel: '全局顾问模型（不跨对话继承）',
         globalStrategyLabel: '默认协作模式',
         globalCrossScopeModelHint: '本对话已单独设为「{value}」，修改此处不会影响本对话。',
         globalCrossScopeStrategyHint: '本对话已单独设为「{value}」，修改此处不会影响本对话。',
@@ -233,7 +238,7 @@ window.__ModuleLoader__.load({
         globalMoreSummary: '推理强度 · 生效范围 · 收尾复核',
         globalOpenFullSettings: '打开完整设置（隐私、脱敏、预算）↗',
         globalFullSettingsFallback: '隐私、脱敏与预算请在左侧「设置 → 顾问」中调整。',
-        globalPickModelTitle: '选择默认顾问模型',
+        globalPickModelTitle: '选择全局顾问模型（不跨对话继承）',
         sessionPickModelTitle: '选择本对话顾问模型',
         capsuleOverrideDotAria: '本对话有自定义覆盖',
         sessionRetainedEnabledOn: '启停=开',
@@ -243,6 +248,7 @@ window.__ModuleLoader__.load({
         capsuleAriaOn: '顾问已开启，点击打开设置面板',
         capsuleAriaOff: '顾问未开启，点击打开设置面板',
         capsuleAriaNoModel: '顾问已开启但未选择模型，点击选择模型',
+        capsuleAriaReenable: '顾问迁移待重开，点击打开设置面板',
         capsuleModelPlaceholder: '尚未选择顾问模型',
         capsuleChange: '更换',
         capsulePick: '选择模型',
@@ -260,7 +266,7 @@ window.__ModuleLoader__.load({
         capsuleBudgetStopped: '已达预算上限',
         capsuleClose: '关闭面板',
         heroReadyPrefix: '顾问已就绪 · ',
-        heroPausedPrefix: '已暂停（记住上次：',
+        heroPausedPrefix: '已暂停（全局模型配置：',
         heroPausedSuffix: '）',
         heroNoModel: '已开启 · 请先选择顾问模型',
         heroOff: '未开启 · 可随时点右侧开关启用',
@@ -286,7 +292,7 @@ window.__ModuleLoader__.load({
         budgetTokensDay: '每日 Token',
         budgetTokensHint: '按顾问累计 Token 设上限，留空或 0 表示不限；同样只在单个 DSH 进程内协调。普通用户通常只需设置调用次数。',
         advancedTitle: '高级选项（通常无需修改）',
-        advancedHint: '独立复核、备用路由、上下文覆盖、图片上限与 Token 预算。默认值适合多数使用；改动写入全局默认，本对话已单独覆盖的字段仍以本对话为准。',
+        advancedHint: '独立复核、上下文覆盖、图片上限与 Token 预算。默认值适合多数使用；改动写入全局设置，模型与启用状态须在每个对话内单独配置。',
         contextStrategy: '上下文覆盖策略',
         contextStrategyHint: '智能档按模型窗口自适应；经济档收紧证据；完整档更积极保留长证据。',
         contextStrategyEconomy: '经济',
@@ -294,9 +300,6 @@ window.__ModuleLoader__.load({
         contextStrategyComplete: '完整',
         modelContextWindow: '模型上下文窗口',
         modelContextWindowHint: '手工声明顾问模型的窗口（Token）；0 表示自动读取宿主目录。',
-        fallbackRoute: '备用路由',
-        fallbackRouteHint: '主路由限流或出错时换这条模型重试一次，格式 provider/model；留空不降级。',
-        fallbackRoutePlaceholder: '例如 provider/model',
         auditPolicyLabel: '独立复核通道',
         auditPolicyHint: '只认 /advisor audit 对下一条消息的显式标记；可关闭整条通道。',
         auditPolicyExplicit: '仅显式标记',
@@ -312,6 +315,13 @@ window.__ModuleLoader__.load({
         budgetUnlimited: '不限',
         decisionLog: '决策日志',
         decisionLogHint: '把每次顾问介入的元数据写到本地文件（只记次数、耗时、Token 与建议哈希，不记正文），便于事后统计效果。',
+        settingsIntro: '日常开关、模型、思考深度、协作模式、收尾复核在输入框旁的顾问胶囊里设置。',
+        settingsAdvancedGroup: '高级选项',
+        settingsConfirmHint: '开启时常规外发先展示预览卡；关闭后静默发送。独立复核与多批计划仍强制确认。',
+        settingsRedactLabel: '脱敏',
+        settingsPrivacyHint: '完整档含对话与工具输出；仅对话文字档只发用户与助手文字。',
+        settingsPrivacyFull: '完整（full）',
+        settingsPrivacySummary: '仅对话文字',
         privacyTier: '隐私档位',
         privacyTierHint: '完整档把窗口内对话（含工具结果、工具参数与部分运行时通知）发给顾问；摘要档只发用户与助手的文字轮次，中间产物不出本机。',
         privacyTierFull: '完整',
@@ -323,7 +333,7 @@ window.__ModuleLoader__.load({
         confirmBeforeSendHint: '开启时每次常规外发都会先展示预览卡；关闭后普通单包外发静默进行（新装默认关闭，可随时在这里改）。无论此开关如何，显式独立复核与可行的多批工具计划仍强制确认；脱敏与凭据策略保持生效。',
         confirmBeforeSendOn: '已开启逐次确认',
         confirmBeforeSendOff: '静默外发中',
-        silentSendStatus: '静默外发已开启：常规工具、定时巡检与收尾复核会直接发送对话，不再逐次确认；配置备用路由时也会整包重试。仍强制确认：显式独立复核（/advisor audit），以及可行的多批工具计划（整份计划确认一次）。',
+        silentSendStatus: '静默外发已开启：常规工具、定时巡检与收尾复核会直接发送对话，不再逐次确认。仍强制确认：显式独立复核（/advisor audit），以及可行的多批工具计划（整份计划确认一次）。',
         outboundImagesMutedHint: '摘要档不外发图片，这里的设置暂不生效。',
         redaction: '脱敏与凭据',
         redactionHint: '这是两项独立设置：先决定是否给机器标识打码，再决定发现高置信凭据时怎么处理。',
@@ -382,18 +392,22 @@ window.__ModuleLoader__.load({
         title: 'Advisor',
         description: 'Pair a main model with a different advisor model — lightweight + strong or cross-vendor dual strong models. The advisor only advises; it never edits files or runs commands.',
         enabled: 'Enable advisor',
-        enabledHint: 'Turning this off pauses consultations while remembering your last advisor model and effort.',
-        enabledHintNeedModel: 'No advisor model selected yet. Pick one below first; choosing a model turns the advisor on.',
+        enabledHint: 'Turning this off blocks advisor dispatch in every conversation (global hard brake). Each new chat still needs its own advisor model and must be enabled there.',
+        enabledHintNeedModel: 'Pick a model first; then enable.',
+        reenableHint: 'This chat was migrated from an older version and is paused fail-closed. Re-enable the advisor once in this chat.',
         model: 'Advisor model',
-        modelHint: 'No built-in default. Choose a model different from the main model; the same route is skipped without consulting the advisor. Your choice is remembered.',
+        modelHint: 'No default advisor and no model inheritance across chats. Each new chat must configure its own advisor model. Choose a model different from the main model; the same route is skipped.',
         pickModel: 'Pick model',
         changeModel: 'Change',
         collapsePicker: 'Close',
-        lastRemembered: 'Off (last: ',
+        lastRemembered: 'Off (global model setting: ',
         lastRememberedEnd: ')',
         effort: 'Reasoning effort',
         effortHint: 'Applies only to the advisor model. Empty uses the adapter default.',
         effortDefault: 'Default',
+        thinkingDepth: 'Thinking depth',
+        thinkingDepthHint: 'Applies only to the advisor in this conversation. Default inherits the global setting or adapter default.',
+        thinkingDepthUnavailable: 'This model declares no thinking-depth levels.',
         clearModel: 'Clear',
         testBtn: 'Test response',
         testingBtn: 'Testing…',
@@ -404,13 +418,13 @@ window.__ModuleLoader__.load({
         strategy: 'Collaboration mode',
         strategyMinimax: 'Checkpoint Review',
         strategyMinimaxShort: 'Review',
-        strategyMinimaxHint: 'Classic MiniMax Code rhythm: consults before acting, when stuck, before pivoting, and at wrap-up with concise ~300-word 3-part reviews.',
+        strategyMinimaxHint: 'Key checkpoints',
         strategyBreakthrough: 'Hard-Case Consult',
         strategyBreakthroughShort: 'Consult',
-        strategyBreakthroughHint: 'Quiet on routine work; steps in for hard problems, critical trade-offs, conflicting evidence, or repeated failures across coding, writing, slides, and study.',
+        strategyBreakthroughHint: 'Hard problems',
         strategyProactive: 'Periodic Patrol',
         strategyProactiveShort: 'Patrol',
-        strategyProactiveHint: 'Matches MiniMax Code v3.1.22 proactive mode: the runtime automatically triggers an advisor review every N steps and injects advice into the conversation.',
+        strategyProactiveHint: 'Periodic checks',
         reviewEverySteps: 'Review interval',
         reviewEveryStepsHint: 'Run an automatic advisor review every N steps (default 10, range 1–100).',
         finalReview: 'Turn-end review',
@@ -557,24 +571,25 @@ window.__ModuleLoader__.load({
         sessionOff: 'Off here',
         sessionInherit: 'Follow global',
         sessionStrategyLabel: 'Strategy for this chat',
-        sessionModelLabel: 'Advisor model for this chat',
+        sessionModelLabel: 'Advisor model',
         sessionPickModel: 'Pin model…',
-        sessionInheritModel: 'Use global model',
+        sessionInheritModel: 'Clear this chat model',
         sessionReset: 'Reset all to global',
         sessionUnavailable: 'No current session is available for per-chat overrides.',
-        capsuleGlobalHint: 'Below are the global defaults. Per-chat overrides live under "This chat" above; changing a global default does not change a field already overridden here.',
+        capsuleGlobalHint: 'Below are global settings. Advisor models are not inherited across chats; configure each new chat under "This chat".',
         capsuleSessionPausedShort: 'off here',
         capsuleStatusOn: 'On',
         capsuleStatusSessionOff: 'Off here',
         capsuleStatusGlobalOff: 'Global off',
         capsuleStatusNoModel: 'No model',
+        capsuleStatusReenable: 'Re-enable required',
         capsuleTabSession: 'This chat',
-        capsuleTabGlobal: 'Global defaults',
-        sessionEffectiveAllDefault: 'Active · Using global defaults',
+        capsuleTabGlobal: 'Global settings',
+        sessionEffectiveAllDefault: 'Active in this chat · Using global settings (model configured here)',
         sessionEffectiveCustomCount: 'Active · {n} custom here',
-        sessionEffectivePausedTitle: 'Paused · This chat only',
-        sessionEnableToggleLabel: 'Enable in this chat',
-        sessionPausedOnlyHint: 'Paused for this chat only; other chats stay on',
+        sessionEffectivePausedTitle: 'Off in this chat',
+        sessionEnableToggleLabel: 'Enable advisor',
+        sessionPausedOnlyHint: 'Off by default; turning it on applies to this chat only',
         sessionCustomizeToggle: 'Customize strategy or model for this chat',
         sessionSourceDefaultTag: 'Default',
         sessionSourceLocalTag: 'Here',
@@ -589,7 +604,7 @@ window.__ModuleLoader__.load({
         sessionGoGlobalBtn: 'Go to Global defaults →',
         globalScopeIntro: 'Applies by default to all chats without overrides.',
         globalSwitchLabel: 'Global switch',
-        globalModelLabel: 'Default advisor model',
+        globalModelLabel: 'Global advisor model (not inherited)',
         globalStrategyLabel: 'Default collaboration mode',
         globalCrossScopeModelHint: 'This chat uses "{value}"; changing this will not affect it.',
         globalCrossScopeStrategyHint: 'This chat uses "{value}"; changing this will not affect it.',
@@ -597,7 +612,7 @@ window.__ModuleLoader__.load({
         globalMoreSummary: 'Effort · Scope · Turn-end review',
         globalOpenFullSettings: 'Open full settings (privacy, redaction, budget) ↗',
         globalFullSettingsFallback: 'Adjust privacy, redaction, and budgets in Settings → Advisor.',
-        globalPickModelTitle: 'Select default advisor model',
+        globalPickModelTitle: 'Select global advisor model (not inherited)',
         sessionPickModelTitle: 'Select advisor model for this chat',
         capsuleOverrideDotAria: 'Custom overrides active in this chat',
         sessionRetainedEnabledOn: 'switch=on',
@@ -607,6 +622,7 @@ window.__ModuleLoader__.load({
         capsuleAriaOn: 'Advisor is on, click to open controls',
         capsuleAriaOff: 'Advisor is off, click to open controls',
         capsuleAriaNoModel: 'Advisor is on with no model selected, click to pick a model',
+        capsuleAriaReenable: 'Advisor migration requires re-enabling, click to open controls',
         capsuleModelPlaceholder: 'No advisor model selected',
         capsuleChange: 'Change',
         capsulePick: 'Pick model',
@@ -624,7 +640,7 @@ window.__ModuleLoader__.load({
         capsuleBudgetStopped: 'Budget cap reached',
         capsuleClose: 'Close panel',
         heroReadyPrefix: 'Advisor ready · ',
-        heroPausedPrefix: 'Paused (last: ',
+        heroPausedPrefix: 'Paused (global model setting: ',
         heroPausedSuffix: ')',
         heroNoModel: 'Enabled · pick an advisor model',
         heroOff: 'Off · toggle on anytime',
@@ -650,7 +666,7 @@ window.__ModuleLoader__.load({
         budgetTokensDay: 'Daily tokens',
         budgetTokensHint: 'Cap accumulated advisor tokens; blank or 0 means unlimited. Limits are coordinated inside one DSH process only. Most people only need call counts.',
         advancedTitle: 'Advanced (usually unchanged)',
-        advancedHint: 'Explicit audit, fallback route, context coverage, image caps and token budgets. Defaults suit most uses. Changes update global defaults; a field overridden for this chat still uses the chat value.',
+        advancedHint: 'Explicit audit, context coverage, image caps and token budgets. Defaults suit most uses. Changes update global settings; configure the model and enablement separately in each chat.',
         contextStrategy: 'Context coverage',
         contextStrategyHint: 'Smart adapts to the model window; Economy trims evidence; Complete keeps long evidence more aggressively.',
         contextStrategyEconomy: 'Economy',
@@ -658,9 +674,6 @@ window.__ModuleLoader__.load({
         contextStrategyComplete: 'Complete',
         modelContextWindow: 'Model context window',
         modelContextWindowHint: 'Manually declare the advisor token window; 0 reads host metadata.',
-        fallbackRoute: 'Fallback route',
-        fallbackRouteHint: 'Retry once on this provider/model when the primary is rate-limited or fails; leave empty to disable.',
-        fallbackRoutePlaceholder: 'e.g. provider/model',
         auditPolicyLabel: 'Independent audit',
         auditPolicyHint: 'Explicit /advisor audit marks only; off disables the whole channel.',
         auditPolicyExplicit: 'Explicit marks only',
@@ -676,6 +689,13 @@ window.__ModuleLoader__.load({
         budgetUnlimited: 'unlimited',
         decisionLog: 'Decision log',
         decisionLogHint: 'Write each advisor call metadata to a local file (counts, latency, tokens and an advice hash — never the text) so you can review the effect afterwards.',
+        settingsIntro: 'Daily toggle, model, thinking depth, collaboration mode, and turn-end review are configured in the advisor capsule next to the input box.',
+        settingsAdvancedGroup: 'Advanced',
+        settingsConfirmHint: 'When on, regular outbound requests show a preview card first; when off, they send silently. Explicit audit and multi-batch plans still require confirmation.',
+        settingsRedactLabel: 'Redaction',
+        settingsPrivacyHint: 'Full sends bounded conversation context and tool outputs; Conversation text only sends user and assistant text turns.',
+        settingsPrivacyFull: 'Full',
+        settingsPrivacySummary: 'Conversation text only',
         privacyTier: 'Privacy tier',
         privacyTierHint: 'The full tier sends bounded conversation context (including tool results, tool arguments, and selected runtime notices); the summary tier sends only the user and assistant turns, so intermediate artifacts never leave this machine.',
         privacyTierFull: 'Full',
@@ -687,7 +707,7 @@ window.__ModuleLoader__.load({
         confirmBeforeSendHint: 'When on, every regular outbound request shows a preview card first; when off, ordinary single-payload sends are silent (fresh installs default off; change it here anytime). Either way, explicit audit and feasible multi-batch tool plans still require confirmation; redaction and secret policies remain active.',
         confirmBeforeSendOn: 'Confirm each send',
         confirmBeforeSendOff: 'Silent send',
-        silentSendStatus: 'Silent send is active: regular tool, patrol, and turn-end reviews send context directly without per-send confirmation; a configured fallback route also retries the whole pack. Confirmation is still mandatory for explicit audit (/advisor audit) and feasible multi-batch tool plans (one whole-plan confirmation).',
+        silentSendStatus: 'Silent send is active: regular tool, patrol, and turn-end reviews send context directly without per-send confirmation. Confirmation is still mandatory for explicit audit (/advisor audit) and feasible multi-batch tool plans (one whole-plan confirmation).',
         outboundImagesMutedHint: 'The summary tier never sends images, so these settings do not apply.',
         redaction: 'Redaction and secrets',
         redactionHint: 'These are two independent settings: first choose whether to mask machine identifiers, then choose what happens when high-confidence credentials are detected.',
@@ -752,7 +772,9 @@ window.__ModuleLoader__.load({
     // consult-advisor 前端样式与横向滚动辅助（由 scripts/build-client.mjs 拼入 client.js）。
 
     var CSS = [
-      '@keyframes ca-pop-in{from{opacity:0;transform:translateY(4px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}',
+      // 仅做位移/缩放，不淡入：弹窗从第一帧起就完全不透明，不会在动画期间透出下层文字。
+      '@keyframes ca-pop-in{from{transform:translateY(4px) scale(.985)}to{transform:translateY(0) scale(1)}}',
+      '@keyframes ca-effort-in{from{opacity:0;transform:translateY(-2px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}',
       // ---- 设置页基础排版与控件（对齐 DSH 原生设置设计令牌） ----
       '.ca-card{display:flex;flex-direction:column;gap:16px;padding:4px 0 12px}',
       '.ca-row{display:flex;justify-content:space-between;align-items:center;gap:24px}',
@@ -835,29 +857,32 @@ window.__ModuleLoader__.load({
       '.ca-inlinePicker{display:flex;flex-direction:column;border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-md,10px);overflow:hidden;max-height:300px;background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.02))}',
       '.ca-error{color:var(--dsw-alias-state-error-primary,#c33);font-size:12px}',
 
-      // ---- 对话框底部工具栏胶囊（对齐 dsh-image-gen：conversation.input.right） ----
+      // ---- 对话框底部工具栏胶囊（对齐 DSH 原生模型触发器 ._9r0rkG_trigger） ----
       '.ca-capsuleWrap{position:relative;display:inline-flex;align-items:center;height:28px;min-width:0;max-width:100%}',
-      '.ca-capsule{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 9px 0 8px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);border-radius:14px;background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:13px;line-height:20px;cursor:pointer;transition:border-color .15s,background .15s,color .15s;-webkit-user-select:none;user-select:none}',
-      '.ca-capsule:hover:not(:disabled){border-color:var(--dsw-alias-label-dimmed,#9ca3af);color:var(--dsw-alias-label-primary,#111827)}',
+      '.ca-capsule{display:inline-flex;align-items:center;justify-content:center;flex:none;gap:3px;height:28px;min-width:28px;padding:0 6px;border:0;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary,#3D3D3A);font:inherit;font-size:13px;font-weight:400;line-height:20px;cursor:pointer;transition:background-color .12s,color .12s;-webkit-user-select:none;user-select:none}',
+      '.ca-capsule:hover:not(:disabled),.ca-capsule[aria-expanded="true"]{background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045));color:var(--dsw-alias-label-primary,#141413)}',
       '.ca-capsule:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:1px}',
       '.ca-capsule:disabled{opacity:.5;cursor:not-allowed}',
-      '.ca-capsule[aria-expanded="true"]{border-color:var(--dsw-alias-state-business-primary,#4c78ff);color:var(--dsw-alias-label-primary,#111827)}',
-      '.ca-capsule[data-state="on"]{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 38%,var(--dsw-alias-border-l2,#e5e7eb));color:var(--dsw-alias-label-primary,#111827)}',
-      '.ca-capsule[data-state="on"]:hover:not(:disabled),.ca-capsule[data-state="on"][aria-expanded="true"]{border-color:var(--dsw-alias-state-business-primary,#4c78ff)}',
-      '.ca-capsule[data-state="warn"]{border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary,#f59e0b) 55%,var(--dsw-alias-border-l2,#e5e7eb));color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#d97706))}',
-      '.ca-capsuleIcon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;color:var(--dsw-alias-label-tertiary,#6b7280);transition:color .15s}',
-      '.ca-capsule[data-state="on"] .ca-capsuleIcon,.ca-capsule[aria-expanded="true"] .ca-capsuleIcon{color:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-capsule[data-state="on"]{color:var(--dsw-alias-label-primary,#141413)}',
+      '.ca-capsule[data-state="warn"]{color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e))}',
+      '.ca-capsuleIcon{flex:none;display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;color:var(--dsw-alias-label-tertiary,#6D6B64);transition:color .12s}',
+      '.ca-capsule[data-state="on"] .ca-capsuleIcon,.ca-capsule[aria-expanded="true"] .ca-capsuleIcon{color:var(--dsw-alias-label-primary,#141413)}',
       '.ca-capsule[data-state="warn"] .ca-capsuleIcon{color:var(--dsw-alias-state-warn-primary,#f59e0b)}',
       '.ca-capsuleProvider{display:inline-flex;align-items:center;gap:4px;max-width:150px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.ca-capsuleLabel{flex:none;white-space:nowrap}',
-      '.ca-capsuleModel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px}',
+      '.ca-capsuleModel{flex:0 1 auto;min-width:0;max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;font-size:13px;font-weight:400}',
+      '.ca-capsuleDot{flex:none;width:6px;height:6px;border-radius:50%;background-color:var(--dsw-static-neutral-400,#9ca3af)}',
+      '.ca-capsuleDot[data-enabled-dot="true"],.ca-capsuleDot[data-dot-state="on"]{background-color:var(--dsw-alias-state-success-primary,#10b981)}',
+      '.ca-capsuleDot[data-dot-state="off"]{background-color:var(--dsw-static-neutral-400,#9ca3af)}',
+      '.ca-capsuleDot[data-dot-state="pending"],.ca-capsuleDot[data-dot-state="warn"]{background-color:var(--dsw-alias-state-warn-primary,#f59e0b)}',
       '.ca-capsuleCaret{flex:none;display:inline-flex;align-items:center;justify-content:center;transition:transform .15s}',
       '.ca-capsuleCaretOpen{transform:rotate(180deg)}',
-      '@container (max-width:700px){.ca-capsuleCaret{display:none}.ca-capsule{padding:0 7px 0 6px}}',
-      '@container (max-width:520px){.ca-capsuleModel{display:none}}',
+      '@container (max-width:700px){.ca-capsuleCaret{display:none}.ca-capsuleModel{max-width:96px}}',
+      '@container (max-width:520px){.ca-capsuleModel,.ca-capsuleLabel{display:none}.ca-capsule{padding:0 6px}}',
 
-      // ---- 胶囊弹出菜单（对齐 dsh-image-gen .dsh-ig-pill-menu） ----
-      '.ca-popover{position:fixed;z-index:1000;min-width:276px;width:min(336px,calc(100vw - 24px));max-height:min(450px,calc(100vh - 48px));display:flex;flex-direction:column;padding:6px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);border-radius:12px;background:var(--dsw-alias-bg-layer-3,#fff);box-shadow:0 12px 32px rgba(0,0,0,.16),0 2px 8px rgba(0,0,0,.08);color:var(--dsw-alias-label-primary,#111827);overflow:hidden;animation:ca-pop-in .14s ease-out;--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2,rgba(127,127,127,.3));--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2,rgba(127,127,127,.5))}',
+      // ---- 胶囊弹出菜单（对齐 DSH 原生模型选择器 ._9r0rkG_menu / settingsMenu） ----
+      '.ca-pop{position:fixed;z-index:2147483000;box-sizing:border-box;width:min(248px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:min(380px,calc(100vh - 24px));max-height:min(380px,calc(100dvh - 24px));display:flex;flex-direction:column;padding:4px;border:0;border-radius:var(--dsw-radius-lg,10px);background-color:var(--dsw-menu-surface-fill,rgba(255,255,255,.96));background-image:none;backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter,blur(40px) saturate(150%));color:var(--dsw-alias-label-primary,#141413);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1,#E8E6DC);box-shadow:var(--dsw-elevation-prominent,0 0 0 .5px #E8E6DC,0 3px 8px 0 rgba(0,0,0,.04),0 0 20px 0 rgba(0,0,0,.05));overflow:hidden;animation:ca-pop-in .12s ease-out;transform-origin:left bottom;isolation:isolate;--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2,rgba(127,127,127,.3));--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2,rgba(127,127,127,.5))}',
+      'body[data-ds-dark-theme] .ca-pop{background-color:var(--dsw-menu-surface-fill,rgba(48,48,46,.96));color:var(--dsw-alias-label-primary,#FAF9F5);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1,rgba(255,255,255,.12));box-shadow:var(--dsw-elevation-prominent,0 0 0 .5px rgba(255,255,255,.14),0 3px 8px 0 rgba(0,0,0,.3),0 0 20px 0 rgba(0,0,0,.35))}',
       '.ca-popHeader{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px 6px;border-bottom:.5px solid var(--dsw-alias-border-l2,#e5e7eb)}',
       '.ca-popHeaderLeft{display:flex;align-items:center;gap:6px;min-width:0;flex:1}',
       '.ca-popBackBtn{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12.5px;font-weight:600;padding:3px 6px 3px 2px;border-radius:8px;cursor:pointer}',
@@ -927,36 +952,38 @@ window.__ModuleLoader__.load({
       '.ca-popFooter{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 2px;border-top:.5px solid var(--dsw-alias-border-l2,#e5e7eb);font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary,#6b7280);font-variant-numeric:tabular-nums}',
       '.ca-popPickerWrap{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden}',
 
-      // ---- 共用模型浏览器列表样式 ----
-      '.ca-menuSticky{flex:0 0 auto;display:flex;flex-direction:column;gap:6px;padding:6px 4px;border-bottom:.5px solid var(--dsw-alias-border-l2,#e5e7eb)}',
-      '.ca-menuList{flex:1 1 auto;min-height:48px;overflow-y:auto;padding:4px 0 2px}',
+      // ---- 共用模型浏览器列表样式（对齐 DSH 原生模型菜单） ----
+      '.ca-menuSticky{flex:0 0 auto;display:flex;flex-direction:column;gap:4px;padding:4px 4px 3px;border-bottom:.5px solid var(--dsw-alias-border-l1,#E8E6DC)}',
+      '.ca-menuList{flex:1 1 auto;min-height:48px;overflow-y:auto;padding:2px 0}',
       '.ca-menuSearchWrap{position:relative;display:flex;align-items:center}',
-      '.ca-menuSearch{width:100%;box-sizing:border-box;font:inherit;font-size:12px;line-height:18px;padding:5px 28px 5px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.05));color:inherit;outline:none}',
-      '.ca-menuSearch:focus{border-color:var(--dsw-alias-state-business-primary,#4c78ff)}',
-      '.ca-menuSearchClear{position:absolute;right:5px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#777);cursor:pointer;font-size:13px;line-height:1}',
-      '.ca-menuSearchClear:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}',
+      '.ca-menuSearch{width:100%;box-sizing:border-box;font:inherit;font-size:13px;line-height:18px;padding:5px 28px 5px 8px;border-radius:var(--dsw-radius-md,8px);border:.5px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.04));color:inherit;outline:none}',
+      '.ca-menuSearch:focus{border-color:var(--dsw-alias-border-l4,#B0AEA5);background:transparent}',
+      '.ca-menuSearchClear{position:absolute;right:4px;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-secondary,#6D6B64);cursor:pointer;font-size:13px;line-height:1}',
+      '.ca-menuSearchClear:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.06))}',
       '.ca-menuEffortBar{flex:1;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;padding:2px 0;--dsh-scrollbar-width:4px}',
       '.ca-menuEffortLabel{flex:none;font-size:11px;color:var(--dsw-alias-label-tertiary,#6b7280);margin-right:2px;white-space:nowrap;font-weight:600}',
       '.ca-menuEffortPill{flex:none;white-space:nowrap;border:1px solid var(--dsw-alias-border-l2,#e5e7eb);background:transparent;color:inherit;font:inherit;font-size:11px;line-height:16px;padding:2px 8px;border-radius:999px;cursor:pointer}',
       '.ca-menuEffortPill:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}',
-      '.ca-menuEffortPill[data-selected="true"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-state-business-primary,#4c78ff);font-weight:600;border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary,#4c78ff) 45%,transparent)}',
+      '.ca-menuEffortPill[data-selected="true"]{background:var(--dsw-alias-interactive-bg-active,rgba(20,20,19,.08));color:var(--dsw-alias-label-primary,#141413);font-weight:500;border-color:var(--dsw-alias-border-l3,#CCCBC8)}',
       '.ca-menuEffortPill:disabled{opacity:.45;cursor:default}',
       '.ca-hStrip{display:flex;align-items:center;gap:2px;min-width:0}',
-      '.ca-scrollBtn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary,#777);cursor:pointer;font-size:13px;line-height:1;padding:0}',
-      '.ca-scrollBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14));color:inherit}',
-      '.ca-menuTabs{flex:1;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;padding:2px 0;--dsh-scrollbar-width:4px}',
-      '.ca-menuTab{flex:none;white-space:nowrap;border:0;background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;font-size:11px;line-height:16px;padding:3px 9px;border-radius:6px;cursor:pointer}',
-      '.ca-menuTab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.16));color:inherit}',
-      '.ca-menuTab[data-active="true"]{background:var(--dsw-alias-state-business-primary,#4c78ff);color:#fff;font-weight:600}',
-      '.ca-menuGroupLabel{font-size:11px;line-height:16px;font-weight:600;color:var(--dsw-alias-label-tertiary,#6b7280);padding:6px 8px 2px}',
-      '.ca-menuItem{display:flex;width:100%;align-items:center;gap:9px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;font-size:12.5px;line-height:18px;padding:7px 8px;cursor:pointer;text-align:left}',
-      '.ca-menuItem:hover{background:var(--dsw-alias-interactive-bg-hover,#f3f4f6)}',
-      '.ca-menuItem[data-selected="true"]{background:rgba(76,120,255,.1);color:var(--dsw-alias-label-primary,inherit);font-weight:500}',
-      '.ca-menuItemProvider{flex:none;color:var(--dsw-alias-label-tertiary,#999);font-size:12px}',
+      '.ca-scrollBtn{flex:none;display:inline-flex;align-items:center;justify-content:center;width:18px;height:22px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-tertiary,#6D6B64);cursor:pointer;font-size:13px;line-height:1;padding:0}',
+      '.ca-scrollBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.06));color:inherit}',
+      '.ca-menuTabs{flex:1;min-width:0;display:flex;flex-wrap:nowrap;align-items:center;gap:3px;overflow-x:auto;overflow-y:hidden;padding:2px 0;--dsh-scrollbar-width:4px}',
+      '.ca-menuTab{flex:none;white-space:nowrap;border:0;background:transparent;color:var(--dsw-alias-label-tertiary,#6D6B64);font:inherit;font-size:11.5px;line-height:16px;padding:3px 7px;border-radius:var(--dsw-radius-sm,6px);cursor:pointer}',
+      '.ca-menuTab:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045));color:var(--dsw-alias-label-primary,#141413)}',
+      '.ca-menuTab[data-active="true"]{background:var(--dsw-alias-interactive-bg-active,rgba(20,20,19,.08));color:var(--dsw-alias-label-primary,#141413);font-weight:500}',
+      '.ca-menuGroupLabel{font-size:11px;line-height:16px;font-weight:500;color:var(--dsw-alias-label-tertiary,#6D6B64);padding:6px 8px 2px}',
+      '.ca-menuItem{box-sizing:border-box;display:flex;width:100%;min-height:34px;align-items:center;gap:6px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:inherit;font:inherit;font-size:13px;line-height:18px;font-weight:400;padding:5px 8px;cursor:pointer;text-align:left;outline:none;transition:background-color .1s}',
+      '.ca-menuItem:hover,.ca-menuItem:focus-visible{background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045))}',
+      '.ca-menuItem[data-selected="true"]{background:transparent;color:var(--dsw-alias-label-primary,inherit);font-weight:400}',
+      '.ca-menuItem[data-selected="true"]:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045))}',
+      '.ca-menuItemProvider{flex:none;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:12px}',
       '.ca-menuItemName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.ca-menuWarnTag{flex:none;font-size:10.5px;line-height:16px;padding:1px 6px;border-radius:999px;white-space:nowrap;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:rgba(245,158,11,.12)}',
-      '.ca-menuCheck{flex:none;display:inline-flex;align-items:center;color:var(--dsw-alias-state-business-primary,#4c78ff)}',
-      '.ca-menuNotice{flex:none;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11px;line-height:15px;padding:4px 6px}',
+      '.ca-menuWarnTag{flex:none;font-size:10.5px;line-height:16px;padding:1px 6px;border-radius:999px;white-space:nowrap;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:var(--dsw-alias-state-warn-tertiary,rgba(245,158,11,.12))}',
+      '.ca-menuCheck{flex:0 0 14px;display:grid;place-items:center;color:var(--dsw-alias-label-primary,#141413)}',
+      '.ca-menuCheck svg{width:14px;height:14px;display:block}',
+      '.ca-menuNotice{flex:none;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:11px;line-height:15px;padding:4px 6px}',
       '.ca-reviewRow{min-width:0;margin:2px 0}',
       '.ca-reviewRowFailed .ca-reviewTitle{color:var(--dsw-alias-state-danger,#b42318)}',
       '.ca-reviewRowFailed .ca-reviewIcon{color:var(--dsw-alias-state-danger,#b42318)}',
@@ -992,6 +1019,90 @@ window.__ModuleLoader__.load({
       '.ca-activityRow[data-activity="quiet"] .ca-activityState{color:var(--dsw-alias-state-warning,#9a6700)}',
       '.ca-activityMeta{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary,#4b5563);font-variant-numeric:tabular-nums}',
       '.ca-activityTimeout{color:var(--dsw-alias-state-danger,#b42318);font-size:11px}',
+    ].join('') + [
+      // ---- 胶囊单页弹窗（.ca-pop / .ca-popSingle）内部样式：1:1 对齐 DSH 原生模型菜单 ._9r0rkG_* ----
+      '.ca-pop *{box-sizing:border-box}',
+      '.ca-pop.ca-popSingle{width:min(248px,calc(100vw - 24px));max-width:calc(100vw - 24px);min-width:0;padding:4px;border-radius:var(--dsw-radius-lg,10px)}',
+      '.ca-pop.ca-popSingle.ca-popModel{width:min(300px,calc(100vw - 24px))}',
+      '.ca-popMenuList{display:flex;flex-direction:column;gap:0;min-width:0}',
+      '.ca-popCell{box-sizing:border-box;width:100%;min-width:0;height:34px;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 8px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,#141413);font:inherit;font-size:13px;line-height:20px;font-weight:400;text-align:left;cursor:pointer;outline:none;transition:background-color .1s}',
+      '.ca-popCellStatic{cursor:default}',
+      '.ca-popCell:not(.ca-popCellStatic):hover:not(:disabled),.ca-popCell:not(.ca-popCellStatic):focus-visible{background-color:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045))}',
+      '.ca-popCell:disabled{opacity:.48;cursor:not-allowed}',
+      '.ca-popCellLabel{flex:none;white-space:nowrap;color:var(--dsw-alias-label-primary,#141413)}',
+      '.ca-popCellValue{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:13px;line-height:20px;font-weight:400}',
+      '.ca-popCellChevron{flex:none;width:12px;height:12px;color:var(--dsw-alias-label-tertiary,#6D6B64)}',
+      '.ca-menuHeader{flex:none;display:flex;align-items:center;padding:2px 2px 4px;margin-bottom:2px;border-bottom:.5px solid var(--dsw-alias-border-l1,#E8E6DC)}',
+      '.ca-menuBackBtn{display:inline-flex;align-items:center;gap:4px;width:100%;min-width:0;height:30px;padding:0 6px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,#141413);font:inherit;font-size:13px;line-height:18px;font-weight:400;text-align:left;cursor:pointer;outline:none;transition:background-color .1s}',
+      '.ca-menuBackBtn:hover,.ca-menuBackBtn:focus-visible{background-color:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045))}',
+      '.ca-menuBackText{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-subList{display:flex;flex-direction:column;gap:0;min-width:0;max-height:min(320px,calc(100vh - 96px));max-height:min(320px,calc(100dvh - 96px));overflow-y:auto;overflow-x:hidden}',
+      '.ca-menuOption{box-sizing:border-box;width:100%;min-width:0;min-height:34px;display:flex;align-items:center;gap:6px;padding:5px 8px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-primary,#141413);font:inherit;text-align:left;cursor:pointer;outline:none;transition:background-color .1s}',
+      '.ca-menuOption:hover:not(:disabled),.ca-menuOption:focus-visible{background-color:var(--dsw-alias-interactive-bg-hover,rgba(20,20,19,.045))}',
+      '.ca-menuOption:disabled{color:var(--dsw-alias-label-dimmed,#9ca3af);cursor:default}',
+      '.ca-menuOptionCopy{display:flex;flex-direction:column;gap:2px;flex:1 1 0%;min-width:0}',
+      '.ca-subList[data-menu="strategy"] .ca-menuOption{padding:7px 8px}',
+      '.ca-menuOptionName{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px;font-weight:400;color:inherit}',
+      '.ca-menuOptionDesc{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#6D6B64)}',
+      '.ca-menuOptionCheck{flex:0 0 14px;display:grid;place-items:center;color:var(--dsw-alias-label-primary,#141413)}',
+      '.ca-menuOptionCheck svg{width:14px;height:14px;display:block}',
+      '.ca-popSingle .ca-capsuleNotice{margin:2px 4px 4px;padding:6px 8px;border-radius:var(--dsw-radius-md,8px);font-size:11.5px;line-height:16px}',
+      '.ca-popSingle .ca-capsuleNotice.ca-hint{color:var(--dsw-alias-label-secondary,#3D3D3A);background-color:var(--dsw-alias-bg-module-platform,rgba(20,20,19,.045));border:0}',
+      '.ca-popSingle .ca-capsuleNotice.ca-hint[data-hint="need-model"],.ca-popSingle .ca-capsuleNotice.ca-hint[data-hint="need-model-before-enable"]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.ca-pop .ca-warnBanner{color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background-color:var(--dsw-alias-state-warn-tertiary,rgba(245,158,11,.12));border:0}',
+      '.ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#6D6B64);margin-top:0}',
+      '.ca-popCell:focus-visible,.ca-menuBackBtn:focus-visible,.ca-menuOption:focus-visible,.ca-menuItem:focus-visible,.ca-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:-1px}',
+      '.ca-catalogStatus{padding:6px 8px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:12px;line-height:18px;white-space:normal}',
+      // 开关：对齐 DSH 原生 .PoE2lq_switch（36×20，2px 内边距，16×16 滑块）。
+      '.ca-switch{box-sizing:border-box;width:36px;height:20px;padding:2px;background:var(--dsw-alias-border-l3,#CCCBC8)}',
+      'body[data-ds-dark-theme] .ca-switch{background:var(--dsw-alias-border-l3,#4A4843)}',
+      '.ca-switch[aria-checked="true"],.ca-switch[data-on="true"]{background:var(--dsw-alias-brand-primary,var(--dsw-alias-state-business-primary,#4c78ff))}',
+      'body[data-ds-dark-theme] .ca-switch[aria-checked="true"]{background:var(--dsw-alias-brand-primary,var(--dsw-alias-state-business-primary,#4c78ff))}',
+      '.ca-switchKnob{position:absolute;top:2px;left:2px;display:block;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-switch-thumb,#fff);box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .12s}',
+      '.ca-switch[aria-checked="true"] .ca-switchKnob,.ca-switch[data-on="true"] .ca-switchKnob{transform:translateX(16px)}',
+      '.ca-pop .ca-switch:disabled{opacity:.42;cursor:not-allowed}',
+      // 深色主题对比度覆盖
+      'body[data-ds-dark-theme] .ca-pop .ca-warnBanner{color:#fcd34d;background-color:rgba(245,158,11,.16)}',
+      'body[data-ds-dark-theme] .ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#9C9A92)}',
+      'body[data-ds-dark-theme] .ca-popSingle .ca-capsuleNotice.ca-hint{color:var(--dsw-alias-label-secondary,#C2C0B6);background-color:rgba(255,255,255,.06)}',
+      '@media (prefers-reduced-motion:reduce){.ca-pop{animation:none}.ca-switch,.ca-switchKnob,.ca-popCell,.ca-menuBackBtn,.ca-menuOption,.ca-menuItem{transition:none}}',
+      '@media (max-width:300px){.ca-pop.ca-popSingle{padding:3px;border-radius:var(--dsw-radius-md,8px)}}',
+      // ---- 设置页「顾问」小节（对齐 DSH 原生设置页卡片与开关风格，仅 4 项全局高级配置） ----
+      '.ca-settingsPage{display:flex;flex-direction:column;gap:16px;padding:4px 0 16px;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-settingsIntro{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary,#6b7280)}',
+      '.ca-settingsGroup{display:flex;flex-direction:column;gap:8px}',
+      '.ca-settingsGroupLabel{font-size:12px;line-height:18px;font-weight:500;color:var(--dsw-alias-label-secondary,#6b7280);padding:0 2px}',
+      '.ca-settingsCard{display:flex;flex-direction:column;border-radius:var(--dsw-radius-md,12px);border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,transparent));overflow:hidden}',
+      'body[data-ds-dark-theme] .ca-settingsCard{border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.12));background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2,rgba(255,255,255,.03)))}',
+      '.ca-settingsRow{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:14px 16px;min-width:0}',
+      '.ca-settingsRow+.ca-settingsRow{border-top:1px solid var(--dsw-alias-border-l1,rgba(0,0,0,.06))}',
+      'body[data-ds-dark-theme] .ca-settingsRow+.ca-settingsRow{border-top-color:var(--dsw-alias-border-l1,rgba(255,255,255,.08))}',
+      '@media (max-width:520px){.ca-settingsRow{flex-wrap:wrap;gap:12px}}',
+      '.ca-settingsRowCopy{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 200px}',
+      '.ca-settingsRowTitle{font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-settingsRowHint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#6b7280)}',
+      '.ca-settingsSwitch{position:relative;display:inline-flex;flex:none;box-sizing:border-box;width:36px;height:20px;padding:2px;border:0;border-radius:999px;cursor:pointer;background:var(--dsw-alias-border-l3,#CCCBC8);transition:background-color .15s}',
+      'body[data-ds-dark-theme] .ca-settingsSwitch{background:var(--dsw-alias-border-l3,#4A4843)}',
+      '.ca-settingsSwitch[aria-checked="true"]{background:var(--dsw-alias-brand-primary,var(--dsw-alias-state-business-primary,#4c78ff))}',
+      'body[data-ds-dark-theme] .ca-settingsSwitch[aria-checked="true"]{background:var(--dsw-alias-state-business-primary,#4c78ff)}',
+      '.ca-settingsSwitch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:2px}',
+      '.ca-settingsSwitch:disabled{opacity:.45;cursor:not-allowed}',
+      '.ca-settingsSwitchKnob{position:absolute;top:2px;left:2px;display:block;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-switch-thumb,#fff);box-shadow:0 1px 2px rgba(0,0,0,.18);transition:transform .15s}',
+      'body[data-ds-dark-theme] .ca-settingsSwitchKnob{background:#fff}',
+      '.ca-settingsSwitch[aria-checked="true"] .ca-settingsSwitchKnob{transform:translateX(16px)}',
+      '.ca-settingsSeg{display:inline-flex;flex:none;flex-wrap:wrap;gap:2px;padding:3px;border-radius:var(--dsw-radius-sm,8px);border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.08))}',
+      'body[data-ds-dark-theme] .ca-settingsSeg{border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.12));background:var(--dsw-alias-bg-module-platform,rgba(255,255,255,.06))}',
+      '.ca-settingsSegBtn{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#6b7280);font:inherit;font-size:12px;line-height:18px;font-weight:400;padding:4px 11px;border-radius:var(--dsw-radius-xs,6px);cursor:pointer;white-space:nowrap;transition:background-color .12s,color .12s,box-shadow .12s}',
+      '.ca-settingsSegBtn:hover:not(:disabled){color:var(--dsw-alias-label-primary,inherit);background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
+      '.ca-settingsSegBtn[data-active="true"]{background:var(--dsw-alias-bg-layer-3,#fff);color:var(--dsw-alias-label-primary,inherit);font-weight:500;box-shadow:0 0 0 .5px var(--dsw-alias-border-l2,rgba(0,0,0,.08)),0 1px 2px rgba(0,0,0,.08)}',
+      'body[data-ds-dark-theme] .ca-settingsSegBtn[data-active="true"]{background:var(--dsw-alias-interactive-bg-active,rgba(255,255,255,.14));color:var(--dsw-alias-label-primary,#faf9f5);box-shadow:0 0 0 .5px var(--dsw-alias-border-l3,rgba(255,255,255,.2)),0 1px 2px rgba(0,0,0,.28)}',
+      '.ca-settingsSegBtn:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:-1px}',
+      '.ca-settingsSegBtn:disabled{opacity:.45;cursor:not-allowed}',
+      '.ca-settingsNotice{padding:8px 12px;border-radius:var(--dsw-radius-sm,8px);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#6b7280);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.06));border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.18))}',
+      'body[data-ds-dark-theme] .ca-settingsNotice{color:var(--dsw-alias-label-secondary,#c2c0b6);background:var(--dsw-alias-bg-module-platform,rgba(255,255,255,.06));border-color:var(--dsw-alias-border-l2,rgba(255,255,255,.12))}',
+      '.ca-settingsError{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary,#c33)}',
+      'body[data-ds-dark-theme] .ca-settingsError{color:var(--dsw-alias-state-error-primary,#f87171)}',
+      '@media (prefers-reduced-motion:reduce){.ca-settingsSwitch,.ca-settingsSwitchKnob,.ca-settingsSegBtn{transition:none}}',
     ].join('')
 
     function ensureCss() {
@@ -1344,8 +1455,9 @@ window.__ModuleLoader__.load({
 
     function effortsFor(models, provider, model, currentEffort, defaultLabel) {
       var selectedItem = null
+      var wantProvider = String(provider).toLowerCase()
       for (var i = 0; i < models.length; i += 1) {
-        if (models[i].provider === provider && models[i].id === model) {
+        if (models[i].provider.toLowerCase() === wantProvider && models[i].id === model) {
           selectedItem = models[i]
           break
         }
@@ -1356,12 +1468,13 @@ window.__ModuleLoader__.load({
       if (reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)) {
         for (var j = 0; j < reasoning.efforts.length; j += 1) {
           var level = reasoning.efforts[j]
-          if (level === null || typeof level !== 'object' || typeof level.id !== 'string') continue
-          if (seen[level.id]) continue
-          seen[level.id] = true
-          out.push({ id: level.id, name: typeof level.name === 'string' && level.name !== '' ? level.name : level.id })
+          var levelId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
+          if (levelId === '' || seen[levelId]) continue
+          seen[levelId] = true
+          var levelName = level !== null && typeof level === 'object' && typeof level.name === 'string' && level.name !== '' ? level.name : levelId
+          out.push({ id: levelId, name: levelName })
         }
-      } else if (reasoning !== null) {
+      } else if (reasoning !== null && reasoning !== false) {
         var fallback = ['low', 'medium', 'high', 'xhigh']
         for (var k = 0; k < fallback.length; k += 1) {
           if (!seen[fallback[k]]) {
@@ -1634,382 +1747,45 @@ window.__ModuleLoader__.load({
 
     // ---- client-src/settings-section.js ----
     // consult-advisor 设置页「顾问」小节（由 scripts/build-client.mjs 拼入 client.js）。
-
-    function explainStatStatus(t, value) {
-      var labels = {
-        ok: t.statsStatusOk,
-        failed: t.statsStatusFailed,
-        unavailable: t.statsStatusUnavailable,
-        invalid_output: t.statsStatusInvalidOutput,
-        blocked_content: t.statsStatusBlocked,
-        timeout: t.statsStatusTimeout,
-        cancelled: t.statsStatusCancelled,
-        truncated: t.statsStatusTruncated,
-        not_applicable: t.statsStatusNotApplicable,
-        handoff_failed: t.statsStatusHandoffFailed,
-        stale: t.statsStatusStale,
-        provider_error: t.statsStatusProviderError,
-        superseded: t.statsStatusSuperseded,
-      }
-      return labels[value] || value || '—'
-    }
-
-    function explainStatVerdict(t, value) {
-      var labels = {
-        issues_found: t.statsVerdictIssues,
-        advice: t.statsVerdictAdvice,
-        partial: t.statsVerdictPartial,
-        no_concerns: t.statsVerdictNoConcerns,
-        insufficient_evidence: t.statsVerdictInsufficient,
-        gated: t.statsVerdictGated,
-      }
-      return labels[value] || value || ''
-    }
-
-    function explainStatChannel(t, value) {
-      var labels = {
-        tool: t.channelTool,
-        proactive: t.channelProactive,
-        finalReview: t.channelFinalReview,
-        audit: t.channelAudit,
-      }
-      return labels[value] || value || ''
-    }
+    // 只提供四项全局高级配置：外发前确认、脱敏、隐私档位、决策日志。
+    // 日常开关、模型、思考深度、协作模式与收尾复核均在输入框旁的顾问胶囊里按对话设置。
 
     function createAdvisorSection(deps) {
       var h = deps.h
       var useState = deps.useState
-      var useEffect = deps.useEffect
       var useLang = deps.useLang
       var useForm = deps.useForm
-      var useRemoteReady = deps.useRemoteReady
       var getForm = deps.getForm
-      var loadCatalog = deps.loadCatalog
       var valueOf = deps.valueOf
       var mutateOps = deps.mutateOps
-      var renderCatalogBrowser = deps.renderCatalogBrowser
-      var renderEffortStrip = deps.renderEffortStrip
-      var fetchStats = deps.fetchStats
-
-      function renderStatsBody(t, statsState) {
-        if (statsState.status === 'idle') return null
-        if (statsState.status === 'loading') {
-          return h('div', { className: 'ca-probeResult ca-probePending', role: 'status', 'data-stats-status': 'loading' }, t.statsLoading)
-        }
-        if (statsState.status === 'unavailable') {
-          return h('div', { className: 'ca-probeResult ca-probePending', role: 'status', 'data-stats-status': 'unavailable' }, t.statsUnavailable)
-        }
-        var g = statsState.data
-        var activities = g && Array.isArray(g.activeRequests) ? g.activeRequests : []
-        var activityRows = activities.map(function (item) {
-          var activityLabel = item.activity === 'quiet' ? t.statsActivityQuiet : t.statsActivityActive
-          var phaseLabel = item.phase === 'thinking' ? t.statsActivityThinking
-            : item.phase === 'output' ? t.statsActivityOutput
-              : item.phase === 'closing' ? t.statsActivityClosing : t.statsActivityConnecting
-          var timeoutLabel = item.timeoutClass === 'timed_out_active' ? t.statsActivityTimeoutActive
-            : item.timeoutClass === 'timed_out_unobserved' ? t.statsActivityTimeoutUnobserved : ''
-          return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
-            h('span', { className: 'ca-activityPhase' }, phaseLabel),
-            h('span', { className: 'ca-activityState' }, activityLabel),
-            h('span', { className: 'ca-activityMeta' }, explainStatChannel(t, item.channel) + ' · ' + item.route + ' · ' + formatDurationMs(item.elapsedMs || 0)),
-            timeoutLabel ? h('span', { className: 'ca-activityTimeout' }, timeoutLabel) : null)
-        })
-        var budgetExceeded = Boolean(g && g.budget && g.budget.exceeded === true)
-        var budgetScope = budgetExceeded
-          ? (g.budget.dayTripped || g.budget.scope === 'day' ? t.statsBudgetDay : t.statsBudgetSession)
-          : ''
-        var budgetBanner = budgetExceeded
-          ? h('div', {
-            className: 'ca-probeResult ca-probeFail',
-            role: 'status',
-            'data-budget-exceeded': 'true',
-          }, t.statsBudgetStopped + (budgetScope !== '' ? ' · ' + budgetScope : ''))
-          : null
-        var activityPanel = activities.length > 0
-          ? h('div', { className: 'ca-activityPanel', 'data-activity-count': String(activities.length) },
-            h('div', { className: 'ca-popSectionHead' }, t.statsActivityTitle),
-            activityRows)
-          : null
-        if (!g || typeof g.totalCalls !== 'number' || g.totalCalls <= 0) {
-          return h('div', { 'data-stats-status': 'empty' },
-            budgetBanner,
-            activityPanel,
-            h('div', { className: 'ca-hint', role: 'status' }, t.statsEmpty))
-        }
-        var avgMs = g.totalCalls > 0 ? (g.totalDurationMs / g.totalCalls) : 0
-        var callSubParts = [
-          (g.okCalls || 0) + ' ' + t.statsOkLabel,
-          (g.failedCalls || 0) + ' ' + t.statsFailLabel,
-        ]
-        if (g.proactiveCalls > 0) callSubParts.push(g.proactiveCalls + ' ' + t.statsProactiveLabel)
-        if (g.sessionCount > 0) callSubParts.push(g.sessionCount + ' ' + t.statsSessionsLabel)
-        var tokenValue = g.hasUsage ? (String(g.inputTokens || 0) + ' / ' + String(g.outputTokens || 0)) : '—'
-        var tokenSubParts = []
-        if (g.hasUsage) tokenSubParts.push(t.statsTokensValue)
-        if (g.hasUsage && typeof g.totalTokens === 'number') tokenSubParts.push(t.statsTotal.replace('{total}', String(g.totalTokens)))
-        if (typeof g.usageUnknownCalls === 'number' && g.usageUnknownCalls > 0) {
-          tokenSubParts.push(String(g.usageUnknownCalls) + ' ' + t.statsUnknownUsageLabel)
-        }
-        var tokenSub = tokenSubParts.join(' · ')
-        var lastParts = [g.lastStatus ? explainStatStatus(t, g.lastStatus) : '—']
-        if (g.lastVerdict) lastParts.push(explainStatVerdict(t, g.lastVerdict))
-        var lastSubParts = []
-        if (g.lastRoute) lastSubParts.push(g.lastRoute)
-        if (typeof g.lastDurationMs === 'number') lastSubParts.push(formatDurationMs(g.lastDurationMs))
-
-        // 主模型侧（按 token 计费）与顾问侧（订阅配额）单位不同，分开显示。
-        var mainValue = g.hasMainUsage ? String(g.mainTotalTokens || 0) : '—'
-        var mainSubParts = []
-        if (g.hasMainUsage) {
-          mainSubParts.push(t.statsUsageIn.replace('{n}', String(g.mainBilledInputTokens || 0)))
-          mainSubParts.push(t.statsUsageOut.replace('{n}', String(g.mainOutputTokens || 0)))
-          if ((g.mainCacheReadTokens || 0) > 0) mainSubParts.push(t.statsUsageCache.replace('{n}', String(g.mainCacheReadTokens)))
-        }
-
-        var finalCalls = g.finalReviewCalls || 0
-        var finalSubParts = []
-        if (finalCalls > 0) {
-          finalSubParts.push((g.finalReviewAdvices || 0) + ' ' + t.statsFinalAdviceLabel)
-          if ((g.finalReviewNoConcerns || 0) > 0) finalSubParts.push(g.finalReviewNoConcerns + ' ' + t.statsFinalSilentLabel)
-        }
-
-        return h('div', { 'data-stats-status': 'ready' },
-          budgetBanner,
-          activityPanel,
-          h('div', { className: 'ca-statsGrid' },
-            h('div', { className: 'ca-statTile' },
-              h('div', { className: 'ca-statLabel' }, t.statsCalls),
-              h('div', { className: 'ca-statValue' }, String(g.totalCalls)),
-              h('div', { className: 'ca-statSub' }, callSubParts.join(' · '))),
-            h('div', { className: 'ca-statTile' },
-              h('div', { className: 'ca-statLabel' }, t.statsAvgLatency),
-              h('div', { className: 'ca-statValue' }, formatDurationMs(avgMs)),
-              h('div', { className: 'ca-statSub' }, formatDurationMs(g.totalDurationMs || 0))),
-            h('div', { className: 'ca-statTile' },
-              h('div', { className: 'ca-statLabel' }, t.statsTokens),
-              h('div', { className: 'ca-statValue' }, tokenValue),
-              tokenSub ? h('div', { className: 'ca-statSub' }, tokenSub) : null),
-            h('div', { className: 'ca-statTile' },
-              h('div', { className: 'ca-statLabel' }, t.statsMainTokens),
-              h('div', { className: 'ca-statValue' }, mainValue),
-              mainSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, mainSubParts.join(' · ')) : null),
-            h('div', { className: 'ca-statTile' },
-              h('div', { className: 'ca-statLabel' }, t.statsFinalReview),
-              h('div', { className: 'ca-statValue' }, String(finalCalls)),
-              finalSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, finalSubParts.join(' · ')) : null),
-            h('div', { className: 'ca-statTile' },
-              h('div', { className: 'ca-statLabel' }, t.statsLast),
-              h('div', { className: 'ca-statValue' }, lastParts.join(' · ')),
-              lastSubParts.length > 0 ? h('div', { className: 'ca-statSub' }, lastSubParts.join(' · ')) : null)))
-      }
 
       return function AdvisorSection() {
         var t = useLang()
         var snapshot = useForm()
-        var remoteReady = useRemoteReady()
         var value = valueOf(snapshot)
         var writable = snapshot === undefined || snapshot === null || snapshot.writable !== false
         var form = getForm()
-        var enabled = value.enabled === true
-        var resolvedRoute = resolveAdvisorRoute(value)
-        var provider = resolvedRoute.provider
-        var model = resolvedRoute.model
-        var rawRouteField = typeof value.route === 'string' ? value.route.trim() : ''
-        var routeConflict = false
-        if (rawRouteField !== '' && provider !== '' && model !== '') {
-          var conflictSlash = rawRouteField.indexOf('/')
-          var conflictProvider = conflictSlash > 0 ? rawRouteField.slice(0, conflictSlash).trim() : ''
-          var conflictModel = conflictSlash > 0 && conflictSlash < rawRouteField.length - 1 ? rawRouteField.slice(conflictSlash + 1).trim() : ''
-          routeConflict = conflictProvider !== provider || conflictModel !== model
-        }
-        var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
-        var strategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
-        var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
-          ? Math.min(100, Math.round(value.reviewEverySteps))
-          : 10
-        var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
-        var finalReview = value.finalReview !== false
-        var mainModels = normalizeStringList(value.mainModels)
-        var decisionLogEnabled = value.decisionLogEnabled !== false
-        var budgetSession = normalizeBudgetLimit(value.budgetMaxCallsPerSession)
-        var budgetDay = normalizeBudgetLimit(value.budgetMaxCallsPerDay)
-        var budgetTokensSession = normalizeBudgetLimit(value.budgetMaxTokensPerSession)
-        var budgetTokensDay = normalizeBudgetLimit(value.budgetMaxTokensPerDay)
-        var fallbackRoute = typeof value.fallbackRoute === 'string' ? value.fallbackRoute.trim() : ''
-        var modelContextWindow = normalizeBudgetLimit(value.modelContextWindow)
-        var contextStrategy = value.contextStrategy === 'economy' || value.contextStrategy === 'complete' ? value.contextStrategy : 'smart'
-        // 隐私档位：'full' 完整转发；'summary' 只发对话文字（工具结果与图片都不出本机）。
-        var privacyTier = value.privacyTier === 'summary' ? 'summary' : 'full'
-        var confirmBeforeSend = value.confirmBeforeSend !== false
-        var redactBeforeSend = value.redactBeforeSend !== false
-        var secretPolicy = value.secretPolicy === 'block' ? 'block' : 'mask'
-        var outboundImagesEnabled = value.outboundImagesEnabled !== false
-        var maxOutboundImages = normalizeBudgetLimit(value.maxOutboundImages)
-        var maxOutboundImageBytes = normalizeImageBytes(value.maxOutboundImageBytes)
-        // 摘要档根本不外发图片（图片挂在用户/助手消息上），所以这里的三个控件无效。
-        var imagesMoot = privacyTier === 'summary'
-        var catalogState = useState({ status: 'loading', groups: [], error: undefined })
-        var catalog = catalogState[0]
-        var setCatalog = catalogState[1]
-        var catalogReloadState = useState(0)
-        var catalogReloadKey = catalogReloadState[0]
-        var setCatalogReloadKey = catalogReloadState[1]
+
         var busyState = useState(false)
         var busy = busyState[0]
         var setBusy = busyState[1]
-        var failState = useState(false)
-        var failed = failState[0]
-        var setFailed = failState[1]
+        var failedState = useState(false)
+        var failed = failedState[0]
+        var setFailed = failedState[1]
 
-        // 顾问模型选择器展开/搜索/Tab 状态
-        var pickerOpenState = useState(false)
-        var pickerOpen = pickerOpenState[0]
-        var setPickerOpen = pickerOpenState[1]
-        var queryState = useState('')
-        var query = queryState[0]
-        var setQuery = queryState[1]
-        var tabState = useState(null)
-        var selectedTab = tabState[0]
-        var setSelectedTab = tabState[1]
+        var confirmBeforeSend = value.confirmBeforeSend !== false
+        var redactBeforeSend = value.redactBeforeSend !== false
+        var privacyTier = (value.privacyTier === undefined || value.privacyTier === '' || value.privacyTier === 'full')
+          ? 'full'
+          : 'summary'
+        var decisionLogEnabled = value.decisionLogEnabled !== false
 
-        // 主模型多选器展开/搜索/Tab 状态
-        var mainPickerOpenState = useState(false)
-        var mainPickerOpen = mainPickerOpenState[0]
-        var setMainPickerOpen = mainPickerOpenState[1]
-        var mainQueryState = useState('')
-        var mainQuery = mainQueryState[0]
-        var setMainQuery = mainQueryState[1]
-        var mainTabState = useState(null)
-        var mainSelectedTab = mainTabState[0]
-        var setMainSelectedTab = mainTabState[1]
-
-        // 测活状态
-        var probeState = useState({ status: 'idle', message: '', code: '' })
-        var probe = probeState[0]
-        var setProbe = probeState[1]
-
-        // 本次运行统计状态（按需加载/刷新，避免额外后台请求）
-        var statsStateHook = useState({ status: 'idle', data: null })
-        var statsState = statsStateHook[0]
-        var setStatsState = statsStateHook[1]
-
-        // 显式独立复核（audit）只读可见性：只读表单/统计快照，不登记、不改变登记逻辑。
-        var auditPolicy = value.auditPolicy === 'off' ? 'off' : 'explicit'
-        var auditFamilyPolicy = value.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
-        var auditPolicyDisplay = auditPolicy === 'off' ? t.auditPolicyOff : t.auditPolicyExplicit
-        var auditFamilyDisplay = auditFamilyPolicy === 'require_verified_different' ? t.auditFamilyVerified : t.auditFamilyPrefer
-        var auditRouteValue = (provider !== '' && model !== '') ? (provider + '/' + model) : t.auditEntryReasonNoRoute
-        var auditEntryState = t.auditEntryAvailable
-        var auditEntryReason = ''
-        if (!enabled) {
-          auditEntryState = t.auditEntryUnavailable
-          auditEntryReason = t.auditEntryReasonAdvisorOff
-        } else if (auditPolicy === 'off') {
-          auditEntryState = t.auditEntryUnavailable
-          auditEntryReason = t.auditEntryReasonPolicyOff
-        } else if (provider === '' || model === '') {
-          auditEntryState = t.auditEntryUnavailable
-          auditEntryReason = t.auditEntryReasonNoRoute
-        } else if (auditFamilyPolicy === 'require_verified_different') {
-          auditEntryState = t.auditEntryBlocked
-        }
-        var auditEntryRegistration = t.auditEntryRegLoading
-        if (statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object') {
-          var auditReg = statsState.data.auditRegistration
-          if (auditReg && typeof auditReg === 'object' && typeof auditReg.active === 'number') {
-            auditEntryRegistration = auditReg.active > 0
-              ? t.auditEntryRegActive
-                .replace('{active}', String(auditReg.active || 0))
-                .replace('{pending}', String(auditReg.pending || 0))
-                .replace('{armed}', String(auditReg.armed || 0))
-                .replace('{inFlight}', String(auditReg.inFlight || 0))
-                .replace('{delivered}', String(auditReg.delivered || 0))
-              : t.auditEntryRegNone
-          } else {
-            auditEntryRegistration = t.auditEntryRegUnavailable
-          }
-        } else if (statsState.status === 'unavailable') {
-          auditEntryRegistration = t.auditEntryRegUnavailable
-        }
-        var auditEntryLine = t.auditEntryLine
-          .replace('{state}', auditEntryState)
-          .replace('{reason}', auditEntryReason !== '' ? '（' + auditEntryReason + '）' : '')
-          .replace('{policy}', auditPolicyDisplay)
-          .replace('{route}', auditRouteValue)
-          .replace('{lineage}', auditFamilyDisplay)
-          .replace('{usage}', t.auditEntryUsage)
-          .replace('{registration}', auditEntryRegistration)
-
-        useEffect(function () {
-          if (!remoteReady || statsState.status !== 'ready' || !statsState.data || !Array.isArray(statsState.data.activeRequests) || statsState.data.activeRequests.length === 0) return
-          var live = true
-          if (typeof setInterval !== 'function') return
-          var timer = setInterval(function () {
-            fetchStats().then(function (result) {
-              if (!live || !result || result.ok !== true || !result.global || typeof result.global !== 'object') return
-              setStatsState({ status: 'ready', data: result.global })
-            }).catch(function () {
-              // 轮询瞬态失败静默忽略，不产生未捕获 Promise 拒绝。
-            })
-          }, 1000)
-          return function () { live = false; if (typeof clearInterval === 'function') clearInterval(timer) }
-        }, [remoteReady, statsState.status, statsState.data && statsState.data.activeRequests ? statsState.data.activeRequests.length : 0])
-
-        // 触发可见性：打开设置页即自动读取一次近 N 回合提醒计数（不轮询；主动请求仅在活跃时进行）。
-        useEffect(function () {
-          if (!remoteReady || statsState.status !== 'idle') return
-          var live = true
-          setStatsState({ status: 'loading', data: null })
-          fetchStats().then(function (result) {
-            if (!live) return
-            if (result && result.ok === true && result.global && typeof result.global === 'object') {
-              setStatsState({ status: 'ready', data: result.global })
-              return
-            }
-            setStatsState({ status: 'unavailable', data: null })
-          }).catch(function () {
-            if (!live) return
-            setStatsState({ status: 'unavailable', data: null })
-          })
-          return function () { live = false }
-        }, [remoteReady])
-
-        var retryCatalog = function () {
-          setCatalog(function (prev) {
-            return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined }
-          })
-          setCatalogReloadKey(catalogReloadKey + 1)
-        }
-
-        useEffect(function () {
-          if (!remoteReady) return
-          var live = true
-          setCatalog(function (prev) {
-            return prev.status === 'ready' && prev.groups.length > 0
-              ? prev
-              : { status: 'loading', groups: prev.groups, error: undefined }
-          })
-          loadCatalog().then(function (next) {
-            if (!live) return
-            setCatalog({
-              status: next.error !== undefined ? 'error' : 'ready',
-              groups: next.groups,
-              error: next.error,
-            })
-          })
-          return function () { live = false }
-        }, [remoteReady, catalogReloadKey])
-
-        var models = flattenCatalog(catalog.groups)
-        var hasModel = provider !== '' && model !== ''
-        var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
-        var currentDisplay = hasModel ? (labelInfo.providerName + ' · ' + labelInfo.name) : t.menuNone
-        var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
-
+        var loading = snapshot === undefined || snapshot === null || snapshot.status === 'loading'
         var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
-        var disabled = !writable || unavailable || busy || snapshot === undefined || snapshot === null || snapshot.status === 'loading'
+        var disabled = !writable || unavailable || loading || busy || form === undefined || form === null
 
         var runOps = function (ops) {
+          if (disabled) return Promise.resolve(false)
           setFailed(false)
           setBusy(true)
           return mutateOps(form, ops).then(function (ok) {
@@ -2019,869 +1795,111 @@ window.__ModuleLoader__.load({
           })
         }
 
-        var onToggle = function () {
-          // 关闭时保留上次选择的模型；首次未选模型时点开，顺手展开模型选择器。
-          if (!enabled && !hasModel) {
-            setPickerOpen(true)
-            return
-          }
-          runOps([{ op: 'set', path: ['enabled'], value: !enabled }])
+        var onToggleConfirmBeforeSend = function () {
+          return runOps([{ op: 'set', path: ['confirmBeforeSend'], value: !confirmBeforeSend }])
         }
 
-        var onSelectAdvisorModel = function (entry) {
-          var ops = [
-            { op: 'set', path: ['provider'], value: entry.provider },
-            { op: 'set', path: ['model'], value: entry.id },
-            { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
-          ]
-          // 仅保留「未选模型时首次选模型自动启用」；全局已关闭且已有模型时，更换模型不得顺带重开全局。
-          if (enabled || !hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
-          if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
-            var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
-            if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
-          }
-          setProbe({ status: 'idle', message: '', code: '' })
-          setPickerOpen(false)
-          setQuery('')
-          runOps(ops)
-        }
-
-        var onClearModel = function () {
-          setProbe({ status: 'idle', message: '', code: '' })
-          runOps([
-            { op: 'set', path: ['provider'], value: '' },
-            { op: 'set', path: ['model'], value: '' },
-            { op: 'set', path: ['route'], value: '' },
-            { op: 'set', path: ['reasoningEffort'], value: '' },
-            { op: 'set', path: ['enabled'], value: false },
-          ])
-        }
-
-        var onPickEffort = function (nextEffort) {
-          setProbe({ status: 'idle', message: '', code: '' })
-          runOps([{ op: 'set', path: ['reasoningEffort'], value: nextEffort }])
-        }
-
-        var onTestAdvisor = function () {
-          if (!hasModel || probe.status === 'pending') return
-          setProbe({ status: 'pending', message: t.testingBtn, code: '' })
-          postProbe({
-            provider: provider,
-            model: model,
-            reasoningEffort: effort,
-          }).then(function (result) {
-            if (result && result.ok === true) {
-              var sec = typeof result.durationMs === 'number'
-                ? (result.durationMs >= 1000 ? (result.durationMs / 1000).toFixed(1) + 's' : result.durationMs + 'ms')
-                : ''
-              var parts = [t.testOk]
-              if (sec !== '') parts.push(sec)
-              if (result.replyPreview) parts.push('"' + result.replyPreview + '"')
-              setProbe({ status: 'ok', message: parts.join(' · '), code: '' })
-              return
-            }
-            if (result && result.status === 'no_endpoint') {
-              setProbe({ status: 'fail', message: t.testNoEndpoint, code: 'no_endpoint' })
-              return
-            }
-            var errCode = result && typeof result.code === 'string' ? result.code : ''
-            var detail = [result && result.reason, errCode, result && result.httpStatus].filter(Boolean).join(' / ')
-            var errSec = result && typeof result.durationMs === 'number' && result.durationMs > 0
-              ? ' · ' + result.durationMs + 'ms'
-              : ''
-            setProbe({ status: 'fail', message: t.testFail + errSec + (detail ? ' · ' + detail : ''), code: errCode })
-          })
-        }
-
-        var onRefreshStats = function () {
-          if (statsState.status === 'loading') return
-          setStatsState({ status: 'loading', data: statsState.data })
-          fetchStats().then(function (result) {
-            if (result && result.ok === true && result.global && typeof result.global === 'object') {
-              setStatsState({ status: 'ready', data: result.global })
-              return
-            }
-            setStatsState({ status: 'unavailable', data: null })
-          }).catch(function () {
-            setStatsState({ status: 'unavailable', data: null })
-          })
-        }
-
-        var onPickStrategy = function (nextStrategy) {
-          if (nextStrategy === strategy) return
-          runOps([{ op: 'set', path: ['strategy'], value: nextStrategy }])
-        }
-
-        var onPickSteps = function (rawSteps) {
-          var n = Math.round(Number(rawSteps))
-          if (!Number.isFinite(n) || n < 1) return
-          var clamped = Math.max(1, Math.min(100, n))
-          if (clamped === reviewEverySteps) return
-          runOps([{ op: 'set', path: ['reviewEverySteps'], value: clamped }])
-        }
-
-        var onPickScope = function (nextScope) {
-          if (nextScope === scopeMode) return
-          if (nextScope === 'selected' && mainModels.length === 0) setMainPickerOpen(true)
-          runOps([{ op: 'set', path: ['scope'], value: nextScope }])
-        }
-
-        var onToggleFinalReview = function () {
-          runOps([{ op: 'set', path: ['finalReview'], value: !finalReview }])
-        }
-
-        var onToggleDecisionLog = function () {
-          runOps([{ op: 'set', path: ['decisionLogEnabled'], value: !decisionLogEnabled }])
+        var onToggleRedactBeforeSend = function () {
+          return runOps([{ op: 'set', path: ['redactBeforeSend'], value: !redactBeforeSend }])
         }
 
         var onPickPrivacyTier = function (nextTier) {
-          if (nextTier !== 'full' && nextTier !== 'summary') return
-          if (nextTier === privacyTier) return
-          runOps([{ op: 'set', path: ['privacyTier'], value: nextTier }])
+          if (nextTier !== 'full' && nextTier !== 'summary') return Promise.resolve(false)
+          if (nextTier === privacyTier) return Promise.resolve(false)
+          return runOps([{ op: 'set', path: ['privacyTier'], value: nextTier }])
         }
 
-        var onToggleConfirmBeforeSend = function () {
-          runOps([{ op: 'set', path: ['confirmBeforeSend'], value: !confirmBeforeSend }])
+        var onToggleDecisionLog = function () {
+          return runOps([{ op: 'set', path: ['decisionLogEnabled'], value: !decisionLogEnabled }])
         }
 
-        var onToggleRedact = function () {
-          runOps([{ op: 'set', path: ['redactBeforeSend'], value: !redactBeforeSend }])
-        }
-
-        var onPickSecretPolicy = function (nextPolicy) {
-          if (nextPolicy !== 'mask' && nextPolicy !== 'block') return
-          if (nextPolicy === secretPolicy) return
-          runOps([{ op: 'set', path: ['secretPolicy'], value: nextPolicy }])
-        }
-
-        var onToggleOutboundImages = function () {
-          runOps([{ op: 'set', path: ['outboundImagesEnabled'], value: !outboundImagesEnabled }])
-        }
-
-        var onPickMaxImages = function (raw) {
-          var n = Math.round(Number(raw))
-          if (!Number.isFinite(n) || n < 0) return
-          if (n === maxOutboundImages) return
-          runOps([{ op: 'set', path: ['maxOutboundImages'], value: n }])
-        }
-
-        var onPickMaxImageBytes = function (raw) {
-          var n = Math.round(Number(raw))
-          if (!Number.isFinite(n) || n <= 0) return
-          if (n === maxOutboundImageBytes) return
-          runOps([{ op: 'set', path: ['maxOutboundImageBytes'], value: n }])
-        }
-
-        var onPickBudget = function (path, raw) {
-          var n = Math.round(Number(raw))
-          if (!Number.isFinite(n) || n < 0) n = 0
-          var current = path === 'budgetMaxCallsPerSession' ? budgetSession
-            : path === 'budgetMaxCallsPerDay' ? budgetDay
-              : path === 'budgetMaxTokensPerSession' ? budgetTokensSession : budgetTokensDay
-          if (n === current) return
-          runOps([{ op: 'set', path: [path], value: n }])
-        }
-
-        var onPickContextStrategy = function (nextStrategy) {
-          if (nextStrategy !== 'economy' && nextStrategy !== 'smart' && nextStrategy !== 'complete') return
-          if (nextStrategy === contextStrategy) return
-          runOps([{ op: 'set', path: ['contextStrategy'], value: nextStrategy }])
-        }
-
-        var onPickModelContextWindow = function (raw) {
-          var n = Math.round(Number(raw))
-          if (!Number.isFinite(n) || n < 0) n = 0
-          if (n === modelContextWindow) return
-          runOps([{ op: 'set', path: ['modelContextWindow'], value: n }])
-        }
-
-        var onPickFallbackRoute = function (raw) {
-          var next = typeof raw === 'string' ? raw.trim() : ''
-          if (next === fallbackRoute) return
-          runOps([{ op: 'set', path: ['fallbackRoute'], value: next }])
-        }
-
-        var onPickAuditPolicy = function (nextPolicy) {
-          if (nextPolicy !== 'explicit' && nextPolicy !== 'off') return
-          if (nextPolicy === auditPolicy) return
-          runOps([{ op: 'set', path: ['auditPolicy'], value: nextPolicy }])
-        }
-
-        var onPickAuditFamilyPolicy = function (nextPolicy) {
-          if (nextPolicy !== 'prefer_different' && nextPolicy !== 'require_verified_different') return
-          if (nextPolicy === auditFamilyPolicy) return
-          runOps([{ op: 'set', path: ['auditFamilyPolicy'], value: nextPolicy }])
-        }
-
-        var onToggleMainModel = function (entry) {
-          var key = normalizeKey(entry.provider, entry.id)
-          if (key === '') return
-          var exists = mainModels.indexOf(key) !== -1
-          var nextList = exists
-            ? mainModels.filter(function (item) { return item !== key })
-            : mainModels.concat([key])
-          runOps([{ op: 'set', path: ['mainModels'], value: nextList }])
-        }
-
-        var onRemoveMainModel = function (key) {
-          var nextList = mainModels.filter(function (item) { return item !== key })
-          runOps([{ op: 'set', path: ['mainModels'], value: nextList }])
-        }
-
-        var advisorPickerNode = null
-        if (pickerOpen) {
-          var built = renderCatalogBrowser({
-            t: t,
-            models: models,
-            catalog: catalog,
-            remoteReady: remoteReady,
-            query: query,
-            setQuery: setQuery,
-            selectedTab: selectedTab,
-            setSelectedTab: setSelectedTab,
-            defaultProvider: provider,
-            searchPlaceholder: t.searchPlaceholder,
-            alwaysShowSearch: true,
-            isSelected: function (entry) { return entry.provider === provider && entry.id === model },
-            onSelect: onSelectAdvisorModel,
-            onEscapeClose: function () { setPickerOpen(false) },
-            onRetry: retryCatalog,
-          })
-          advisorPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'advisor' },
-            built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
-            h('div', { className: 'ca-menuList' }, built.listItems))
-        }
-
-        var mainPickerNode = null
-        if (scopeMode === 'selected' && mainPickerOpen) {
-          var mainBuilt = renderCatalogBrowser({
-            t: t,
-            models: models,
-            catalog: catalog,
-            remoteReady: remoteReady,
-            query: mainQuery,
-            setQuery: setMainQuery,
-            selectedTab: mainSelectedTab,
-            setSelectedTab: setMainSelectedTab,
-            defaultProvider: '',
-            searchPlaceholder: t.mainModelsSearch,
-            alwaysShowSearch: true,
-            isSelected: function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
-            onSelect: onToggleMainModel,
-            onEscapeClose: function () { setMainPickerOpen(false) },
-            onRetry: retryCatalog,
-          })
-          mainPickerNode = h('div', { className: 'ca-inlinePicker', 'data-picker': 'main-models' },
-            mainBuilt.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, mainBuilt.sticky) : null,
-            h('div', { className: 'ca-menuList' }, mainBuilt.listItems))
-        }
-
-        var summaryTitle = !enabled && hasModel
-          ? t.lastRemembered + currentDisplay + t.lastRememberedEnd
-          : currentDisplay
-        var summarySub = hasModel ? (provider + '/' + model) : t.modelHint
-
-        var needsModelFirst = !enabled && !hasModel
-        var heroState = needsModelFirst ? 'warn' : (!enabled ? 'off' : (hasModel ? 'on' : 'warn'))
-        var heroTitle = enabled
-          ? (hasModel ? (t.heroReadyPrefix + currentDisplay) : t.heroNoModel)
-          : (hasModel ? (t.heroPausedPrefix + currentDisplay + t.heroPausedSuffix) : t.heroNeedModel)
-        var heroHint = unavailable ? t.unavailable : (needsModelFirst ? t.enabledHintNeedModel : t.enabledHint)
-        var sameAsAllowedMain = hasModel && scopeMode === 'selected'
-          && mainModels.indexOf(normalizeKey(provider, model)) !== -1
-
-        var probeNode = null
-        if (probe.status !== 'idle') {
-          var probeClass = probe.status === 'ok'
-            ? 'ca-probeResult ca-probeOk'
-            : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
-          probeNode = h('div', { className: probeClass, role: 'status', 'data-probe-status': probe.status },
-            probe.message,
-            probe.code === 'AUX_DISABLED'
-              ? h('div', { style: { marginTop: '4px', opacity: 0.9 } }, t.auxDisabledHint)
-              : null)
-        }
-
-        var triggerSection = h('div', { className: 'ca-section', 'data-section': 'triggers' },
-          h('div', { className: 'ca-title' }, t.triggersTitle),
-          h('div', { className: 'ca-hint', 'data-trigger-combo': strategy + ':finalReview=' + (finalReview ? 'on' : 'off') },
-            t.triggersStrategy + '：' + (strategy === 'breakthrough' ? t.strategyBreakthrough : (strategy === 'proactive' ? t.strategyProactive : t.strategyMinimax))
-            + ' · ' + t.triggersFinalReview + '：' + (finalReview ? t.finalReviewOn : t.finalReviewOff)
-            + ' · ' + t.triggersProactive + '：' + (strategy === 'proactive' ? t.triggersProactiveOn : t.triggersProactiveOff)
-            + ' · ' + t.triggersStuckNudge + '：' + (strategy === 'breakthrough' ? t.triggersOn : t.triggersOff)),
-          strategy === 'breakthrough' && !finalReview
-            ? h('div', { className: 'ca-error', 'data-trigger-warning': 'no-fallback' }, t.triggerNoFallbackWarn)
-            : null,
-          routeConflict
-            ? h('div', { className: 'ca-error', 'data-route-conflict': 'true' },
-              t.routeConflictWarn.replace('{route}', rawRouteField).replace('{effective}', provider + '/' + model))
-            : (hasModel ? h('div', { className: 'ca-hint', 'data-effective-route': 'true' }, t.effectiveRouteLabel.replace('{route}', provider + '/' + model)) : null),
-          h('div', { className: 'ca-hint', 'data-audit-entry': 'true', 'data-audit-available': auditEntryState === t.auditEntryAvailable ? 'true' : 'false' }, auditEntryLine),
-          h('div', { className: 'ca-hint', 'data-recent-turns': 'true' }, (function () {
-            if (statsState.status === 'loading' || statsState.status === 'idle') return t.recentTurnsLoading
-            var recent = statsState.status === 'ready' && statsState.data && typeof statsState.data === 'object' ? statsState.data.recentTurns : null
-            if (!recent || typeof recent !== 'object') return t.recentTurnsUnavailable
-            var windowN = typeof recent.windowSize === 'number' ? recent.windowSize : 20
-            if (!(recent.turns > 0)) return t.recentTurnsEmpty
-            return t.recentTurnsTitle.replace('{n}', String(windowN)) + '：'
-              + t.recentTurnsLine
-                .replace('{injected}', String(recent.nudgeInjected || 0))
-                .replace('{followed}', String(recent.nudgeFollowed || 0))
-                .replace('{succeeded}', String(recent.nudgeSucceeded || 0))
-                .replace('{calls}', String(recent.calls || 0))
-          })()),
-          h('div', { className: 'ca-hint', 'data-recent-turns-terms': 'true' }, t.recentTurnsTerms))
-        return h('div', { className: 'ca-card' },
-          // 1. 状态总览卡 + 全局开关
-          h('div', { className: 'ca-heroCard', 'data-state': heroState },
-            h('div', { className: 'ca-heroLeft' },
-              h('span', { className: 'ca-statusDot', 'data-state': heroState, 'aria-hidden': 'true' }),
-              h('div', null,
-                h('div', { className: 'ca-title' }, heroTitle),
-                h('div', { className: 'ca-hint' }, heroHint),
-                unavailable ? null : h('div', {
-                  className: 'ca-enableNotice' + (confirmBeforeSend ? '' : ' ca-enableNoticeWarn'),
-                  role: 'status',
-                  'data-enable-send-mode': confirmBeforeSend ? 'confirm' : 'silent',
-                }, confirmBeforeSend ? t.enableConfirmNotice : t.enableSilentNotice))),
+        function renderSwitchRow(key, title, hint, checked, action, onClick) {
+          return h('div', { className: 'ca-settingsRow', 'data-setting': key },
+            h('div', { className: 'ca-settingsRowCopy' },
+              h('div', { className: 'ca-settingsRowTitle' }, title),
+              h('div', { className: 'ca-settingsRowHint' }, hint)),
             h('button', {
               type: 'button',
-              className: 'ca-switch',
+              className: 'ca-settingsSwitch',
               role: 'switch',
-              'aria-checked': enabled,
-              'data-on': enabled ? 'true' : 'false',
-              'aria-label': t.enabled,
+              'aria-checked': checked,
+              'aria-label': title,
+              'data-action': action,
+              'data-on': checked ? 'true' : 'false',
               disabled: disabled,
-              onClick: onToggle,
-            }, h('span', { className: 'ca-knob' }))),
+              onClick: onClick,
+            }, h('span', { className: 'ca-settingsSwitchKnob', 'aria-hidden': 'true' })))
+        }
 
-          // 2. 顾问模型 + 测活 + 推理强度
-          h('div', { className: 'ca-section' },
-            h('div', null,
-              h('div', { className: 'ca-title' }, t.model),
-              h('div', { className: 'ca-hint' }, t.modelHint)),
-            h('div', { className: 'ca-modelSummary' },
-              h('div', { className: 'ca-modelSummaryMain' },
-                h('div', { className: 'ca-modelSummaryName' }, summaryTitle),
-                h('div', { className: 'ca-modelSummarySub' }, summarySub)),
-              h('div', { className: 'ca-btnRow' },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-btn ca-btnPrimary',
-                  'data-action': 'pick-advisor',
-                  disabled: disabled,
-                  onClick: function () { setPickerOpen(!pickerOpen) },
-                }, pickerOpen ? t.collapsePicker : (hasModel ? t.changeModel : t.pickModel)),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-btn',
-                  'data-action': 'test-advisor',
-                  disabled: !hasModel || probe.status === 'pending',
-                  onClick: onTestAdvisor,
-                }, probe.status === 'pending' ? t.testingBtn : t.testBtn),
-                hasModel
-                  ? h('button', {
-                    type: 'button',
-                    className: 'ca-btn',
-                    'data-action': 'clear-advisor',
-                    disabled: disabled,
-                    onClick: onClearModel,
-                  }, t.clearModel)
-                  : null)),
-            probeNode,
-            sameAsAllowedMain
-              ? h('div', { className: 'ca-warnBanner', role: 'alert', 'data-same-model-warning': 'true' }, t.sameModelListWarn)
-              : null,
-            hasModel && effortChoices.length > 1
-              ? renderEffortStrip(t, effortChoices, effort, disabled || !enabled, onPickEffort)
-              : null,
-            advisorPickerNode),
-
-          // 3. 协作模式三档切换（节点把关 / 疑难会诊 / 定时巡检）
-          h('div', { className: 'ca-section' },
-            h('div', null,
-              h('div', { className: 'ca-title' }, t.strategy),
-              h('div', { className: 'ca-hint' },
-                strategy === 'proactive'
-                  ? t.strategyProactiveHint
-                  : (strategy === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint))),
-            h('div', { className: 'ca-modeGrid', role: 'group', 'aria-label': t.strategy },
-              h('button', {
-                type: 'button',
-                className: 'ca-modeCard',
-                'data-strategy': 'minimax',
-                'data-active': strategy === 'minimax' ? 'true' : 'false',
-                disabled: disabled,
-                onClick: function () { onPickStrategy('minimax') },
-              },
-              h('span', { className: 'ca-modeTitle' }, t.strategyMinimax),
-              h('span', { className: 'ca-modeDesc' }, t.strategyMinimaxBrief)),
-              h('button', {
-                type: 'button',
-                className: 'ca-modeCard',
-                'data-strategy': 'breakthrough',
-                'data-active': strategy === 'breakthrough' ? 'true' : 'false',
-                disabled: disabled,
-                onClick: function () { onPickStrategy('breakthrough') },
-              },
-              h('span', { className: 'ca-modeTitle' }, t.strategyBreakthrough),
-              h('span', { className: 'ca-modeDesc' }, t.strategyBreakthroughBrief)),
-              h('button', {
-                type: 'button',
-                className: 'ca-modeCard',
-                'data-strategy': 'proactive',
-                'data-active': strategy === 'proactive' ? 'true' : 'false',
-                disabled: disabled,
-                onClick: function () { onPickStrategy('proactive') },
-              },
-              h('span', { className: 'ca-modeTitle' }, t.strategyProactive),
-              h('span', { className: 'ca-modeDesc' }, t.strategyProactiveBrief))),
-            strategy === 'proactive'
-              ? h('div', { className: 'ca-stepsRow', 'data-proactive-steps': 'true' },
-                h('div', null,
-                  h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.reviewEverySteps),
-                  h('div', { className: 'ca-hint', style: { marginTop: '2px' } }, t.reviewEveryStepsHint)),
-                h('div', { className: 'ca-btnRow' },
-                  [5, 10, 15, 20].map(function (preset) {
-                    return h('button', {
-                      key: String(preset),
-                      type: 'button',
-                      className: 'ca-menuEffortPill',
-                      'data-step-preset': String(preset),
-                      'data-selected': reviewEverySteps === preset ? 'true' : 'false',
-                      disabled: disabled,
-                      onClick: function () { onPickSteps(preset) },
-                    }, preset + ' ' + t.stepsUnit)
-                  }),
-                  h('span', { className: 'ca-stepsInputWrap' },
-                    h('input', {
-                      type: 'number',
-                      min: 1,
-                      max: 100,
-                      className: 'ca-stepsInput',
-                      'aria-label': t.reviewEverySteps,
-                      value: reviewEverySteps,
-                      disabled: disabled,
-                      onChange: function (event) { onPickSteps(event.target.value) },
-                    }),
-                    h('span', { className: 'ca-hint', style: { marginTop: 0 } }, t.stepsUnit))))
-              : null),
-
-          // 3.5 交付前收尾审阅开关（上游 0.8.5 final review）
-          h('div', { className: 'ca-section' },
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.finalReview),
-                h('div', { className: 'ca-hint' }, t.finalReviewHint)),
-              h('button', {
-                type: 'button',
-                className: 'ca-switch',
-                role: 'switch',
-                'aria-checked': finalReview,
-                'data-on': finalReview ? 'true' : 'false',
-                'data-final-review': finalReview ? 'true' : 'false',
-                'aria-label': t.finalReview,
-                disabled: disabled || !enabled,
-                onClick: onToggleFinalReview,
-              }, h('span', { className: 'ca-knob' })))),
-
-          // 3.5.1 生效触发组合、路由冲突与近 N 回合提醒计数
-          triggerSection,
-
-          h('div', { className: 'ca-section', 'data-section': 'budget' },
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.budget),
-                h('div', { className: 'ca-hint' }, t.budgetHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.budget },
-                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetSession),
-                h('input', {
-                  type: 'number',
-                  min: 0,
-                  className: 'ca-stepsInput',
-                  'aria-label': t.budgetSession,
-                  'data-budget-field': 'session',
-                  value: budgetSession === 0 ? '' : String(budgetSession),
-                  placeholder: t.budgetUnlimited,
-                  disabled: disabled,
-                  onChange: function (event) { onPickBudget('budgetMaxCallsPerSession', event.target.value) },
-                }),
-                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetDay),
-                h('input', {
-                  type: 'number',
-                  min: 0,
-                  className: 'ca-stepsInput',
-                  'aria-label': t.budgetDay,
-                  'data-budget-field': 'day',
-                  value: budgetDay === 0 ? '' : String(budgetDay),
-                  placeholder: t.budgetUnlimited,
-                  disabled: disabled,
-                  onChange: function (event) { onPickBudget('budgetMaxCallsPerDay', event.target.value) },
-                }))),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.decisionLog),
-                h('div', { className: 'ca-hint' }, t.decisionLogHint)),
-              h('button', {
-                type: 'button',
-                className: 'ca-switch',
-                role: 'switch',
-                'aria-checked': decisionLogEnabled,
-                'data-on': decisionLogEnabled ? 'true' : 'false',
-                'data-decision-log': decisionLogEnabled ? 'true' : 'false',
-                'aria-label': t.decisionLog,
-                disabled: disabled,
-                onClick: onToggleDecisionLog,
-              }, h('span', { className: 'ca-knob' })))),
-
-          // 3.7 隐私：档位 / 脱敏与凭据 / 图片外发三道闸门
-          h('div', { className: 'ca-section', 'data-section': 'privacy' },
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.privacyTier),
-                h('div', { className: 'ca-hint' }, t.privacyTierHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.privacyTier },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-privacy-tier': 'full',
-                  'data-active': privacyTier === 'full' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickPrivacyTier('full') },
-                }, t.privacyTierFull),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-privacy-tier': 'summary',
-                  'data-active': privacyTier === 'summary' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickPrivacyTier('summary') },
-                }, t.privacyTierSummary))),
-            privacyTier === 'summary'
-              ? h('div', { className: 'ca-hint', 'data-privacy-warning': 'true' }, t.privacyTierSummaryWarn)
-              : null,
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.confirmBeforeSend),
-                h('div', { className: 'ca-hint' }, t.confirmBeforeSendHint)),
-              h('button', {
-                type: 'button',
-                className: 'ca-switch',
-                role: 'switch',
-                'aria-checked': confirmBeforeSend,
-                'data-on': confirmBeforeSend ? 'true' : 'false',
-                'data-confirm-before-send': confirmBeforeSend ? 'true' : 'false',
-                'aria-label': t.confirmBeforeSend,
-                disabled: disabled,
-                onClick: onToggleConfirmBeforeSend,
-              }, h('span', { className: 'ca-knob' }))),
-            !confirmBeforeSend
-              ? h('div', { className: 'ca-warnBanner', role: 'status', 'data-silent-send-status': 'true' }, t.silentSendStatus)
-              : null,
-            h('div', { className: 'ca-settingBlock', 'data-setting-group': 'redaction-secret-policy' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.redaction),
-                h('div', { className: 'ca-hint' }, t.redactionHint)),
-              h('div', { className: 'ca-settingSubgroup', 'data-setting-group': 'redaction' },
-                h('div', null,
-                  h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.redactBeforeSend),
-                  h('div', { className: 'ca-hint' }, t.redactBeforeSendHint)),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-switch',
-                  role: 'switch',
-                  'aria-checked': redactBeforeSend,
-                  'aria-label': t.redactBeforeSend,
-                  'data-on': redactBeforeSend ? 'true' : 'false',
-                  'data-redact': 'true',
-                  disabled: disabled,
-                  onClick: onToggleRedact,
-                }, h('span', { className: 'ca-knob' }))),
-              h('div', { className: 'ca-settingSubgroup', 'data-setting-group': 'secret-policy' },
-                h('div', null,
-                  h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.secretPolicy),
-                  h('div', { className: 'ca-hint' }, t.secretPolicyHint)),
-                h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.secretPolicy },
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-segBtn',
-                    'data-secret-policy': 'mask',
-                    'data-active': secretPolicy === 'mask' ? 'true' : 'false',
-                    disabled: disabled,
-                    onClick: function () { onPickSecretPolicy('mask') },
-                  }, t.secretPolicyMask),
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-segBtn',
-                    'data-secret-policy': 'block',
-                    'data-active': secretPolicy === 'block' ? 'true' : 'false',
-                    disabled: disabled,
-                    onClick: function () { onPickSecretPolicy('block') },
-                  }, t.secretPolicyBlock)))),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.outboundImages),
-                h('div', { className: 'ca-hint' }, t.outboundImagesHint),
-                imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
-              h('div', { className: 'ca-inlineSwitch' },
-                h('span', {
-                  className: 'ca-switchState',
-                  'data-on': outboundImagesEnabled ? 'true' : 'false',
-                  'data-outbound-images-state': 'true',
-                }, outboundImagesEnabled ? t.outboundImagesOn : t.outboundImagesOff),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-switch',
-                  role: 'switch',
-                  'aria-checked': outboundImagesEnabled,
-                  'aria-label': t.outboundImagesEnabled,
-                  'data-on': outboundImagesEnabled ? 'true' : 'false',
-                  'data-outbound-images': 'true',
-                  disabled: disabled,
-                  onClick: onToggleOutboundImages,
-                }, h('span', { className: 'ca-knob' }))))),
-
-          // 4. 生效范围 + 指定主模型多选
-          h('div', { className: 'ca-section' },
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.scope),
-                h('div', { className: 'ca-hint' }, scopeMode === 'selected' ? t.scopeSelectedHint : t.scopeAllHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.scope },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-scope': 'all',
-                  'data-active': scopeMode === 'all' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickScope('all') },
-                }, t.scopeAll),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-scope': 'selected',
-                  'data-active': scopeMode === 'selected' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickScope('selected') },
-                }, t.scopeSelected))),
-            scopeMode === 'selected'
-              ? h('div', { className: 'ca-btnRow' },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-btn',
-                  'data-action': 'manage-main-models',
-                  disabled: disabled,
-                  onClick: function () { setMainPickerOpen(!mainPickerOpen) },
-                }, mainPickerOpen ? t.mainModelsClose : t.mainModelsManage))
-              : null,
-            scopeMode === 'selected'
-              ? (mainModels.length > 0
-                ? h('div', { className: 'ca-chips' }, mainModels.map(function (key) {
-                  var slash = key.indexOf('/')
-                  var mp = key.slice(0, slash)
-                  var mm = key.slice(slash + 1)
-                  var info = findModelLabel(models, mp, mm)
-                  return h('span', { key: key, className: 'ca-chip', 'data-main-model': key },
-                    h('span', null, info.providerName + ' · ' + info.name),
-                    h('button', {
-                      type: 'button',
-                      className: 'ca-chipRemove',
-                      'aria-label': t.mainModelsRemove + ' ' + info.name,
-                      disabled: disabled,
-                      onClick: function () { onRemoveMainModel(key) },
-                    }, '×'))
-                }))
-                : h('div', { className: 'ca-hint' }, t.mainModelsEmpty))
-              : null,
-            mainPickerNode),
-
-          // 4.5 高级选项：不打扰默认界面；内部/弃用键不再出现在任何公开表单。
-          h('details', { className: 'ca-section ca-advanced', 'data-section': 'advanced' },
-            h('summary', { className: 'ca-title' }, t.advancedTitle),
-            h('div', { className: 'ca-hint' }, t.advancedHint),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.contextStrategy),
-                h('div', { className: 'ca-hint' }, t.contextStrategyHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.contextStrategy },
-                ['economy', 'smart', 'complete'].map(function (mode) {
-                  return h('button', {
-                    key: mode,
-                    type: 'button',
-                    className: 'ca-segBtn',
-                    'data-context-strategy': mode,
-                    'data-active': contextStrategy === mode ? 'true' : 'false',
-                    disabled: disabled,
-                    onClick: function () { onPickContextStrategy(mode) },
-                  }, mode === 'economy' ? t.contextStrategyEconomy : (mode === 'complete' ? t.contextStrategyComplete : t.contextStrategySmart))
-                }))),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.modelContextWindow),
-                h('div', { className: 'ca-hint' }, t.modelContextWindowHint)),
-              h('input', {
-                type: 'number',
-                min: 0,
-                className: 'ca-stepsInput',
-                'aria-label': t.modelContextWindow,
-                'data-advanced-field': 'modelContextWindow',
-                value: modelContextWindow === 0 ? '' : String(modelContextWindow),
-                placeholder: '0',
-                disabled: disabled,
-                onChange: function (event) { onPickModelContextWindow(event.target.value) },
-              })),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.fallbackRoute),
-                h('div', { className: 'ca-hint' }, t.fallbackRouteHint)),
-              h('input', {
-                type: 'text',
-                className: 'ca-stepsInput',
-                'aria-label': t.fallbackRoute,
-                'data-advanced-field': 'fallbackRoute',
-                value: fallbackRoute,
-                placeholder: t.fallbackRoutePlaceholder,
-                disabled: disabled,
-                onChange: function (event) { onPickFallbackRoute(event.target.value) },
-              })),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.budgetTokens),
-                h('div', { className: 'ca-hint' }, t.budgetTokensHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.budgetTokens },
-                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetTokensSession),
-                h('input', {
-                  type: 'number',
-                  min: 0,
-                  className: 'ca-stepsInput',
-                  'aria-label': t.budgetTokensSession,
-                  'data-budget-field': 'token-session',
-                  value: budgetTokensSession === 0 ? '' : String(budgetTokensSession),
-                  placeholder: t.budgetUnlimited,
-                  disabled: disabled,
-                  onChange: function (event) { onPickBudget('budgetMaxTokensPerSession', event.target.value) },
-                }),
-                h('span', { className: 'ca-hint', style: { marginTop: '0', marginRight: '4px' } }, t.budgetTokensDay),
-                h('input', {
-                  type: 'number',
-                  min: 0,
-                  className: 'ca-stepsInput',
-                  'aria-label': t.budgetTokensDay,
-                  'data-budget-field': 'token-day',
-                  value: budgetTokensDay === 0 ? '' : String(budgetTokensDay),
-                  placeholder: t.budgetUnlimited,
-                  disabled: disabled,
-                  onChange: function (event) { onPickBudget('budgetMaxTokensPerDay', event.target.value) },
-                }))),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.auditPolicyLabel),
-                h('div', { className: 'ca-hint' }, t.auditPolicyHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.auditPolicyLabel },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-audit-policy': 'explicit',
-                  'data-active': auditPolicy === 'explicit' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickAuditPolicy('explicit') },
-                }, t.auditPolicyExplicit),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-audit-policy': 'off',
-                  'data-active': auditPolicy === 'off' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickAuditPolicy('off') },
-                }, t.auditPolicyOff))),
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.auditFamilyPolicyLabel),
-                h('div', { className: 'ca-hint' }, t.auditFamilyPolicyHint)),
-              h('div', { className: 'ca-segGroup', role: 'group', 'aria-label': t.auditFamilyPolicyLabel },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-audit-family': 'prefer_different',
-                  'data-active': auditFamilyPolicy === 'prefer_different' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickAuditFamilyPolicy('prefer_different') },
-                }, t.auditFamilyPrefer),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-segBtn',
-                  'data-audit-family': 'require_verified_different',
-                  'data-active': auditFamilyPolicy === 'require_verified_different' ? 'true' : 'false',
-                  disabled: disabled,
-                  onClick: function () { onPickAuditFamilyPolicy('require_verified_different') },
-                }, t.auditFamilyVerified))),
-            h('div', { className: 'ca-presetRows', 'data-setting-group': 'image-limits' },
-              h('div', null,
-                h('div', { className: 'ca-title', style: { fontSize: '13px' } }, t.advancedImagesTitle),
-                h('div', { className: 'ca-hint' }, t.advancedImagesHint),
-                imagesMoot ? h('div', { className: 'ca-hint', 'data-images-muted': 'true' }, t.outboundImagesMutedHint) : null),
-              h('div', { className: 'ca-presetRow' },
-                h('span', { className: 'ca-presetLabel' }, t.maxOutboundImages),
+        return h('div', { className: 'ca-settingsPage', 'data-settings-page': 'consult-advisor' },
+          h('p', { className: 'ca-settingsIntro', 'data-settings-intro': 'true' }, t.settingsIntro),
+          unavailable
+            ? h('div', { className: 'ca-settingsNotice', role: 'status', 'data-settings-status': 'unavailable' }, t.unavailable)
+            : null,
+          h('div', { className: 'ca-settingsGroup' },
+            h('div', { className: 'ca-settingsGroupLabel' }, t.settingsAdvancedGroup),
+            h('div', { className: 'ca-settingsCard', 'data-settings-card': 'advanced' },
+              renderSwitchRow(
+                'confirmBeforeSend',
+                t.confirmBeforeSend,
+                t.settingsConfirmHint,
+                confirmBeforeSend,
+                'toggle-confirm-before-send',
+                onToggleConfirmBeforeSend,
+              ),
+              renderSwitchRow(
+                'redactBeforeSend',
+                t.settingsRedactLabel,
+                t.redactBeforeSendHint,
+                redactBeforeSend,
+                'toggle-redact-before-send',
+                onToggleRedactBeforeSend,
+              ),
+              h('div', { className: 'ca-settingsRow', 'data-setting': 'privacyTier' },
+                h('div', { className: 'ca-settingsRowCopy' },
+                  h('div', { className: 'ca-settingsRowTitle' }, t.privacyTier),
+                  h('div', { className: 'ca-settingsRowHint' }, t.settingsPrivacyHint)),
                 h('div', {
-                  className: 'ca-segGroup',
+                  className: 'ca-settingsSeg',
                   role: 'group',
-                  'aria-label': t.maxOutboundImages,
-                  'data-image-count-preset-group': 'true',
+                  'aria-label': t.privacyTier,
+                  'data-privacy-tier-group': 'true',
                 },
-                  [0, 2, 4, 8].map(function (preset) {
-                    return h('button', {
-                      key: 'images-' + String(preset),
-                      type: 'button',
-                      className: 'ca-menuEffortPill',
-                      'data-image-count-preset': String(preset),
-                      'data-selected': maxOutboundImages === preset ? 'true' : 'false',
-                      disabled: disabled || imagesMoot,
-                      onClick: function () { onPickMaxImages(preset) },
-                    }, preset === 0 ? t.budgetUnlimited : preset + ' ' + t.imageCountUnit)
-                  }))),
-              h('div', { className: 'ca-presetRow' },
-                h('span', { className: 'ca-presetLabel' }, t.maxOutboundImageBytes),
-                h('div', {
-                  className: 'ca-segGroup',
-                  role: 'group',
-                  'aria-label': t.maxOutboundImageBytes,
-                  'data-image-bytes-preset-group': 'true',
-                }, [262144, 1048576, 4194304].map(function (preset) {
-                  return h('button', {
-                    key: 'bytes-' + String(preset),
+                  h('button', {
                     type: 'button',
-                    className: 'ca-menuEffortPill',
-                    'data-image-bytes-preset': String(preset),
-                    'data-selected': maxOutboundImageBytes === preset ? 'true' : 'false',
-                    disabled: disabled || imagesMoot,
-                    onClick: function () { onPickMaxImageBytes(preset) },
-                  }, preset === 262144 ? '256 KB' : preset === 1048576 ? '1 MB' : '4 MB')
-                }))))),
-
-          // 5. 本次运行轻量统计（按需拉取，纯元数据）
-          h('div', { className: 'ca-section', 'data-section': 'stats' },
-            h('div', { className: 'ca-row' },
-              h('div', null,
-                h('div', { className: 'ca-title' }, t.statsTitle),
-                h('div', { className: 'ca-hint' }, t.statsHint)),
-              h('button', {
-                type: 'button',
-                className: 'ca-btn',
-                'data-action': 'refresh-stats',
-                disabled: statsState.status === 'loading',
-                onClick: onRefreshStats,
-              }, statsState.status === 'loading'
-                ? t.statsLoading
-                : (statsState.status === 'idle' ? t.statsLoadBtn : t.statsRefreshBtn))),
-            renderStatsBody(t, statsState)),
-
-          failed ? h('div', { className: 'ca-error' }, t.failed) : null,
-          h('div', { className: 'ca-notice' }, t.notice))
+                    className: 'ca-settingsSegBtn',
+                    'data-privacy-tier': 'full',
+                    'data-active': privacyTier === 'full' ? 'true' : 'false',
+                    'aria-pressed': privacyTier === 'full',
+                    disabled: disabled,
+                    onClick: function () { return onPickPrivacyTier('full') },
+                  }, t.settingsPrivacyFull),
+                  h('button', {
+                    type: 'button',
+                    className: 'ca-settingsSegBtn',
+                    'data-privacy-tier': 'summary',
+                    'data-active': privacyTier === 'summary' ? 'true' : 'false',
+                    'aria-pressed': privacyTier === 'summary',
+                    disabled: disabled,
+                    onClick: function () { return onPickPrivacyTier('summary') },
+                  }, t.settingsPrivacySummary))),
+              renderSwitchRow(
+                'decisionLogEnabled',
+                t.decisionLog,
+                t.decisionLogHint,
+                decisionLogEnabled,
+                'toggle-decision-log',
+                onToggleDecisionLog,
+              ))),
+          failed
+            ? h('div', { className: 'ca-settingsError', role: 'alert', 'data-settings-error': 'true' }, t.failed)
+            : null)
       }
     }
 
     // ---- client-src/composer-capsule.js ----
-    // consult-advisor 输入框工具栏胶囊与悬浮控制面板（由 scripts/build-client.mjs 拼入 client.js）。
+    // consult-advisor 输入框工具栏胶囊与单页会话控制面板（由 scripts/build-client.mjs 拼入 client.js）。
+    // 顾问按对话自决：这里只读写当前对话的模型、开关与策略，不再提供全局页或全局写入口。
 
     function createAdvisorCapsule(deps) {
       var h = deps.h
@@ -2892,18 +1910,11 @@ window.__ModuleLoader__.load({
       var useLang = deps.useLang
       var useForm = deps.useForm
       var useRemoteReady = deps.useRemoteReady
-      var getForm = deps.getForm
       var loadCatalog = deps.loadCatalog
-      var fetchStats = deps.fetchStats
       var valueOf = deps.valueOf
-      var mutateOps = deps.mutateOps
-      var write = deps.write
       var createPortal = deps.createPortal
       var renderCatalogBrowser = deps.renderCatalogBrowser
-      var renderEffortStrip = deps.renderEffortStrip
       var executeAdvisorCommand = deps.executeAdvisorCommand
-      var canOpenFullSettings = deps.canOpenFullSettings
-      var openFullSettings = deps.openFullSettings
 
       function renderBotIcon() {
         return h('svg', {
@@ -2917,19 +1928,56 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M8 2v2.5M6 8.5h.01M10 8.5h.01M6.2 10.7h3.6', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }))
       }
 
-      function renderCaretIcon() {
+      function renderChevronRight() {
         return h('svg', {
-          viewBox: '0 0 16 16',
-          width: 10,
-          height: 10,
+          className: 'ca-popCellChevron',
+          viewBox: '0 0 12 12',
+          width: 12,
+          height: 12,
           fill: 'none',
-          stroke: 'currentColor',
-          strokeWidth: 2,
-          strokeLinecap: 'round',
-          strokeLinejoin: 'round',
           'aria-hidden': 'true',
         },
-        h('path', { d: 'M4 10l4-4 4 4' }))
+        h('path', {
+          d: 'M4.5 2.5L8 6L4.5 9.5',
+          stroke: 'currentColor',
+          strokeWidth: 1.35,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }))
+      }
+
+      function renderChevronLeft() {
+        return h('svg', {
+          viewBox: '0 0 12 12',
+          width: 12,
+          height: 12,
+          fill: 'none',
+          'aria-hidden': 'true',
+        },
+        h('path', {
+          d: 'M7.5 2.5L4 6L7.5 9.5',
+          stroke: 'currentColor',
+          strokeWidth: 1.35,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }))
+      }
+
+      function renderCheckIcon() {
+        return h('svg', {
+          width: 14,
+          height: 14,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          'aria-hidden': 'true',
+        },
+        h('path', {
+          d: 'M3 8.5l3.1 3.2L13 4.5',
+          stroke: 'currentColor',
+          strokeWidth: 1.6,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }))
       }
 
       return function AdvisorCapsule(props) {
@@ -2961,40 +2009,38 @@ window.__ModuleLoader__.load({
         var snapshot = useForm()
         var remoteReady = useRemoteReady()
         var value = valueOf(snapshot)
-        var form = getForm()
         var writable = snapshot === undefined || snapshot === null || snapshot.writable !== false
         var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
         var locked = (props !== undefined && props !== null && props.locked === true) || !writable || unavailable
 
-        var globalEnabled = value.enabled === true
-        var sessionEnabledValue = sessionProjection && typeof sessionProjection.enabled === 'boolean' ? sessionProjection.enabled : undefined
-        var sessionBlockedByGlobal = !globalEnabled && sessionEnabledValue === true
-        var effectiveEnabled = globalEnabled && sessionEnabledValue !== false
-        var enabled = globalEnabled
-        var resolvedRoute = resolveAdvisorRoute(value)
-        var globalProvider = resolvedRoute.provider
-        var globalModel = resolvedRoute.model
-        var sessionRoutePinned = sessionProjection !== null
-          && typeof sessionProjection.provider === 'string' && sessionProjection.provider !== ''
-          && typeof sessionProjection.model === 'string' && sessionProjection.model !== ''
-        var effectiveProvider = sessionRoutePinned ? sessionProjection.provider : globalProvider
-        var effectiveModel = sessionRoutePinned ? sessionProjection.model : globalModel
-        var provider = globalProvider
-        var model = globalModel
-        var effort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort : ''
-        var globalStrategy = value.strategy === 'breakthrough' || value.strategy === 'proactive' ? value.strategy : 'minimax'
-        var sessionStrategyValue = sessionProjection && (sessionProjection.strategy === 'minimax' || sessionProjection.strategy === 'breakthrough' || sessionProjection.strategy === 'proactive')
+        var sessionProvider = sessionProjection && typeof sessionProjection.provider === 'string' ? sessionProjection.provider : ''
+        var sessionModel = sessionProjection && typeof sessionProjection.model === 'string' ? sessionProjection.model : ''
+        var sessionHasModel = sessionProvider !== '' && sessionModel !== ''
+        var sessionEffort = sessionProjection && typeof sessionProjection.reasoningEffort === 'string' ? sessionProjection.reasoningEffort : ''
+        var sessionHasEffort = sessionEffort !== ''
+        var sessionStrategy = sessionProjection && (sessionProjection.strategy === 'minimax' || sessionProjection.strategy === 'breakthrough' || sessionProjection.strategy === 'proactive')
           ? sessionProjection.strategy
-          : undefined
-        var effectiveStrategy = sessionStrategyValue !== undefined ? sessionStrategyValue : globalStrategy
-        var strategy = globalStrategy
-        var reviewEverySteps = typeof value.reviewEverySteps === 'number' && Number.isFinite(value.reviewEverySteps) && value.reviewEverySteps >= 1
-          ? Math.min(100, Math.round(value.reviewEverySteps))
-          : 10
-        var scopeMode = value.scope === 'selected' ? 'selected' : 'all'
-        var mainModels = normalizeStringList(value.mainModels)
-        // 交付前收尾审阅开关（与设置页同一个 finalReview 字段，默认开启）。
-        var finalReview = value.finalReview !== false
+          : ''
+        var sessionHasStrategy = sessionStrategy !== ''
+
+        // 记住上次选择：新对话从全局配置预填顾问模型 / 思考深度 / 协作模式，但绝不自动开启。
+        // finalReview 只认本对话开关，全局旧值不静默生效。
+        var sessionFinalReview = sessionProjection !== null && sessionProjection.finalReview === true
+        var rememberedRoute = resolveAdvisorRoute(value)
+        var rememberedEffort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : ''
+        var rememberedStrategy = (value.strategy === 'minimax' || value.strategy === 'breakthrough' || value.strategy === 'proactive')
+          ? value.strategy
+          : 'breakthrough'
+
+        var provider = sessionHasModel ? sessionProvider : rememberedRoute.provider
+        var model = sessionHasModel ? sessionModel : rememberedRoute.model
+        var effort = sessionHasEffort ? sessionEffort : rememberedEffort
+        var strategy = sessionHasStrategy ? sessionStrategy : rememberedStrategy
+        var hasModel = provider !== '' && model !== ''
+        var needsReenable = sessionProjection !== null && sessionProjection.needsReenable === true
+        // 旧版会话被迁移闸门关住时投影里仍是 enabled=true，但对本对话实际未生效；
+        // 胶囊必须与 /advisor 状态一致显示为关闭，一次点击发送 session on 重新开启。
+        var enabled = sessionProjection !== null && sessionProjection.enabled === true && !needsReenable
         var confirmBeforeSend = value.confirmBeforeSend !== false
 
         var openState = useState(false)
@@ -3003,15 +2049,6 @@ window.__ModuleLoader__.load({
         var paneState = useState('home')
         var pane = paneState[0]
         var setPane = paneState[1]
-        var scopeTabState = useState('session')
-        var scopeTab = scopeTabState[0]
-        var setScopeTab = scopeTabState[1]
-        var sessionCustomOpenState = useState(false)
-        var sessionCustomOpen = sessionCustomOpenState[0]
-        var setSessionCustomOpen = sessionCustomOpenState[1]
-        var globalMoreOpenState = useState(false)
-        var globalMoreOpen = globalMoreOpenState[0]
-        var setGlobalMoreOpen = globalMoreOpenState[1]
         var queryState = useState('')
         var query = queryState[0]
         var setQuery = queryState[1]
@@ -3021,30 +2058,18 @@ window.__ModuleLoader__.load({
         var catalogState = useState({ status: 'idle', groups: [], error: undefined })
         var catalog = catalogState[0]
         var setCatalog = catalogState[1]
-        var catalogRetryState = useState(0)
-        var catalogRetryKey = catalogRetryState[0]
-        var setCatalogRetryKey = catalogRetryState[1]
-        var probeState = useState({ status: 'idle', message: '', code: '' })
-        var probe = probeState[0]
-        var setProbe = probeState[1]
-        var statsStateHook = useState({ status: 'idle', data: null })
-        var statsState = statsStateHook[0]
-        var setStatsState = statsStateHook[1]
+        var retryState = useState(0)
+        var retryKey = retryState[0]
+        var setRetryKey = retryState[1]
         var failState = useState(false)
         var failed = failState[0]
         var setFailed = failState[1]
-        var sessionBusyState = useState(false)
-        var sessionBusy = sessionBusyState[0]
-        var setSessionBusy = sessionBusyState[1]
-        var sessionPaused = sessionEnabledValue === false
-        var sessionHasCustomStrategy = sessionStrategyValue !== undefined
-        var sessionHasCustomModel = sessionRoutePinned
-        var sessionOverrideCount = (sessionEnabledValue !== undefined ? 1 : 0)
-          + (sessionHasCustomStrategy ? 1 : 0)
-          + (sessionHasCustomModel ? 1 : 0)
-        var sessionOverrideActive = sessionOverrideCount > 0
-        var sessionActiveOverrideDot = effectiveEnabled && (sessionHasCustomStrategy || sessionHasCustomModel)
-        var sessionControlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || sessionBusy
+        var busyState = useState(false)
+        var busy = busyState[0]
+        var setBusy = busyState[1]
+        var hintState = useState('')
+        var hint = hintState[0]
+        var setHint = hintState[1]
         var posState = useState(null)
         var popPos = posState[0]
         var setPopPos = posState[1]
@@ -3052,67 +2077,20 @@ window.__ModuleLoader__.load({
         var wrapRef = useRef(null)
         var triggerRef = useRef(null)
         var popRef = useRef(null)
+        var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
 
         useEffect(function () {
           if (!remoteReady) return
           if (catalog.status === 'ready' && catalog.groups.length > 0) return
           if (!open && catalog.status === 'error') return
           var live = true
-          setCatalog(function (prev) {
-            return { status: 'loading', groups: prev.groups, error: undefined }
-          })
+          setCatalog(function (prev) { return { status: 'loading', groups: prev.groups, error: undefined } })
           loadCatalog().then(function (next) {
             if (!live) return
-            setCatalog({
-              status: next.error !== undefined ? 'error' : 'ready',
-              groups: next.groups,
-              error: next.error,
-            })
+            setCatalog({ status: next.error !== undefined ? 'error' : 'ready', groups: next.groups, error: next.error })
           })
           return function () { live = false }
-        }, [remoteReady, open, catalogRetryKey])
-
-        var retryCatalog = function () {
-          setCatalog(function (prev) {
-            return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined }
-          })
-          setCatalogRetryKey(catalogRetryKey + 1)
-        }
-
-        useEffect(function () {
-          if (!open || typeof fetchStats !== 'function') return
-          var live = true
-          var timer = null
-          var inFlight = false
-          var hasSuccess = false
-          var refresh = function () {
-            if (!live || inFlight) return
-            inFlight = true
-            fetchStats(sessionId).then(function (result) {
-              if (!live) return
-              if (result && result.ok === true) {
-                var hasSession = Boolean(result.session && typeof result.session === 'object')
-                var target = hasSession ? result.session : result.global
-                if (target && typeof target === 'object') {
-                  hasSuccess = true
-                  setStatsState({ status: 'ready', data: target, scope: hasSession ? 'session' : 'global' })
-                }
-              } else if (!hasSuccess) {
-                setStatsState({ status: 'unavailable', data: null })
-              }
-            }).catch(function () {
-              if (live && !hasSuccess) setStatsState({ status: 'unavailable', data: null })
-            }).then(function () {
-              inFlight = false
-              if (live && typeof setTimeout === 'function') timer = setTimeout(refresh, 1000)
-            })
-          }
-          refresh()
-          return function () {
-            live = false
-            if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer)
-          }
-        }, [open, sessionId])
+        }, [remoteReady, open, retryKey])
 
         useEffect(function () {
           if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
@@ -3123,21 +2101,17 @@ window.__ModuleLoader__.load({
             setOpen(false)
             setPane('home')
             setQuery('')
+            setSelectedTab(null)
           }
           var onKeyDown = function (event) {
             if (event.key !== 'Escape') return
             if (pane !== 'home') {
               if (query !== '') setQuery('')
-              else {
-                setPane('home')
-                setSelectedTab(null)
-              }
+              else { setPane('home'); setSelectedTab(null) }
               return
             }
             setOpen(false)
-            if (triggerRef.current && typeof triggerRef.current.focus === 'function') {
-              triggerRef.current.focus()
-            }
+            if (triggerRef.current && typeof triggerRef.current.focus === 'function') triggerRef.current.focus()
           }
           document.addEventListener('mousedown', onMouseDown, true)
           document.addEventListener('keydown', onKeyDown, true)
@@ -3148,26 +2122,18 @@ window.__ModuleLoader__.load({
         }, [open, pane, query])
 
         useLayoutEffect(function () {
-          if (!open) {
-            setPopPos(null)
-            return
-          }
+          if (!open) { setPopPos(null); return }
           if (typeof window === 'undefined' || !triggerRef.current || typeof triggerRef.current.getBoundingClientRect !== 'function') return
           var place = function () {
             if (!triggerRef.current || typeof triggerRef.current.getBoundingClientRect !== 'function') return
             var rect = triggerRef.current.getBoundingClientRect()
             var margin = 12
-            var pw = popRef.current && typeof popRef.current.offsetWidth === 'number' && popRef.current.offsetWidth > 0
-              ? popRef.current.offsetWidth
-              : 320
-            var ph = popRef.current && typeof popRef.current.offsetHeight === 'number' && popRef.current.offsetHeight > 0
-              ? popRef.current.offsetHeight
-              : 300
+            var fallbackW = pane === 'model' ? 300 : 248
+            var pw = popRef.current && typeof popRef.current.offsetWidth === 'number' && popRef.current.offsetWidth > 0 ? popRef.current.offsetWidth : fallbackW
+            var ph = popRef.current && typeof popRef.current.offsetHeight === 'number' && popRef.current.offsetHeight > 0 ? popRef.current.offsetHeight : 160
             var x = rect.left
             var y = rect.top - 6 - ph
-            if (y < margin && rect.bottom + 6 + ph <= window.innerHeight - margin) {
-              y = rect.bottom + 6
-            }
+            if (y < margin && rect.bottom + 6 + ph <= window.innerHeight - margin) y = rect.bottom + 6
             x = Math.min(Math.max(x, margin), Math.max(margin, window.innerWidth - pw - margin))
             y = Math.min(Math.max(y, margin), Math.max(margin, window.innerHeight - ph - margin))
             setPopPos({ left: Math.round(x), top: Math.round(y) })
@@ -3177,10 +2143,7 @@ window.__ModuleLoader__.load({
             if (popRef.current && typeof popRef.current.contains === 'function' && target && popRef.current.contains(target)) return
             if (triggerRef.current && typeof triggerRef.current.getBoundingClientRect === 'function') {
               var rect = triggerRef.current.getBoundingClientRect()
-              if (rect.bottom < 0 || rect.top > window.innerHeight) {
-                setOpen(false)
-                return
-              }
+              if (rect.bottom < 0 || rect.top > window.innerHeight) { setOpen(false); return }
             }
             place()
           }
@@ -3198,923 +2161,388 @@ window.__ModuleLoader__.load({
               window.removeEventListener('resize', place)
             }
           }
-        }, [open, pane, scopeTab, sessionCustomOpen, globalMoreOpen, sessionOverrideCount, catalog.status, strategy, probe.status, scopeMode, provider, model])
+        }, [open, pane, catalog.status, strategy, provider, model, enabled])
 
         if (isSubagent) return null
 
         var models = flattenCatalog(catalog.groups)
-        var hasModel = provider !== '' && model !== ''
         var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
-        var displayName = labelInfo.name
-        var hasEffectiveModel = effectiveProvider !== '' && effectiveModel !== ''
-        var effectiveLabelInfo = hasEffectiveModel ? findModelLabel(models, effectiveProvider, effectiveModel) : { providerName: '', name: '' }
-        var effectiveDisplayName = effectiveLabelInfo.name
-        var effortChoices = effortsFor(models, provider, model, effort, t.effortDefault)
+        var displayName = labelInfo.name || model
+        var effortChoices = hasModel ? effortsFor(models, provider, model, effort, t.effortDefault) : [{ id: '', name: t.effortDefault }]
+        var selectedEffortChoice = null
+        for (var effortIndex = 0; effortIndex < effortChoices.length; effortIndex += 1) {
+          if (effortChoices[effortIndex].id === effort) { selectedEffortChoice = effortChoices[effortIndex]; break }
+        }
+        var effortDisplay = !hasModel ? t.effortDefault : (selectedEffortChoice !== null ? selectedEffortChoice.name : (effort !== '' ? effort : t.effortDefault))
+        var hasEffortChoices = hasModel && effortChoices.length > 1
+        var strategyLabel = strategy === 'proactive' ? t.strategyProactive : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
+        var strategyShort = strategy === 'proactive' ? t.strategyProactiveShort : (strategy === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
+        var capsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
+        var dotState = needsReenable ? 'pending' : capsuleState
+        var capsuleStatusText = needsReenable
+          ? t.capsuleStatusReenable
+          : (!enabled ? t.menuOff : (hasModel ? t.capsuleStatusOn : t.capsuleStatusNoModel))
+        var capsuleAria = needsReenable
+          ? t.capsuleAriaReenable
+          : (!enabled ? t.capsuleAriaOff : (hasModel ? t.capsuleAriaOn : t.capsuleAriaNoModel))
+        var isZh = t.nav === '顾问'
+        var tooltipModel = hasModel ? displayName : t.menuNone
+        var capsuleTitle = t.nav
+          + (isZh ? '（' + capsuleStatusText + '）：' : ' (' + capsuleStatusText + '): ')
+          + tooltipModel
+          + ' · ' + strategyLabel
+          + ' · ' + t.thinkingDepth + (isZh ? '：' : ': ') + effortDisplay
         var currentMain = mainModelProjection
           ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
           : null
         var mainRouteKey = currentMain && typeof currentMain.provider === 'string' && typeof currentMain.model === 'string'
-          ? normalizeKey(currentMain.provider, currentMain.model)
-          : ''
-        var effectiveRouteKey = hasEffectiveModel ? normalizeKey(effectiveProvider, effectiveModel) : ''
-        var globalRouteKey = hasModel ? normalizeKey(provider, model) : ''
-        var sameModelAsMain = mainRouteKey !== '' && effectiveRouteKey !== '' && mainRouteKey === effectiveRouteKey
-        var globalSameModelAsMain = mainRouteKey !== '' && globalRouteKey !== '' && mainRouteKey === globalRouteKey
-        var sameModelWarnNode = sameModelAsMain
-          ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
-            t.sameModelWarn.replace('{route}', effectiveProvider + '/' + effectiveModel))
-          : null
-        var globalSameModelWarnNode = globalSameModelAsMain
-          ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
-            t.sameModelWarn.replace('{route}', provider + '/' + model))
-          : null
+          ? normalizeKey(currentMain.provider, currentMain.model) : ''
+        var routeKey = hasModel ? normalizeKey(provider, model) : ''
+        var sameModelAsMain = mainRouteKey !== '' && routeKey !== '' && mainRouteKey === routeKey
 
-        var globalCapsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
-        var capsuleState = !effectiveEnabled ? 'off' : (hasEffectiveModel ? 'on' : 'warn')
-        var strategyLabel = effectiveStrategy === 'proactive'
-          ? t.strategyProactive
-          : (effectiveStrategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
-
-        var capsuleAria = !effectiveEnabled
-          ? (globalEnabled && sessionPaused ? t.capsuleLabel + '：' + t.capsuleStatusSessionOff : t.capsuleAriaOff)
-          : (hasEffectiveModel ? t.capsuleAriaOn : t.capsuleAriaNoModel)
-        var capsuleTitle = !effectiveEnabled
-          ? (globalEnabled && sessionPaused
-            ? t.nav + ': ' + t.capsuleStatusSessionOff
-            : (hasEffectiveModel ? t.nav + ': ' + t.capsuleStatusGlobalOff + ' (' + effectiveDisplayName + ')' : t.nav + ': ' + t.capsuleStatusGlobalOff))
-          : (hasEffectiveModel ? t.nav + ': ' + effectiveLabelInfo.providerName + ' · ' + effectiveDisplayName + ' · ' + strategyLabel : t.nav + ': ' + t.menuNone)
-        if (sessionActiveOverrideDot) {
-          capsuleAria = t.sessionOverridden + ' · ' + capsuleAria
-          capsuleTitle = t.sessionOverridden + ' · ' + capsuleTitle
-        }
-
-        var runMutate = function (ops) {
+        var runCommand = function (line, after) {
+          if (controlsDisabled) return
           setFailed(false)
-          return mutateOps(form, ops).then(function (ok) {
-            if (!ok) setFailed(true)
-            return ok
-          })
-        }
-
-        var runSessionCommand = function (line) {
-          if (sessionControlsDisabled) return
-          setFailed(false)
-          setSessionBusy(true)
+          setBusy(true)
           executeAdvisorCommand(sessionId, line).then(function (result) {
-            setSessionBusy(false)
+            setBusy(false)
             if (!result || result.ok !== true) setFailed(true)
+            if (typeof after === 'function') after(result)
           }).catch(function () {
-            setSessionBusy(false)
+            setBusy(false)
             setFailed(true)
           })
         }
 
-        var toggle = function () {
-          if (locked) return
-          if (!enabled && !hasModel) {
-            setPane('model')
-            setQuery('')
-            setSelectedTab(null)
-            return
+        var runCommands = function (lines, after) {
+          if (controlsDisabled || !Array.isArray(lines) || lines.length === 0) return
+          setFailed(false)
+          setBusy(true)
+          var idx = 0
+          var step = function () {
+            if (idx >= lines.length) {
+              setBusy(false)
+              if (typeof after === 'function') after({ ok: true })
+              return
+            }
+            var line = lines[idx]
+            idx += 1
+            executeAdvisorCommand(sessionId, line).then(function (result) {
+              if (!result || result.ok !== true) {
+                setBusy(false)
+                setFailed(true)
+                if (typeof after === 'function') after(result)
+                return
+              }
+              step()
+            }).catch(function () {
+              setBusy(false)
+              setFailed(true)
+            })
           }
-          runMutate([{ op: 'set', path: ['enabled'], value: !enabled }])
+          step()
         }
 
-        var chooseAdvisorModel = function (entry) {
-          if (locked) return
-          if (pane === 'session-model') {
-            setProbe({ status: 'idle', message: '', code: '' })
-            setQuery('')
-            setSelectedTab(null)
-            setScopeTab('session')
-            setSessionCustomOpen(true)
-            setPane('home')
-            runSessionCommand('/advisor session model ' + entry.provider + '/' + entry.id)
+        var toggle = function () {
+          if (controlsDisabled) return
+          if (enabled) { setHint(''); runCommand('/advisor session off'); return }
+          if (!hasModel) { setHint(t.enabledHintNeedModel); return }
+          setHint('')
+          if (needsReenable) {
+            runCommand('/advisor session on')
             return
           }
-          var ops = [
-            { op: 'set', path: ['provider'], value: entry.provider },
-            { op: 'set', path: ['model'], value: entry.id },
-            { op: 'set', path: ['route'], value: entry.provider + '/' + entry.id },
-          ]
-          // 仅保留「未选模型时首次选模型自动启用」；全局已关闭且已有模型时，更换模型不得顺带重开全局。
-          if (enabled || !hasModel) ops.push({ op: 'set', path: ['enabled'], value: true })
-          if (effort !== '' && entry.reasoning !== null && typeof entry.reasoning === 'object' && Array.isArray(entry.reasoning.efforts)) {
-            var supported = entry.reasoning.efforts.some(function (lvl) { return lvl && lvl.id === effort })
-            if (!supported) ops.push({ op: 'set', path: ['reasoningEffort'], value: '' })
-          }
-          setProbe({ status: 'idle', message: '', code: '' })
+          var setup = []
+          if (!sessionHasModel) setup.push('/advisor session model ' + provider + '/' + model)
+          if (!sessionHasEffort && effort !== '') setup.push('/advisor session reasoningEffort ' + effort)
+          if (!sessionHasStrategy) setup.push('/advisor session strategy ' + strategy)
+          setup.push('/advisor session on')
+          runCommands(setup)
+        }
+        var toggleFinalReview = function () {
+          if (controlsDisabled) return
+          runCommand('/advisor session finalReview ' + (sessionFinalReview ? 'off' : 'on'))
+        }
+        var chooseStrategy = function (next) {
+          if (controlsDisabled) return
+          setPane('home')
+          if (next === strategy) return
+          runCommand('/advisor session strategy ' + next)
+        }
+        var openModelPicker = function () {
+          if (controlsDisabled) return
           setQuery('')
           setSelectedTab(null)
-          setScopeTab('global')
-          setPane('home')
-          runMutate(ops)
+          setPane('model')
         }
-
-        var chooseEffort = function (nextEffort) {
-          if (locked || !enabled) return
-          var ops = [{ op: 'set', path: ['reasoningEffort'], value: nextEffort }]
-          setProbe({ status: 'idle', message: '', code: '' })
-          runMutate(ops)
-        }
-
-        var chooseStrategy = function (nextStrategy) {
-          if (locked || nextStrategy === strategy) return
-          runMutate([{ op: 'set', path: ['strategy'], value: nextStrategy }])
-        }
-
-        var chooseSteps = function (preset) {
-          if (locked || preset === reviewEverySteps) return
-          runMutate([{ op: 'set', path: ['reviewEverySteps'], value: preset }])
-        }
-
-        var chooseScope = function (nextScope) {
-          if (locked) return
-          if (nextScope === 'selected' && mainModels.length === 0) {
-            setQuery('')
-            setSelectedTab(null)
-            setPane('main-models')
-          }
-          if (nextScope !== scopeMode) {
-            runMutate([{ op: 'set', path: ['scope'], value: nextScope }])
-          }
-        }
-
-        var toggleFinalReview = function () {
-          if (locked) return
-          runMutate([{ op: 'set', path: ['finalReview'], value: !finalReview }])
-        }
-
-        var toggleMainModel = function (entry) {
-          if (locked) return
-          var key = normalizeKey(entry.provider, entry.id)
-          if (key === '') return
-          var exists = mainModels.indexOf(key) !== -1
-          var nextList = exists
-            ? mainModels.filter(function (item) { return item !== key })
-            : mainModels.concat([key])
-          runMutate([{ op: 'set', path: ['mainModels'], value: nextList }])
-        }
-
-        var runProbe = function () {
-          if (!hasModel || probe.status === 'pending') return
-          setProbe({ status: 'pending', message: t.capsuleTestingShort, code: '' })
-          postProbe({
-            provider: provider,
-            model: model,
-            reasoningEffort: effort,
-          }).then(function (result) {
-            if (result && result.ok === true) {
-              var dur = typeof result.durationMs === 'number' ? formatDurationMs(result.durationMs) : ''
-              var parts = [t.testOk]
-              if (dur !== '') parts.push(dur)
-              if (result.replyPreview) parts.push('"' + result.replyPreview + '"')
-              setProbe({ status: 'ok', message: parts.join(' · '), code: '' })
-              return
-            }
-            if (result && result.status === 'no_endpoint') {
-              setProbe({ status: 'fail', message: t.testNoEndpoint, code: 'no_endpoint' })
-              return
-            }
-            var errCode = result && typeof result.code === 'string' ? result.code : ''
-            var detail = [result && result.reason, errCode, result && result.httpStatus].filter(Boolean).join(' / ')
-            var errDur = result && typeof result.durationMs === 'number' && result.durationMs > 0
-              ? ' · ' + formatDurationMs(result.durationMs)
-              : ''
-            setProbe({ status: 'fail', message: t.testFail + errDur + (detail ? ' · ' + detail : ''), code: errCode })
+        var chooseModel = function (entry) {
+          if (!entry || typeof entry.provider !== 'string' || typeof entry.id !== 'string') return
+          runCommand('/advisor session model ' + entry.provider + '/' + entry.id, function () {
+            setPane('home'); setQuery(''); setSelectedTab(null)
           })
         }
-
-        var toggleOpen = function () {
-          if (props && props.locked === true) return
-          var next = !open
-          setOpen(next)
-          if (next) {
-            setPane('home')
-            // 决策 2B：平时默认落「本对话」；全局未开启或未选模型时自动落「全局默认」便于首次启用。
-            setScopeTab(!enabled || !hasModel ? 'global' : 'session')
-            setSessionCustomOpen(sessionHasCustomStrategy || sessionHasCustomModel)
-            setGlobalMoreOpen(false)
-            setQuery('')
-            setSelectedTab(null)
-          }
+        var openEffortPicker = function () {
+          if (controlsDisabled || !hasEffortChoices) return
+          setPane('effort')
+        }
+        var openStrategyPicker = function () {
+          if (controlsDisabled) return
+          setPane('strategy')
+        }
+        var chooseEffort = function (next) {
+          if (controlsDisabled) return
+          setPane('home')
+          if (next === effort) return
+          runCommand('/advisor session reasoningEffort ' + (next === '' ? 'clear' : next))
+        }
+        var backHome = function () {
+          setPane('home')
+          setQuery('')
+          setSelectedTab(null)
+        }
+        var retryCatalog = function () {
+          setCatalog(function (prev) { return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined } })
+          setRetryKey(retryKey + 1)
         }
 
-        var toggleSessionEnabled = function () {
-          if (sessionControlsDisabled || !enabled) return
-          if (sessionPaused) {
-            // 决策 4A：单字段清除 enabled 覆盖，恢复继承全局，不误清已固定的策略或模型。
-            runSessionCommand('/advisor session enabled inherit')
-          } else {
-            runSessionCommand('/advisor session off')
-          }
+        var sameModelWarnNode = sameModelAsMain
+          ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
+            t.sameModelWarn.replace('{route}', provider + '/' + model))
+          : null
+
+        var homeChildren = []
+        if (!hasModel) {
+          homeChildren.push(h('div', { key: 'needModel', className: 'ca-capsuleNotice ca-hint', 'data-hint': 'need-model' }, t.enabledHintNeedModel))
         }
-
-        var chooseSessionStrategy = function (nextStrategy) {
-          if (sessionControlsDisabled || !enabled) return
-          if (sessionHasCustomStrategy && nextStrategy === sessionStrategyValue) return
-          if (!sessionHasCustomStrategy && nextStrategy === globalStrategy) return
-          runSessionCommand('/advisor session strategy ' + nextStrategy)
+        if (needsReenable && hasModel) {
+          homeChildren.push(h('div', { key: 'reenable', className: 'ca-capsuleNotice ca-hint', 'data-hint': 'migration-reenable' }, t.reenableHint || t.enabledHintNeedModel))
         }
-
-        var popoverNode = null
-        if (open) {
-          var headerLeft
-          var headerRight
-          var tabsNode = null
-          var bodyNode
-
-          if (pane === 'model' || pane === 'session-model' || pane === 'main-models') {
-            var subTitle = pane === 'model'
-              ? t.globalPickModelTitle
-              : (pane === 'session-model' ? t.sessionPickModelTitle : t.capsuleMainModelsTitle)
-            headerLeft = h('button', {
-              type: 'button',
-              className: 'ca-popBackBtn',
-              'data-action': 'capsule-back',
-              onClick: function () {
-                setQuery('')
-                setSelectedTab(null)
-                setScopeTab(pane === 'session-model' ? 'session' : 'global')
-                setPane('home')
-              },
-            },
-            h('span', { 'aria-hidden': 'true' }, '‹'),
-            h('span', null, subTitle))
-
-            headerRight = pane === 'model'
-              ? h('button', {
-                type: 'button',
-                className: 'ca-switch',
-                role: 'switch',
-                'aria-checked': enabled,
-                'aria-label': enabled ? t.menuOffItem : t.menuOnItem,
-                'data-on': enabled ? 'true' : 'false',
-                'data-global-switch': 'true',
-                disabled: locked,
-                onClick: toggle,
-              }, h('span', { className: 'ca-knob' }))
-              : pane === 'session-model'
-                ? h('span', { className: 'ca-inlineTag', 'data-local': 'true' }, t.sessionSourceLocalTag)
-                : h('span', { className: 'ca-popBadge', 'data-state': mainModels.length > 0 ? 'on' : 'off' },
-                  t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix)
-
-            var pickerProvider = pane === 'session-model' ? effectiveProvider : provider
-            var pickerModel = pane === 'session-model' ? effectiveModel : model
-            var built = renderCatalogBrowser({
-              t: t,
-              models: models,
-              catalog: catalog,
-              remoteReady: remoteReady,
-              query: query,
-              setQuery: setQuery,
-              selectedTab: selectedTab,
-              setSelectedTab: setSelectedTab,
-              defaultProvider: pane === 'model' || pane === 'session-model' ? pickerProvider : '',
-              searchPlaceholder: pane === 'model' || pane === 'session-model' ? t.searchPlaceholder : t.mainModelsSearch,
-              alwaysShowSearch: true,
-              warnModelKey: pane === 'model' || pane === 'session-model' ? mainRouteKey : '',
-              onRetry: retryCatalog,
-              isSelected: pane === 'model' || pane === 'session-model'
-                ? function (entry) { return entry.provider === pickerProvider && entry.id === pickerModel }
-                : function (entry) { return mainModels.indexOf(normalizeKey(entry.provider, entry.id)) !== -1 },
-              onSelect: pane === 'model' || pane === 'session-model' ? chooseAdvisorModel : toggleMainModel,
-              onEscapeClose: function () {
-                setQuery('')
-                setSelectedTab(null)
-                setScopeTab(pane === 'session-model' ? 'session' : 'global')
-                setPane('home')
-              },
-            })
-
-            bodyNode = h('div', { className: 'ca-popPickerWrap', 'data-pane': pane },
-              pane === 'model' && !hasModel
-                ? h('div', { className: 'ca-enableNotice', role: 'status', 'data-need-model-hint': 'true' }, t.capsuleNeedModelHint)
-                : null,
-              pane === 'model' ? globalSameModelWarnNode : (pane === 'session-model' ? sameModelWarnNode : null),
-              built.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, built.sticky) : null,
-              h('div', { className: 'ca-menuList' }, built.listItems))
-          } else {
-            // 方案 B：顶栏只汇报当前对话的真实生效态，绝不把全局开关与本对话状态混在同一行。
-            var effectiveStatusKey = !enabled
-              ? 'global-off'
-              : (!hasEffectiveModel ? 'no-model' : (sessionPaused ? 'session-off' : 'on'))
-            var effectiveStatusText = effectiveStatusKey === 'global-off'
-              ? t.capsuleStatusGlobalOff
-              : (effectiveStatusKey === 'no-model'
-                ? t.capsuleStatusNoModel
-                : (effectiveStatusKey === 'session-off' ? t.capsuleStatusSessionOff : t.capsuleStatusOn))
-            var effectiveStatusVisual = effectiveStatusKey === 'on'
-              ? 'on'
-              : (effectiveStatusKey === 'no-model' ? 'warn' : 'off')
-
-            headerLeft = h('div', { className: 'ca-popHeaderLeft' },
-              h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
-              h('span', { className: 'ca-popTitle' }, t.capsuleLabel))
-
-            headerRight = h('div', { className: 'ca-popHeaderRight' },
-              h('span', {
-                className: 'ca-popBadge',
-                'data-state': effectiveStatusVisual,
-                'data-effective-status': effectiveStatusKey,
-              }, effectiveStatusText))
-
-            tabsNode = h('div', {
-              className: 'ca-popTabs',
-              role: 'tablist',
-              'aria-label': t.menuPanelTitle,
-              'data-capsule-tabs': 'true',
-            },
-            h('button', {
-              type: 'button',
-              role: 'tab',
-              'aria-selected': scopeTab === 'session',
-              className: 'ca-popTab',
-              'data-capsule-tab': 'session',
-              'data-active': scopeTab === 'session' ? 'true' : 'false',
-              onClick: function () { setScopeTab('session') },
-            },
-            h('span', null, t.capsuleTabSession),
-            sessionOverrideCount > 0
-              ? h('span', { className: 'ca-popTabCount', 'data-session-override-count': String(sessionOverrideCount) }, String(sessionOverrideCount))
-              : null),
-            h('button', {
-              type: 'button',
-              role: 'tab',
-              'aria-selected': scopeTab === 'global',
-              className: 'ca-popTab',
-              'data-capsule-tab': 'global',
-              'data-active': scopeTab === 'global' ? 'true' : 'false',
-              onClick: function () { setScopeTab('global') },
-            }, h('span', null, t.capsuleTabGlobal)))
-
-            if (scopeTab === 'session') {
-              var sessionBodyChildren = []
-              if (!sessionId) {
-                sessionBodyChildren.push(
-                  h('div', { className: 'ca-summaryCard', 'data-session-scope': 'true', 'data-session-override': 'false' },
-                    h('div', { className: 'ca-hint', style: { marginTop: 0 } }, t.sessionNoChatHint),
-                    h('button', {
-                      type: 'button',
-                      className: 'ca-btn ca-btnPrimary ca-fullWidthBtn',
-                      'data-action': 'goto-global-tab',
-                      onClick: function () { setScopeTab('global') },
-                    }, t.sessionGoGlobalBtn)))
-              } else if (!enabled) {
-                // 态 3：全局已关闭（硬刹车），本对话不会外发，引导切到「全局默认」开启。
-                var retainedParts = []
-                if (sessionEnabledValue === true) retainedParts.push(t.sessionRetainedEnabledOn)
-                else if (sessionEnabledValue === false) retainedParts.push(t.sessionRetainedEnabledOff)
-                if (sessionHasCustomStrategy) retainedParts.push(t.sessionRetainedStrategy.replace('{value}', strategyLabel))
-                if (sessionHasCustomModel) {
-                  retainedParts.push(t.sessionRetainedModel.replace('{value}', effectiveDisplayName || (effectiveProvider + '/' + effectiveModel)))
-                }
-                sessionBodyChildren.push(
-                  h('div', {
-                    className: 'ca-brakeCard',
-                    'data-session-scope': 'true',
-                    'data-session-override': sessionOverrideActive ? 'true' : 'false',
-                    'data-global-hard-brake': 'true',
-                    'data-session-effective': 'true',
-                  },
-                  h('div', { className: 'ca-brakeTitle' }, t.sessionHardBrakeTitle),
-                  h('div', { className: 'ca-brakeBody' }, t.sessionHardBrakeBody),
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-btn ca-btnPrimary ca-fullWidthBtn',
-                    'data-action': 'goto-global-tab',
-                    onClick: function () { setScopeTab('global') },
-                  }, t.sessionHardBrakeCta)),
-                  h('div', { className: 'ca-toggleRow' },
-                    h('div', { className: 'ca-toggleRowMain' },
-                      h('span', { className: 'ca-toggleRowTitle' }, t.sessionEnableToggleLabel)),
-                    h('button', {
-                      type: 'button',
-                      className: 'ca-switch',
-                      role: 'switch',
-                      'aria-checked': false,
-                      'aria-label': t.sessionEnableToggleLabel,
-                      'data-on': 'false',
-                      'data-session-enable-switch': 'true',
-                      disabled: true,
-                    }, h('span', { className: 'ca-knob' }))),
-                  sessionOverrideActive
-                    ? h('div', { className: 'ca-popSection', 'data-retained-overrides': 'true' },
-                      h('div', { className: 'ca-hint', style: { marginTop: 0 } },
-                        t.sessionRetainedOverrides.replace('{summary}', retainedParts.join(' · '))),
-                      h('button', {
-                        type: 'button',
-                        className: 'ca-popMiniBtn ca-fullWidthBtn',
-                        'data-action': 'session-reset',
-                        disabled: sessionControlsDisabled,
-                        onClick: function () { runSessionCommand('/advisor session reset') },
-                      }, t.sessionClearRetained))
-                    : null)
-              } else {
-                // 态 1 & 态 2：全局开启时的本对话精简视图。
-                var summaryHeadText = sessionPaused
-                  ? t.sessionEffectivePausedTitle
-                  : (sessionOverrideCount > 0
-                    ? t.sessionEffectiveCustomCount.replace('{n}', String(sessionOverrideCount))
-                    : t.sessionEffectiveAllDefault)
-                var sessionModelTitle = hasEffectiveModel
-                  ? (effectiveLabelInfo.providerName + ' · ' + effectiveDisplayName)
-                  : t.capsuleModelPlaceholder
-                var sessionModelSub = hasEffectiveModel
-                  ? (effectiveProvider + '/' + effectiveModel)
-                  : t.menuNone
-
-                sessionBodyChildren.push(
-                  h('div', {
-                    className: 'ca-summaryCard',
-                    'data-session-scope': 'true',
-                    'data-session-override': sessionOverrideActive ? 'true' : 'false',
-                    'data-session-effective': 'true',
-                    'data-paused': sessionPaused ? 'true' : 'false',
-                  },
-                  h('div', { className: 'ca-summaryHead' }, h('span', null, summaryHeadText)),
-                  h('div', { className: 'ca-summaryBody' },
-                    h('span', null, strategyLabel),
-                    sessionHasCustomStrategy
-                      ? h('span', { className: 'ca-inlineTag', 'data-local': 'true' }, t.sessionSourceLocalTag)
-                      : null,
-                    h('span', { className: 'ca-summarySep', 'aria-hidden': 'true' }, '·'),
-                    h('span', null, hasEffectiveModel ? effectiveDisplayName : t.menuNone),
-                    sessionHasCustomModel
-                      ? h('span', { className: 'ca-inlineTag', 'data-local': 'true' }, t.sessionSourceLocalTag)
-                      : null)),
-                  effectiveEnabled ? sameModelWarnNode : null,
-                  h('div', { className: 'ca-toggleRow' },
-                    h('div', { className: 'ca-toggleRowMain' },
-                      h('span', { className: 'ca-toggleRowTitle' }, t.sessionEnableToggleLabel),
-                      sessionPaused
-                        ? h('span', { className: 'ca-toggleRowSub' }, t.sessionPausedOnlyHint)
-                        : null),
-                    sessionPaused
-                      ? h('button', {
-                        type: 'button',
-                        className: 'ca-popMiniBtn',
-                        'data-action': 'session-reset-enabled',
-                        disabled: sessionControlsDisabled,
-                        onClick: function () { runSessionCommand('/advisor session enabled inherit') },
-                      }, t.sessionResetItem)
-                      : null,
-                    h('button', {
-                      type: 'button',
-                      className: 'ca-switch',
-                      role: 'switch',
-                      'aria-checked': !sessionPaused,
-                      'aria-label': t.sessionEnableToggleLabel,
-                      'data-on': !sessionPaused ? 'true' : 'false',
-                      'data-session-enable-switch': 'true',
-                      disabled: sessionControlsDisabled,
-                      onClick: toggleSessionEnabled,
-                    }, h('span', { className: 'ca-knob' }))),
-                  h('div', { className: 'ca-popSection' },
-                    h('button', {
-                      type: 'button',
-                      className: 'ca-foldBtn',
-                      'data-action': 'toggle-session-custom',
-                      'aria-expanded': sessionCustomOpen,
-                      onClick: function () { setSessionCustomOpen(!sessionCustomOpen) },
-                    },
-                    h('span', { className: 'ca-foldBtnLeft' }, h('span', null, t.sessionCustomizeToggle)),
-                    h('span', { className: 'ca-foldArrow', 'data-open': sessionCustomOpen ? 'true' : 'false', 'aria-hidden': 'true' }, '▸')),
-                    sessionCustomOpen
-                      ? h('div', { className: 'ca-foldBody', 'data-session-custom-body': 'true' },
-                        h('div', { 'data-session-strategy-section': 'true' },
-                          h('div', { className: 'ca-popSectionHead', style: { marginBottom: '4px' } },
-                            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
-                              h('span', null, t.strategy),
-                              h('span', { className: 'ca-inlineTag', 'data-local': sessionHasCustomStrategy ? 'true' : 'false' },
-                                sessionHasCustomStrategy ? t.sessionSourceLocalTag : t.sessionSourceDefaultTag)),
-                            sessionHasCustomStrategy
-                              ? h('button', {
-                                type: 'button',
-                                className: 'ca-popMiniBtn',
-                                'data-session-strategy': 'inherit',
-                                disabled: sessionControlsDisabled,
-                                onClick: function () { runSessionCommand('/advisor session strategy inherit') },
-                              }, t.sessionResetItem)
-                              : null),
-                          h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.sessionStrategyLabel },
-                            h('button', {
-                              type: 'button', className: 'ca-popSegBtn',
-                              'data-session-strategy': 'minimax',
-                              'data-active': effectiveStrategy === 'minimax' ? 'true' : 'false',
-                              disabled: sessionControlsDisabled,
-                              onClick: function () { chooseSessionStrategy('minimax') },
-                            }, t.strategyMinimax),
-                            h('button', {
-                              type: 'button', className: 'ca-popSegBtn',
-                              'data-session-strategy': 'breakthrough',
-                              'data-active': effectiveStrategy === 'breakthrough' ? 'true' : 'false',
-                              disabled: sessionControlsDisabled,
-                              onClick: function () { chooseSessionStrategy('breakthrough') },
-                            }, t.strategyBreakthrough),
-                            h('button', {
-                              type: 'button', className: 'ca-popSegBtn',
-                              'data-session-strategy': 'proactive',
-                              'data-active': effectiveStrategy === 'proactive' ? 'true' : 'false',
-                              disabled: sessionControlsDisabled,
-                              onClick: function () { chooseSessionStrategy('proactive') },
-                            }, t.strategyProactive))),
-                        h('div', { 'data-session-model-section': 'true' },
-                          h('div', { className: 'ca-popSectionHead', style: { marginBottom: '4px' } },
-                            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
-                              h('span', null, t.model),
-                              h('span', { className: 'ca-inlineTag', 'data-local': sessionHasCustomModel ? 'true' : 'false' },
-                                sessionHasCustomModel ? t.sessionSourceLocalTag : t.sessionSourceDefaultTag)),
-                            sessionHasCustomModel
-                              ? h('button', {
-                                type: 'button',
-                                className: 'ca-popMiniBtn',
-                                'data-session-model': 'inherit',
-                                disabled: sessionControlsDisabled,
-                                onClick: function () { runSessionCommand('/advisor session model inherit') },
-                              }, t.sessionResetItem)
-                              : null),
-                          h('div', { className: 'ca-pillOptionRow' },
-                            h('button', {
-                              type: 'button',
-                              className: 'ca-pillOption' + (sessionHasCustomModel ? ' ca-pillOptionActive' : ''),
-                              'data-session-model': 'pick',
-                              disabled: sessionControlsDisabled,
-                              onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
-                            },
-                            h('span', { className: 'ca-pillOptionText' },
-                              h('span', { className: 'ca-pillOptionName' }, sessionModelTitle),
-                              h('span', { className: 'ca-pillOptionSub' }, sessionModelSub))),
-                            h('div', { className: 'ca-popModelActions' },
-                              h('button', {
-                                type: 'button',
-                                className: 'ca-popMiniBtn',
-                                'data-session-model': 'pick-btn',
-                                disabled: sessionControlsDisabled,
-                                onClick: function () { setQuery(''); setSelectedTab(null); setPane('session-model') },
-                              }, t.capsuleChange)))))
-                      : null),
-                  sessionOverrideActive
-                    ? h('div', { className: 'ca-popSection' },
-                      h('button', {
-                        type: 'button',
-                        className: 'ca-popMiniBtn ca-fullWidthBtn',
-                        'data-action': 'session-reset',
-                        disabled: sessionControlsDisabled,
-                        onClick: function () { runSessionCommand('/advisor session reset') },
-                      }, t.sessionResetAll))
-                    : null)
-              }
-
-              bodyNode = h('div', {
-                className: 'ca-popBody',
-                'data-pane': 'home',
-                'data-tab-panel': 'session',
-              },
-              sessionBodyChildren,
-              unavailable ? h('div', { className: 'ca-menuNotice' }, t.unavailable) : null,
-              failed ? h('div', { className: 'ca-error' }, t.failed) : null)
-            } else {
-              // Tab 2：「全局默认」页（1A 高频全局 + 6A 安全提示 + 跨层覆盖提醒 + 5A 低频折叠）。
-              var globalStatusText = !enabled ? t.globalOff : (hasModel ? t.globalOn : t.globalNoModel)
-              var modelTitle = hasModel ? (labelInfo.providerName + ' · ' + labelInfo.name) : t.capsuleModelPlaceholder
-              var modelSub = hasModel ? (provider + '/' + model) : t.menuNotice
-
-              var probeNode = null
-              if (probe.status !== 'idle') {
-                var probeCls = probe.status === 'ok'
-                  ? 'ca-probeResult ca-probeOk'
-                  : (probe.status === 'fail' ? 'ca-probeResult ca-probeFail' : 'ca-probeResult ca-probePending')
-                probeNode = h('div', { className: probeCls, role: 'status', 'data-probe-status': probe.status },
-                  probe.message,
-                  probe.code === 'AUX_DISABLED'
-                    ? h('div', { style: { marginTop: '3px', opacity: 0.9 } }, t.auxDisabledHint)
-                    : null)
-              }
-
-              var dotCls = globalCapsuleState === 'on'
-                ? 'ca-pillDot ca-pillDotOk'
-                : (globalCapsuleState === 'warn' ? 'ca-pillDot ca-pillDotWarn' : 'ca-pillDot ca-pillDotMissing')
-              var hasPluginNav = typeof canOpenFullSettings === 'function' && canOpenFullSettings()
-
-              bodyNode = h('div', {
-                className: 'ca-popBody',
-                'data-pane': 'home',
-                'data-tab-panel': 'global',
-                'data-global-scope': 'true',
-              },
-              h('div', { className: 'ca-hint', style: { margin: '2px 6px 0' } }, t.globalScopeIntro),
-              h('div', { className: 'ca-toggleRow' },
-                h('div', { className: 'ca-toggleRowMain' },
-                  h('span', { className: 'ca-toggleRowTitle' }, t.globalSwitchLabel),
-                  h('span', {
-                    className: 'ca-popBadge',
-                    style: { alignSelf: 'flex-start', marginTop: '2px' },
-                    'data-state': globalCapsuleState,
-                    'data-global-status': enabled ? 'on' : 'off',
-                  }, globalStatusText)),
-                h('button', {
-                  type: 'button',
-                  className: 'ca-switch',
-                  role: 'switch',
-                  'aria-checked': enabled,
-                  'aria-label': enabled ? t.menuOffItem : t.menuOnItem,
-                  'data-on': enabled ? 'true' : 'false',
-                  'data-global-switch': 'true',
-                  disabled: locked,
-                  onClick: toggle,
-                }, h('span', { className: 'ca-knob' }))),
-              // 决策 6A：外发模式安全提示放在全局页。
-              h('div', {
-                className: confirmBeforeSend ? 'ca-hint ca-capsuleSendMode' : 'ca-warnBanner ca-capsuleNotice',
-                role: 'status',
-                'data-capsule-send-mode': confirmBeforeSend ? 'confirm' : 'silent',
-              }, confirmBeforeSend ? t.capsuleConfirmNotice : t.capsuleSilentNotice),
-              globalSameModelWarnNode,
-
-              // 默认顾问模型卡 + 测活 + 更换 + 跨层覆盖提示
-              h('div', { className: 'ca-popSection' },
-                h('div', { className: 'ca-popSectionHead' }, h('span', null, t.globalModelLabel)),
-                h('div', { className: 'ca-pillOptionRow' },
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-pillOption' + (globalCapsuleState === 'on' ? ' ca-pillOptionActive' : ''),
-                    'data-action': 'capsule-pick-model',
-                    disabled: locked,
-                    onClick: function () {
-                      setQuery('')
-                      setSelectedTab(null)
-                      setPane('model')
-                    },
-                  },
-                  h('span', { className: dotCls, 'aria-hidden': 'true' }),
-                  h('span', { className: 'ca-pillOptionText' },
-                    h('span', { className: 'ca-pillOptionName' }, modelTitle),
-                    h('span', { className: 'ca-pillOptionSub' }, modelSub))),
-                  h('div', { className: 'ca-popModelActions' },
-                    hasModel
-                      ? h('button', {
-                        type: 'button',
-                        className: 'ca-popMiniBtn',
-                        'data-action': 'capsule-test',
-                        disabled: probe.status === 'pending',
-                        onClick: runProbe,
-                      }, probe.status === 'pending' ? t.capsuleTestingShort : t.capsuleTestShort)
-                      : null,
-                    h('button', {
-                      type: 'button',
-                      className: hasModel ? 'ca-popMiniBtn' : 'ca-popMiniBtn ca-popMiniBtnPrimary',
-                      'data-action': 'capsule-pick-model-btn',
-                      disabled: locked,
-                      onClick: function () {
-                        setQuery('')
-                        setSelectedTab(null)
-                        setPane('model')
-                      },
-                    }, hasModel ? t.capsuleChange : t.capsulePick))),
-                probeNode,
-                sessionHasCustomModel
-                  ? h('div', { className: 'ca-crossScopeHint', 'data-cross-scope-override': 'model' },
-                    t.globalCrossScopeModelHint.replace('{value}', effectiveDisplayName || (effectiveProvider + '/' + effectiveModel)))
-                  : null),
-
-              // 默认协作模式三档 + 跨层覆盖提示
-              h('div', { className: 'ca-popSection' },
-                h('div', { className: 'ca-popSectionHead' },
-                  h('span', null, t.globalStrategyLabel),
-                  strategy === 'proactive' ? h('span', null, reviewEverySteps + ' ' + t.stepsUnit) : null),
-                h('div', { className: 'ca-popSeg', role: 'group', 'aria-label': t.strategy },
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-popSegBtn',
-                    'data-menu-strategy': 'minimax',
-                    'data-active': strategy === 'minimax' ? 'true' : 'false',
-                    disabled: locked,
-                    onClick: function () { chooseStrategy('minimax') },
-                  }, t.strategyMinimax),
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-popSegBtn',
-                    'data-menu-strategy': 'breakthrough',
-                    'data-active': strategy === 'breakthrough' ? 'true' : 'false',
-                    disabled: locked,
-                    onClick: function () { chooseStrategy('breakthrough') },
-                  }, t.strategyBreakthrough),
-                  h('button', {
-                    type: 'button',
-                    className: 'ca-popSegBtn',
-                    'data-menu-strategy': 'proactive',
-                    'data-active': strategy === 'proactive' ? 'true' : 'false',
-                    disabled: locked,
-                    onClick: function () { chooseStrategy('proactive') },
-                  }, t.strategyProactive)),
-                strategy === 'proactive'
-                  ? h('div', { className: 'ca-hStrip', 'data-capsule-steps': 'true' },
-                    [5, 10, 15, 20].map(function (preset) {
-                      return h('button', {
-                        key: String(preset),
-                        type: 'button',
-                        className: 'ca-menuEffortPill',
-                        'data-step-preset': String(preset),
-                        'data-selected': reviewEverySteps === preset ? 'true' : 'false',
-                        disabled: locked,
-                        onClick: function () { chooseSteps(preset) },
-                      }, preset + ' ' + t.stepsUnit)
-                    }))
-                  : null,
-                sessionHasCustomStrategy
-                  ? h('div', { className: 'ca-crossScopeHint', 'data-cross-scope-override': 'strategy' },
-                    t.globalCrossScopeStrategyHint.replace('{value}', strategyLabel))
-                  : null),
-
-              // 决策 5A：推理强度、生效范围、收尾复核与完整设置入口折入「更多全局选项」
-              h('div', { className: 'ca-popSection' },
-                h('button', {
-                  type: 'button',
-                  className: 'ca-foldBtn',
-                  'data-action': 'toggle-global-more',
-                  'aria-expanded': globalMoreOpen,
-                  onClick: function () { setGlobalMoreOpen(!globalMoreOpen) },
-                },
-                h('span', { className: 'ca-foldBtnLeft' },
-                  h('span', null, t.globalMoreToggle),
-                  h('span', { className: 'ca-foldSub' }, t.globalMoreSummary)),
-                h('span', { className: 'ca-foldArrow', 'data-open': globalMoreOpen ? 'true' : 'false', 'aria-hidden': 'true' }, '▸')),
-                globalMoreOpen
-                  ? h('div', { className: 'ca-foldBody', 'data-global-more-body': 'true' },
-                    hasModel && effortChoices.length > 1
-                      ? renderEffortStrip(t, effortChoices, effort, locked || !enabled, chooseEffort)
-                      : null,
-                    h('div', null,
-                      h('div', { className: 'ca-popSectionHead', style: { marginBottom: '4px' } },
-                        h('span', null, t.scope),
-                        scopeMode === 'selected'
-                          ? h('button', {
-                            type: 'button',
-                            className: 'ca-popMiniBtn',
-                            'data-action': 'capsule-manage-main',
-                            disabled: locked,
-                            onClick: function () {
-                              setQuery('')
-                              setSelectedTab(null)
-                              setPane('main-models')
-                            },
-                          }, t.capsuleManageMain + ' ›')
-                          : null),
-                      h('div', { className: 'ca-popSegTwo', role: 'group', 'aria-label': t.scope },
-                        h('button', {
-                          type: 'button',
-                          className: 'ca-popSegBtn',
-                          'data-capsule-scope': 'all',
-                          'data-active': scopeMode === 'all' ? 'true' : 'false',
-                          disabled: locked,
-                          onClick: function () { chooseScope('all') },
-                        }, t.capsuleAllModels),
-                        h('button', {
-                          type: 'button',
-                          className: 'ca-popSegBtn',
-                          'data-capsule-scope': 'selected',
-                          'data-active': scopeMode === 'selected' ? 'true' : 'false',
-                          disabled: locked,
-                          onClick: function () { chooseScope('selected') },
-                        }, t.capsuleSelectedPrefix + mainModels.length + t.capsuleSelectedSuffix))),
-                    h('div', { className: 'ca-popSectionHead' },
-                      h('span', null, t.finalReview),
-                      h('button', {
-                        type: 'button',
-                        className: 'ca-switch',
-                        role: 'switch',
-                        'aria-checked': finalReview,
-                        'aria-label': t.finalReview,
-                        'data-on': finalReview ? 'true' : 'false',
-                        'data-final-review': finalReview ? 'true' : 'false',
-                        title: t.finalReviewHint,
-                        disabled: locked || !enabled,
-                        onClick: toggleFinalReview,
-                      }, h('span', { className: 'ca-knob' }))),
-                    hasPluginNav
-                      ? h('button', {
-                        type: 'button',
-                        className: 'ca-popMiniBtn ca-fullWidthBtn',
-                        'data-action': 'open-full-settings',
-                        onClick: function () {
-                          setOpen(false)
-                          setPane('home')
-                          openFullSettings()
-                        },
-                      }, t.globalOpenFullSettings)
-                      : h('div', { className: 'ca-hint', style: { marginTop: 0 } }, t.globalFullSettingsFallback))
-                  : null),
-
-              unavailable ? h('div', { className: 'ca-menuNotice' }, t.unavailable) : null,
-              failed ? h('div', { className: 'ca-error' }, t.failed) : null)
-            }
-          }
-
-          var footerText = ''
-          var activityNode = null
-          var capsuleBudgetExceeded = false
-          if (statsState.status === 'ready' && statsState.data && Array.isArray(statsState.data.activeRequests)) {
-            var activeRequests = statsState.data.activeRequests
-            if (activeRequests.length > 0) {
-              activityNode = h('div', { className: 'ca-popSection ca-activitySection', 'data-activity-count': activeRequests.length },
-                h('div', { className: 'ca-popSectionHead' }, t.statsActivityTitle),
-                activeRequests.map(function (item) {
-                  var stateLabel = item.activity === 'quiet' ? t.statsActivityQuiet : t.statsActivityActive
-                  return h('div', { className: 'ca-activityRow', key: item.requestId, 'data-activity': item.activity || 'active' },
-                    h('span', { className: 'ca-activityState' }, stateLabel),
-                    h('span', { className: 'ca-activityMeta' }, (item.channel || '') + ' · ' + (item.route || '') + ' · ' + formatDurationMs(item.elapsedMs || 0)))
-                }))
-            }
-          }
-          if (statsState.status === 'ready' && statsState.data) {
-            capsuleBudgetExceeded = Boolean(statsState.data.budget && statsState.data.budget.exceeded === true)
-            var calls = typeof statsState.data.totalCalls === 'number' ? statsState.data.totalCalls : 0
-            if (calls > 0) {
-              var prefix = statsState.scope === 'global' ? (t.capsuleStatsGlobalPrefix || t.capsuleStatsPrefix) : t.capsuleStatsPrefix
-              var parts = [prefix + calls + t.capsuleStatsCalls]
-              if (typeof statsState.data.totalDurationMs === 'number' && statsState.data.totalDurationMs > 0) {
-                parts.push(formatDurationMs(statsState.data.totalDurationMs / calls))
-              }
-              if (typeof statsState.data.totalTokens === 'number' && statsState.data.totalTokens > 0) {
-                parts.push(statsState.data.totalTokens + ' tok')
-              }
-              if (capsuleBudgetExceeded) parts.push(t.capsuleBudgetStopped)
-              footerText = parts.join(' · ')
-            } else {
-              footerText = capsuleBudgetExceeded ? t.capsuleBudgetStopped : t.capsuleStatsEmpty
-            }
-          }
-
-          var popDialog = h('div', {
-            ref: popRef,
-            className: 'ca-popover',
-            role: 'dialog',
-            'aria-label': t.menuPanelTitle,
-            'data-advisor-popover': 'true',
-            style: popPos !== null ? { left: popPos.left + 'px', top: popPos.top + 'px' } : undefined,
-            onKeyDown: function (event) {
-              if (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Tab') {
-                event.stopPropagation()
-              }
-            },
-          },
-          h('div', { className: 'ca-popHeader' }, headerLeft, headerRight),
-          tabsNode,
-          bodyNode,
-          activityNode,
-          footerText !== '' && pane === 'home'
-            ? h('div', {
-              className: 'ca-popFooter',
-              'data-capsule-stats': 'true',
-              'data-budget-exceeded': capsuleBudgetExceeded ? 'true' : undefined,
-            },
-            h('span', null, footerText))
-            : null)
-
-          popoverNode = typeof createPortal === 'function' && typeof document !== 'undefined' && document.body
-            ? createPortal(popDialog, document.body)
-            : popDialog
-        }
-
-        return h('div', {
-          ref: wrapRef,
-          className: 'ca-capsuleWrap',
-          'data-advisor-capsule': 'true',
-          'data-advisor-open': open ? 'true' : 'false',
-          'data-session-override': sessionOverrideActive ? 'true' : 'false',
+        homeChildren.push(h('div', { key: 'toggleRow', className: 'ca-popCell ca-popCellStatic', 'data-field': 'enable' },
+          h('span', { className: 'ca-popCellLabel' }, t.sessionEnableToggleLabel || t.enabled || 'Advisor'),
+          h('button', {
+            type: 'button',
+            className: 'ca-switch',
+            role: 'switch',
+            'data-action': 'toggle-enabled',
+            'aria-checked': enabled,
+            'aria-label': enabled ? t.capsuleAriaOn : t.capsuleAriaOff,
+            title: !hasModel ? t.enabledHintNeedModel : undefined,
+            disabled: controlsDisabled || !hasModel,
+            onClick: toggle,
+          }, h('span', { className: 'ca-switchKnob' }))))
+        homeChildren.push(h('button', {
+          key: 'modelRow',
+          type: 'button',
+          role: 'menuitem',
+          className: 'ca-popCell',
+          'data-field': 'model',
+          'data-action': 'pick-advisor',
+          disabled: controlsDisabled,
+          title: hasModel ? provider + '/' + model : t.pickModel,
+          onClick: openModelPicker,
         },
-        h('button', {
-          ref: triggerRef,
+        h('span', { className: 'ca-popCellLabel' }, t.sessionModelLabel),
+        h('span', { className: 'ca-popCellValue' }, hasModel ? displayName : t.menuNone),
+        renderChevronRight()))
+        homeChildren.push(h('button', {
+          key: 'effortRow',
+          type: 'button',
+          role: 'menuitem',
+          className: 'ca-popCell',
+          'data-field': 'reasoningEffort',
+          'data-action': 'pick-reasoning-effort',
+          'aria-label': t.thinkingDepth + ': ' + effortDisplay,
+          title: hasEffortChoices ? t.thinkingDepthHint : t.thinkingDepthUnavailable,
+          disabled: controlsDisabled || !hasEffortChoices,
+          onClick: openEffortPicker,
+        },
+        h('span', { className: 'ca-popCellLabel' }, t.thinkingDepth),
+        h('span', { className: 'ca-popCellValue', 'data-effort-value': effort || 'default' }, effortDisplay),
+        renderChevronRight()))
+        homeChildren.push(h('button', {
+          key: 'strategyRow',
+          type: 'button',
+          role: 'menuitem',
+          className: 'ca-popCell',
+          'data-field': 'strategy',
+          'data-action': 'pick-strategy',
+          'aria-label': (t.strategy || 'Strategy') + ': ' + strategyLabel,
+          disabled: controlsDisabled,
+          onClick: openStrategyPicker,
+        },
+        h('span', { className: 'ca-popCellLabel' }, t.strategy || 'Strategy'),
+        h('span', { className: 'ca-popCellValue', 'data-strategy-value': strategy }, strategyShort),
+        renderChevronRight()))
+        homeChildren.push(h('div', { key: 'finalReviewRow', className: 'ca-popCell ca-popCellStatic', 'data-field': 'finalReview' },
+          h('span', { className: 'ca-popCellLabel' }, t.finalReview || 'Turn-end review'),
+          h('button', {
+            type: 'button',
+            className: 'ca-switch',
+            role: 'switch',
+            'data-action': 'toggle-final-review',
+            'aria-checked': sessionFinalReview,
+            'aria-label': (t.finalReview || 'Turn-end review') + ': ' + (sessionFinalReview ? t.finalReviewOn : t.finalReviewOff),
+            title: t.finalReviewHint,
+            disabled: controlsDisabled,
+            onClick: toggleFinalReview,
+          }, h('span', { className: 'ca-switchKnob' }))))
+        if (hint !== '') {
+          homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
+        }
+        homeChildren.push(sameModelWarnNode)
+        if (failed) {
+          homeChildren.push(h('div', { key: 'failed', className: 'ca-warnBanner ca-capsuleNotice', role: 'alert' }, t.commandFailed || 'Command failed. Check /advisor status.'))
+        }
+        if (confirmBeforeSend && enabled) {
+          homeChildren.push(h('div', { key: 'confirm', className: 'ca-capsuleNotice ca-hint' }, t.enableConfirmNotice))
+        }
+
+        function renderSubHeader(titleText) {
+          return h('div', { key: 'subHeader', className: 'ca-menuHeader' },
+            h('button', {
+              type: 'button',
+              className: 'ca-menuBackBtn',
+              'data-action': 'back-home',
+              'aria-label': t.menuBack,
+              onClick: backHome,
+            }, renderChevronLeft(), h('span', { className: 'ca-menuBackText' }, titleText)))
+        }
+
+        var modelPaneChildren = [renderSubHeader(t.sessionModelLabel)]
+        var builtBrowser = renderCatalogBrowser({
+          t: t,
+          models: models,
+          catalog: catalog,
+          remoteReady: remoteReady,
+          query: query,
+          setQuery: setQuery,
+          selectedTab: selectedTab,
+          setSelectedTab: setSelectedTab,
+          defaultProvider: hasModel ? provider : '',
+          isSelected: function (entry) { return hasModel && entry.provider === provider && entry.id === model },
+          onSelect: chooseModel,
+          onEscapeClose: backHome,
+          onRetry: retryCatalog,
+          warnModelKey: mainRouteKey,
+        })
+        modelPaneChildren.push(h('div', { key: 'browser', className: 'ca-popPickerWrap', 'data-pane': pane },
+          builtBrowser.sticky.length > 0 ? h('div', { className: 'ca-menuSticky' }, builtBrowser.sticky) : null,
+          h('div', { className: 'ca-menuList' }, builtBrowser.listItems)))
+
+        var effortPaneChildren = [
+          renderSubHeader(t.thinkingDepth),
+          h('div', {
+            key: 'effortList',
+            className: 'ca-subList',
+            role: 'menu',
+            'data-menu': 'thinking-depth',
+            'aria-label': t.thinkingDepth,
+          }, effortChoices.map(function (level) {
+            var active = level.id === effort
+            return h('button', {
+              key: 'effort-' + (level.id || 'default'),
+              type: 'button',
+              className: 'ca-menuOption' + (active ? ' ca-selected' : ''),
+              role: 'menuitemradio',
+              'aria-checked': active,
+              'data-effort': level.id || 'default',
+              'data-selected': active ? 'true' : 'false',
+              disabled: controlsDisabled,
+              onClick: function () { chooseEffort(level.id) },
+            },
+            h('span', { className: 'ca-menuOptionCopy' }, h('span', { className: 'ca-menuOptionName' }, level.name)),
+            h('span', { className: 'ca-menuOptionCheck', 'aria-hidden': 'true' }, active ? renderCheckIcon() : null))
+          })),
+        ]
+
+        var strategyPaneChildren = [
+          renderSubHeader(t.strategy || 'Strategy'),
+          h('div', {
+            key: 'strategyList',
+            className: 'ca-subList',
+            role: 'menu',
+            'data-menu': 'strategy',
+            'aria-label': t.strategy || 'Strategy',
+          }, ['breakthrough', 'minimax', 'proactive'].map(function (id) {
+            var active = strategy === id
+            var label = id === 'proactive' ? t.strategyProactive : (id === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
+            var shortLabel = id === 'proactive' ? t.strategyProactiveShort : (id === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
+            var desc = id === 'proactive' ? t.strategyProactiveHint : (id === 'breakthrough' ? t.strategyBreakthroughHint : t.strategyMinimaxHint)
+            return h('button', {
+              key: id,
+              type: 'button',
+              className: 'ca-menuOption' + (active ? ' ca-selected' : ''),
+              role: 'menuitemradio',
+              'aria-checked': active,
+              'data-strategy': id,
+              'data-active': active ? 'true' : 'false',
+              'aria-pressed': active,
+              'aria-label': label,
+              title: desc,
+              disabled: controlsDisabled,
+              onClick: function () { chooseStrategy(id) },
+            },
+            h('span', { className: 'ca-menuOptionCopy' },
+              h('span', { key: 'name', className: 'ca-menuOptionName' }, shortLabel),
+              h('span', { key: 'desc', className: 'ca-menuOptionDesc' }, desc)),
+            h('span', { className: 'ca-menuOptionCheck', 'aria-hidden': 'true' }, active ? renderCheckIcon() : null))
+          })),
+        ]
+
+        var popupChildren = pane === 'model'
+          ? modelPaneChildren
+          : (pane === 'effort'
+            ? effortPaneChildren
+            : (pane === 'strategy'
+              ? strategyPaneChildren
+              : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)]))
+
+        var trigger = h('button', {
+          key: 'trigger',
           type: 'button',
           className: 'ca-capsule',
           'data-state': capsuleState,
+          'data-dot-state': dotState,
+          'data-enabled': enabled ? 'true' : 'false',
+          'data-strategy': strategy,
           'aria-haspopup': 'dialog',
           'aria-expanded': open,
           'aria-label': capsuleAria,
           title: capsuleTitle,
-          'data-session-override': sessionOverrideActive ? 'true' : 'false',
-          disabled: props !== undefined && props !== null && props.locked === true,
-          onMouseDown: function (event) { event.preventDefault() },
-          onClick: toggleOpen,
+          ref: triggerRef,
+          onClick: function () {
+            if (open) { setOpen(false); setPane('home'); setQuery(''); setSelectedTab(null); return }
+            setOpen(true); setPane('home'); setFailed(false); setHint('')
+          },
         },
-        h('span', { className: 'ca-capsuleIcon' }, renderBotIcon()),
-        h('span', { className: 'ca-capsuleProvider' },
-          h('span', { className: 'ca-capsuleLabel' }, t.capsuleLabel),
-          effectiveEnabled
-            ? h('span', { className: 'ca-capsuleModel' }, '· ' + (hasEffectiveModel ? effectiveDisplayName : t.menuNone))
-            : (globalEnabled && sessionPaused
-              ? h('span', { className: 'ca-capsuleModel' }, '· ' + t.capsuleSessionPausedShort)
-              : null)),
-        sessionActiveOverrideDot
-          ? h('span', {
-            className: 'ca-capsuleOverrideDot',
-            'data-session-override-dot': 'true',
-            'aria-label': t.capsuleOverrideDotAria,
-          })
-          : null,
-        h('span', { className: 'ca-capsuleCaret' + (open ? ' ca-capsuleCaretOpen' : ''), 'aria-hidden': 'true' }, renderCaretIcon())),
-        popoverNode)
+        h('span', { className: 'ca-capsuleIcon', 'aria-hidden': 'true' }, renderBotIcon()),
+        h('span', {
+          className: 'ca-capsuleDot',
+          'data-enabled-dot': enabled ? 'true' : 'false',
+          'data-dot-state': dotState,
+          'aria-hidden': 'true',
+        }))
+
+        var popup = null
+        if (open) {
+          // 定位、层级、宽度（含窄屏夹取）、磨砂材质/阴影都在 .ca-pop 样式里；这里只给坐标。
+          var style = {}
+          if (popPos) { style.left = popPos.left + 'px'; style.top = popPos.top + 'px' }
+          var popNode = h('div', {
+            className: 'ca-pop ca-popSingle' + (pane === 'model' ? ' ca-popModel' : ''),
+            role: 'dialog',
+            'aria-label': t.nav + ' · ' + t.sessionScopeTitle,
+            'data-pane': pane,
+            'data-session-scope': 'single',
+            'data-effective-enabled': enabled ? 'true' : 'false',
+            'data-effective-strategy': strategy,
+            ref: popRef,
+            style: style,
+          }, popupChildren)
+          popup = typeof createPortal === 'function' && typeof document !== 'undefined' && document.body ? createPortal(popNode, document.body) : popNode
+        }
+
+        return h('span', { className: 'ca-capsuleWrap', ref: wrapRef }, trigger, popup)
       }
     }
 
@@ -4777,7 +3205,7 @@ window.__ModuleLoader__.load({
       // handles.catalogState：该命名空间的来源状态（pending / ready / absent）。
       // handles.remoteVersion：远端状态的变化计数，供 useRemoteReady 当作
       // 「快照」使用——命名空间晚到时计数会变，依赖它的效果因此重跑并重拉目录。
-      var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, pluginNavigation: null, catalogState: 'pending', remoteVersion: 0 }
+      var handles = { locale: null, form: null, remote: null, catalogNamespace: null, commandsNamespace: null, catalogState: 'pending', remoteVersion: 0 }
       var localeListeners = new Set()
       var formListeners = new Set()
       var remoteListeners = new Set()
@@ -4958,13 +3386,6 @@ window.__ModuleLoader__.load({
           return function () { handles.commandsNamespace = null }
         }, 'consult-advisor: commands namespace handle')
       })
-      ctx.inject(['pluginNavigation'], function (scope) {
-        var nav = safeProp(scope, 'pluginNavigation')
-        handles.pluginNavigation = nav && typeof nav.openBundle === 'function' ? nav : null
-        scope.effect(function () {
-          return function () { handles.pluginNavigation = null }
-        }, 'consult-advisor: plugin navigation handle')
-      })
       if (handles.catalogState === 'pending' && typeof setTimeout === 'function') {
         modelsWaitTimer = setTimeout(function () {
           modelsWaitTimer = null
@@ -5001,7 +3422,7 @@ window.__ModuleLoader__.load({
         try {
           react = require('react')
         } catch (error) {
-          console.error('[consult-advisor] settings card skipped:', error)
+          console.error('[consult-advisor] capsule skipped:', error)
           return
         }
         if (react === undefined || react === null || typeof react.createElement !== 'function') return
@@ -5062,24 +3483,10 @@ window.__ModuleLoader__.load({
 
         function mutateOps(form, ops) {
           if (form === undefined || form === null || typeof form.mutate !== 'function') return Promise.resolve(false)
-          return form.mutate(ops).catch(function () { return false })
-        }
-
-        function write(form, field, value) {
-          return mutateOps(form, [{ op: 'set', path: [field], value: value }])
-        }
-
-        function canOpenFullSettings() {
-          return Boolean(handles.pluginNavigation && typeof handles.pluginNavigation.openBundle === 'function')
-        }
-
-        function openFullSettings() {
-          if (!canOpenFullSettings()) return false
           try {
-            handles.pluginNavigation.openBundle('dsh-consult-advisor')
-            return true
+            return Promise.resolve(form.mutate(ops)).catch(function () { return false })
           } catch (_error) {
-            return false
+            return Promise.resolve(false)
           }
         }
 
@@ -5095,16 +3502,11 @@ window.__ModuleLoader__.load({
           useRemoteReady: useRemoteReady,
           getForm: function () { return handles.form },
           loadCatalog: loadCatalog,
-          fetchStats: fetchStats,
           executeAdvisorCommand: executeAdvisorCommand,
-          canOpenFullSettings: canOpenFullSettings,
-          openFullSettings: openFullSettings,
           valueOf: valueOf,
           mutateOps: mutateOps,
-          write: write,
           createPortal: createPortal,
           renderCatalogBrowser: browserHelpers.renderCatalogBrowser,
-          renderEffortStrip: browserHelpers.renderEffortStrip,
         }
 
         var AdvisorSection = createAdvisorSection(sharedDeps)
@@ -5115,9 +3517,7 @@ window.__ModuleLoader__.load({
             name: 'settings.section',
             id: 'consult-advisor',
             order: 30,
-            label: function () { return TEXT[pickLang((function () {
-              try { return handles.locale.getSnapshot().active } catch (_error) { return 'zh' }
-            })())].nav },
+            label: function () { return TEXT[readLang()].nav },
           }, AdvisorSection)
         })
 

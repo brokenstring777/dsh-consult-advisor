@@ -813,7 +813,7 @@ async function checkPartialNotice(reply) {
   assert.ok(!noticeText.includes(reply), '通知只保留残缺原因，不回传被过滤正文')
 }
 
-test('explicitBelowDynamic 诊断闭环：final-review 在显式 8192 + high 推理遇到 max_tokens 截断时透出动态推荐值 16384', async () => {
+test('final-review 截断诊断：显式 8192 原样下发并透出来源与宿主生效值，不推算动态目标', async () => {
   const ctx = makeCtx('')
   ctx.llm.prepareCall = async config => ({
     config: { ...config },
@@ -849,7 +849,9 @@ test('explicitBelowDynamic 诊断闭环：final-review 在显式 8192 + high 推
   assert.equal(appended.length, 1, '应写入可见失败提示')
   const noticeText = appended[0].data.content[0].text
   assert.match(noticeText, /maxTokens=8192/)
-  assert.match(noticeText, /低于当前推理动态推荐值 16384/)
-  assert.match(noticeText, /移除显式 maxOutputTokens/)
+  assert.match(noticeText, /来源=explicit_config/)
+  assert.doesNotMatch(noticeText, /动态推荐值|动态目标/)
+  assert.match(noticeText, /如不需要可移除显式 maxOutputTokens/)
+  assert.match(noticeText, /宿主 prepareCall 实际生效 maxTokens=8192（request_explicit）/)
   assert.match(FINAL_EVIDENCE_CHECK, /wrapper instruction conflicts with a deliverable type\/format explicitly required in the material/i)
 })
