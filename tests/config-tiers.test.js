@@ -13,6 +13,7 @@ const tiers = JSON.parse(readFileSync(new URL('../docs/config-tiers.json', impor
 const doc = readFileSync(new URL('../docs/CONFIG-TIERS.zh.md', import.meta.url), 'utf8')
 
 const REMOVED_KEYS = ['multiBatchEnabled', 'maxBatchesPerReview', 'maxChunkRetries', 'refineEnabled', 'refineThreshold', 'maxRefinements', 'maxInputTokens', 'auditDepth', 'auditTemplate']
+const FINAL_REVIEW_REASON = '旧全局键默认保留 `true`，仅作兼容读取（不会随对话开启静默派发）；本对话收尾复核默认关闭，已从 DSH Go 原生设置页隐藏，需在顾问胶囊 / DSH Go 面板 / `/advisor session finalReview on` 显式开启。'
 
 test('配置分档：61 个 DEFAULTS 键逐项有档位与理由，无遗漏无重复', () => {
   const keys = Object.keys(DEFAULTS)
@@ -34,6 +35,10 @@ test('配置分档：61 个 DEFAULTS 键逐项有档位与理由，无遗漏无�
     assert.ok(!Object.hasOwn(DEFAULTS, key), `${key} 应从 DEFAULTS 移除`)
     assert.ok(!tiers.items.some(i => i.key === key), `${key} 应从分档清单移除`)
   }
+  // finalReview 口径：旧全局键默认 true 仅兼容读取，本对话默认关闭并需显式开启；JSON、文档、测试逐字一致。
+  const finalReviewItem = tiers.items.find(i => i.key === 'finalReview')
+  assert.equal(finalReviewItem.reason, FINAL_REVIEW_REASON)
+  assert.ok(doc.includes(FINAL_REVIEW_REASON), 'CONFIG-TIERS.zh.md 必须与 config-tiers.json 的 finalReview 理由逐字一致')
 })
 
 test('配置分档：五个档位的数量与指定分类一致', () => {

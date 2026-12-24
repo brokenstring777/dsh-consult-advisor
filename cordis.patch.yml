@@ -33,7 +33,7 @@
         routeTransport: 'cli'
         # Optional defense in depth (antigravity ONLY): pass agySandbox:true per call.
         routeSandbox: false
-        # Omit maxInputTokens, maxOutputTokens, maxConversationBytes, and maxEvents so
+        # Omit maxOutputTokens, maxConversationBytes, and maxEvents so
         # built-in adaptive defaults apply: tool, explicit audit, and finalReview calls
         # with a verified window adapt up to 320000 bytes (proactive and unknown windows
         # keep 120000; explicit values including 120000 always act as the upper bound),
@@ -52,10 +52,6 @@
         # Omit contextMode by default so minimax uses 'full' while breakthrough/proactive default to 'compact'.
         # Set contextMode: 'full' or 'compact' explicitly to override all channels.
         reviewProfile: 'general'
-        # Experimental (frozen by default): OpenHands-style iterative refinement.
-        refineEnabled: false
-        refineThreshold: 0.6
-        maxRefinements: 3
         # Turn-end review (initial reply may already be visible): 'skip' drops progress-only turns,
         # 'review' audits them with the interim rubric instead of the final one.
         finalReviewInterimMode: 'skip'

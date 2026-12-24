@@ -1764,7 +1764,7 @@ window.__ModuleLoader__.load({
         // 旧版会话被迁移闸门关住时投影里仍是 enabled=true，但对本对话实际未生效；
         // 胶囊必须与 /advisor 状态一致显示为关闭，一次点击发送 session on 重新开启。
         var enabled = sessionProjection !== null && sessionProjection.enabled === true && !needsReenable
-        var confirmBeforeSend = value.confirmBeforeSend !== false
+        var confirmBeforeSend = value.confirmBeforeSend === true
 
         var openState = useState(false)
         var open = openState[0]

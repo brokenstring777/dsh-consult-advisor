@@ -44,7 +44,7 @@
 | 19 | `maxOutboundImages` | `4` | 单次外发图片张数上限（0=不限）。 |
 | 20 | `maxOutboundImageBytes` | `1048576` | 单张图片体积上限（默认 1 MB）。 |
 | 21 | `reviewProfile` | `"general"` | 明确场景：general 通用复核 / security 追加安全审计清单。 |
-| 22 | `finalReview` | `true` | 按对话生效的收尾复核开关（默认开启）；已从 DSH Go 原生设置页隐藏，由顾问胶囊或 /advisor 控制当前对话，旧全局键保留兼容读取。 |
+| 22 | `finalReview` | `true` | 旧全局键默认保留 `true`，仅作兼容读取（不会随对话开启静默派发）；本对话收尾复核默认关闭，已从 DSH Go 原生设置页隐藏，需在顾问胶囊 / DSH Go 面板 / `/advisor session finalReview on` 显式开启。 |
 | 23 | `finalReviewInterimMode` | `"skip"` | 明确场景：中途汇报回合 skip 跳过 / review 按阶段巡检口径审。 |
 | 24 | `finalReviewProactiveFallback` | `true` | 明确场景：定时巡检模式下回合早停时补一次收尾复核。 |
 | 25 | `auditPolicy` | `"explicit"` | 显式独立复核总策略（explicit 显式触发 / off 关闭），也只有这两个已实现口径。 |
@@ -131,7 +131,7 @@
 | `route` | "" | 顾问胶囊 / DSH Go 面板的顾问模型选择器写入的组合路由；与 provider/model 归一化并在冲突时给出警告。 |
 | `reasoningEffort` | "" | 顾问胶囊 / DSH Go 面板的推理强度选择；留空走适配器默认。 |
 | `strategy` | "minimax" | 按对话生效的协作模式（minimax 节点把关 / breakthrough 疑难会诊 / proactive 定时巡检）；已从 DSH Go 原生设置页隐藏，由顾问胶囊或 /advisor 控制当前对话，旧全局键保留兼容读取。 |
-| `finalReview` | true | 按对话生效的收尾复核开关（默认开启）；已从 DSH Go 原生设置页隐藏，由顾问胶囊或 /advisor 控制当前对话，旧全局键保留兼容读取。 |
+| `finalReview` | true | 旧全局键默认保留 `true`，仅作兼容读取（不会随对话开启静默派发）；本对话收尾复核默认关闭，已从 DSH Go 原生设置页隐藏，需在顾问胶囊 / DSH Go 面板 / `/advisor session finalReview on` 显式开启。 |
 | `reviewEverySteps` | 10 | 协作模式为定时巡检时的巡检间隔（1–100 步）。 |
 | `scope` | "all" | 生效范围（全部主模型 / 仅指定主模型）。 |
 | `mainModels` | [] | 指定主模型清单，与 scope=selected 配合。 |

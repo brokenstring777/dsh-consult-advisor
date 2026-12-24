@@ -47,7 +47,7 @@
     {"key":"routeContract","default":"single-dispatch","tier":"keep-internal","reason":"单次派发契约的内部适配边界，默认拒绝已知会二次派发的适配器。"},
     {"key":"routeTransport","default":"","tier":"keep-internal","reason":"antigravity 传输选择的内部适配边界（single-dispatch 下要求 cli）。"},
     {"key":"routeSandbox","default":false,"tier":"keep-internal","reason":"顾问路由沙箱开关的内部适配边界。"},
-    {"key":"finalReview","default":true,"tier":"keep","reason":"按对话生效的收尾复核开关（默认开启）；已从 DSH Go 原生设置页隐藏，由顾问胶囊或 /advisor 控制当前对话，旧全局键保留兼容读取。"},
+    {"key":"finalReview","default":true,"tier":"keep","reason":"旧全局键默认保留 `true`，仅作兼容读取（不会随对话开启静默派发）；本对话收尾复核默认关闭，已从 DSH Go 原生设置页隐藏，需在顾问胶囊 / DSH Go 面板 / `/advisor session finalReview on` 显式开启。"},
     {"key":"finalReviewTimeoutMs","default":300000,"tier":"keep-internal","reason":"收尾复核超时的内部边界。"},
     {"key":"finalReviewMaxPerTurn","default":2,"tier":"keep-internal","reason":"收尾复核单轮次数上限的内部边界。"},
     {"key":"finalReviewInterimMode","default":"skip","tier":"keep","reason":"明确场景：中途汇报回合 skip 跳过 / review 按阶段巡检口径审。"},
