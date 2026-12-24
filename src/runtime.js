@@ -38,6 +38,8 @@ export const STUCK_NUDGE_L2_STEPS = 8
 export const STUCK_NUDGE_MAX_PER_EVENT = 3
 export const STUCK_NUDGE_MAX_PER_TURN = 3
 const STUCK_NUDGE_L2_AFTER_L1_STEPS = STUCK_NUDGE_L2_STEPS - STUCK_NUDGE_L1_STEPS
+// O8：纯文本长答回合进入收尾复核的最小码点数（内部常量，不进 DEFAULTS）。
+const MIN_TEXT_ONLY_REVIEW_CHARS = 200
 const freshStuckNudgeState = () => ({
   events: [],
   activeId: null,
@@ -1634,6 +1636,8 @@ export function createRuntime(options = {}) {
           humanGeneration: 0,
           strategyEpoch: 0,
           replyHash: '',
+          hasTextOnlyReply: false,
+          textOnlyReviewed: false,
         }
       }
       const work = current.workTotal ?? 0
@@ -1643,6 +1647,7 @@ export function createRuntime(options = {}) {
       const consult = current.lastConsultWork ?? 0
       const mutations = current.artifactMutationTotal ?? 0
       const cov = current.consultCoverage
+      const targetScope = typeof target?.scope === 'string' ? target.scope : ''
       let advisorSawAllWork = false
       if (cov !== null && cov !== undefined) {
         const sameTask = cov.humanGeneration === (current.humanGeneration ?? 0)
@@ -1653,12 +1658,22 @@ export function createRuntime(options = {}) {
         // 顾问从未见过最新答复，不得跳过普通终审。
         const replyCovered = (current.replyHash ?? '') === '' || cov.replyHash === current.replyHash
         // 可见范围匹配：summary 档未发工具结果，不能替代 full 档终审。
-        const targetScope = typeof target?.scope === 'string' ? target.scope : ''
         const scopeCovered = targetScope === '' || cov.scope === 'full' || cov.scope === targetScope
         advisorSawAllWork = sameTask && workCovered && replyCovered && scopeCovered
       } else {
         advisorSawAllWork = consult > (current.lastUserWork ?? 0) && consult >= work
       }
+      // O8：本轮没有任何工具调用、但收尾回复足够长（>= 200 码点）的纯文本回合。
+      // 只读派生字段，不改 workTotal / lastReviewWork / sinceReview 的工具计数语义。
+      const trimmedReply = typeof current.turnReply === 'string' ? current.turnReply.trim() : ''
+      const hasTextOnlyReply = work <= lastUserWork && Array.from(trimmedReply).length >= MIN_TEXT_ONLY_REVIEW_CHARS
+      // 同版纯文本答复已被收尾审阅覆盖（humanGeneration / replyHash / 可见范围都匹配）时不再重审。
+      const reviewCov = current.reviewCoverage
+      const textOnlyReviewed = reviewCov !== null && reviewCov !== undefined
+        && reviewCov.humanGeneration === (current.humanGeneration ?? 0)
+        && (current.replyHash ?? '') !== ''
+        && reviewCov.replyHash === current.replyHash
+        && (targetScope === '' || reviewCov.scope === 'full' || reviewCov.scope === targetScope)
       return {
         hasWork,
         sinceReview: work - (current.lastReviewWork ?? 0),
@@ -1669,6 +1684,8 @@ export function createRuntime(options = {}) {
         humanGeneration: current.humanGeneration ?? 0,
         strategyEpoch: current.strategyEpoch ?? 0,
         replyHash: current.replyHash ?? '',
+        hasTextOnlyReply,
+        textOnlyReviewed,
       }
     },
 

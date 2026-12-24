@@ -297,7 +297,8 @@ export function apply(ctx, rawConfig) {
       enabledReason,
       strategy,
       finalReview,
-      finalReviewProactiveFallback: false,
+      // proactive 显式模式恢复短回合收尾补审兜底；breakthrough/minimax 绝不因全局旧值静默触发收尾复核。
+      finalReviewProactiveFallback: strategy === 'proactive' ? base.finalReviewProactiveFallback === true : false,
       provider,
       model,
       route: provider !== '' && model !== '' ? `${provider}/${model}` : '',

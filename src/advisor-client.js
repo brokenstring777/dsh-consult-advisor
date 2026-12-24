@@ -8,7 +8,7 @@
 import { sumDispatchUsage } from './batch-review.js'
 import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context-budget.js'
 import { readModelMetadata } from './dsh-go/model-catalog.js'
-import { buildAdvisorPolicy } from './policy.js'
+import { IMAGE_REVIEW_RULE, NO_IMAGE_REVIEW_RULE, buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
 import { classifyFailure, failureText, httpStatusOf, parseHttpStatus } from './failure.js'
 import { isSameModel } from './config.js'
@@ -231,11 +231,15 @@ async function requestWithRetry(ctx, request) {
   const enforce = observed && request.routeContract !== 'allow-unverified'
   if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(raw)) {
     request.settleBeforeRetry(raw)
-    const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]`
+    const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]\n\n${NO_IMAGE_REVIEW_RULE}`
+    // 去图后原先的看图规则不再成立：先摘掉它，再追加无图规则。
+    const basePayload = typeof request.payloadText === 'string'
+      ? request.payloadText.replace(`\n\n${IMAGE_REVIEW_RULE}`, '')
+      : request.payloadText
     const target = Object.freeze({
       ...request,
       images: Object.freeze([]),
-      payloadText: `${request.payloadText}${fallbackNote}`,
+      payloadText: `${basePayload}${fallbackNote}`,
     })
     const blocked = await request.confirmRetry?.(target, `去图重发：本次不附图片（移除 ${imageCount} 张）。`)
     if (blocked) return blocked

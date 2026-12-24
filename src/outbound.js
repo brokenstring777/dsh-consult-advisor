@@ -16,7 +16,7 @@ import {
   parseToolArgs,
   sanitizeImageBlock,
 } from './conversation.js'
-import { advisorBrevityHint, buildAdvisorPolicy, phaseRubricNote } from './policy.js'
+import { IMAGE_REVIEW_RULE, NO_IMAGE_REVIEW_RULE, advisorBrevityHint, buildAdvisorPolicy, phaseRubricNote } from './policy.js'
 import {
   computeEvidenceBudget,
   estimateTokensForBytes,
@@ -154,6 +154,22 @@ export async function readSessionSnapshot(ctx, runtime, session, signal, observe
 }
 
 /**
+ * 选择追加在 user 消息尾部的看图/无图规则（不进 system prompt）。
+ * - 本次确实送达了图片 → 看图规则；
+ * - 本次没有图片送达，但对话里存在图片（被闸门丢弃、summary 档去图、去图重试）→ 无图规则；
+ * - 纯文字/代码且没有图片被省略 → 空串（零额外噪音）；
+ * - audit 通道保持既有 evidence-pack 规则不变。
+ * @param {{advisorMode?: string, imagesDelivered?: boolean, imagesMissing?: boolean, conversationHadImages?: boolean}} input 本次外发图片状态。
+ * @returns {string} 规则文本或空串。
+ */
+export function imageGuidanceRule(input) {
+  if (input?.advisorMode === 'audit') return ''
+  if (input?.imagesDelivered === true) return IMAGE_REVIEW_RULE
+  if (input?.imagesMissing === true || input?.conversationHadImages === true) return NO_IMAGE_REVIEW_RULE
+  return ''
+}
+
+/**
  * 把裁剪后的对话渲染成一条顾问消息。
  * @param {{messages: object[], omitted: number}} trim 裁剪结果。
  * @param {string} phase 阶段。
@@ -236,6 +252,10 @@ export function renderConversation(trim, phase, note = '', options = {}) {
     : UNBOUNDED_OUTPUT_RESERVATION_TOKENS
   lines.push('')
   lines.push(advisorBrevityHint(brevityBudget, options.advisorMode))
+  if (typeof options.imageRule === 'string' && options.imageRule.length > 0) {
+    lines.push('')
+    lines.push(options.imageRule)
+  }
   return lines.join('\n')
 }
 
@@ -783,6 +803,15 @@ export function prepareAdvisorOutbound(messages, options = {}) {
   // 发送前复核：若固定协议开销已占满已知模型窗口，直接返回容量不足，不拼残包硬发。
   if (budgetPlan.insufficientCapacity) {
     const emptyTrim = { messages: [], omitted: sanitized.length, truncated: sanitized.length > 0, images: [] }
+    const imagesMissing = preImageGate.dropped > 0
+      || sanitized.some(m => m.offloadedImages > 0 || m.strippedImages > 0)
+    const conversationHadImages = sanitized.some(m => (Array.isArray(m.images) && m.images.length > 0) || m.offloadedImages > 0 || m.strippedImages > 0)
+    const imageRule = imageGuidanceRule({
+      advisorMode: options.advisorMode,
+      imagesDelivered: false,
+      imagesMissing: imagesMissing || preImageGate.images.length > 0,
+      conversationHadImages,
+    })
     const payloadText = renderConversation(emptyTrim, options.phase, note, {
       maxOutputTokens: options.maxOutputTokens,
       advisorMode: options.advisorMode,
@@ -790,9 +819,8 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       clippedMessages: 0,
       sourceOverflow: inventory.sourceGaps.upstreamEventsOverflow,
       slots,
+      imageRule,
     })
-    const imagesMissing = preImageGate.dropped > 0
-      || sanitized.some(m => m.offloadedImages > 0 || m.strippedImages > 0)
     const coverage = buildCoverageSummary({
       inventory,
       strategy,
@@ -909,6 +937,16 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       maxBytes: options.maxOutboundImageBytes,
     })
 
+    const imagesMissing = currentTrim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0)
+      || imageGate.dropped > 0
+    const conversationHadImages = currentTrim.messages.some(message => (Array.isArray(message.images) && message.images.length > 0) || message.offloadedImages > 0 || message.strippedImages > 0)
+      || sanitized.some(message => (Array.isArray(message.images) && message.images.length > 0) || message.offloadedImages > 0 || message.strippedImages > 0)
+    const imageRule = imageGuidanceRule({
+      advisorMode: options.advisorMode,
+      imagesDelivered: imageGate.images.length > 0,
+      imagesMissing,
+      conversationHadImages,
+    })
     const renderPayload = useSections => renderConversation(currentTrim, options.phase, note, {
       evidenceFirst: useSections,
       maxOutputTokens: options.maxOutputTokens,
@@ -917,6 +955,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       clippedMessages,
       sourceOverflow: inventory.sourceGaps.upstreamEventsOverflow,
       slots,
+      imageRule,
     })
     const totalTokens = text => estimateTokensForBytes(utf8Bytes(systemText) + utf8Bytes(text))
       + imageGate.images.length * 1000 + (options.maxOutputTokens ?? UNBOUNDED_OUTPUT_RESERVATION_TOKENS) + budgetPlan.safetyMargin
@@ -928,8 +967,6 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       renderedTotalTokens = totalTokens(payloadText)
     }
 
-    const imagesMissing = currentTrim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0)
-      || imageGate.dropped > 0
     const inputTruncation = payloadTruncated
       ? Object.freeze({
         causes: Object.freeze(truncationCauses),

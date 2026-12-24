@@ -477,7 +477,7 @@ export function createAdvisorCommand(io) {
         privacyTier: global.privacyTier,
         confirmBeforeSend: global.confirmBeforeSend,
         finalReview: finalReviewForSession,
-        finalReviewProactiveFallback: false,
+        finalReviewProactiveFallback: strategyForSession === 'proactive' ? global.finalReviewProactiveFallback === true : false,
         auditPolicy: global.auditPolicy,
         auditFamilyPolicy: global.auditFamilyPolicy,
         auditDepth: global.auditDepth,

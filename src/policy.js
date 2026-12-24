@@ -29,6 +29,9 @@ const BREAKTHROUGH_ADVISOR_POLICY = [
   'Core diagnosis or judgment first: take a position and identify any mistaken premise. If the direction is sound, confirm in one sentence and stop.',
   'Where plausible, contrast the strongest competing explanation. Suggest one lowest-cost deciding check (e.g. a counterexample, source comparison or minimal test) and explain the expected results: if X, which conclusion follows? If Y, what changes?',
   'When relevant, recommend the smallest change and say when to stop or switch approaches. If there is insufficient evidence, name the missing fact rather than guessing.',
+  'If the direction or draft has no substantive flaw, reply NO_CONCERNS and nothing else; do not invent style or wording complaints to have something to say.',
+  'When you do report a problem, start each finding line with a severity tag: [blocker], [concern], or [nit]. Do not restate items that are already fine.',
+  'When key context is missing (for example region or country, age, medication, exact specification, or baseline), first remind the main model to ask the user rather than silently assuming an answer.',
   'Adapt to the question; no fixed template. Headings, formulas or short code blocks are allowed when useful. Keep replies concise (usually under 650 words).',
 ].join('\n')
 
@@ -203,6 +206,22 @@ export const FINAL_AUTO_DELIVERY_CHECK = [
   'For a local fix in a matching conversational reply, do NOT rewrite your entire answer: give a brief incremental correction or supplement (caveats under a quarter of the message).',
   'If all findings are refuted, keep the original and briefly confirm what still holds.]',
 ].join(' ')
+
+/**
+ * 看图规则（只追加在 user 消息尾部，不进 system prompt，避免破坏 provider 前缀缓存）。
+ * 仅当本次请求确实向顾问发送了图片时使用。
+ */
+export const IMAGE_REVIEW_RULE = '[Images attached: screenshots and other images of the result in this conversation are attached to this message. They are stronger evidence than the main model\'s own description: judge the result by the latest screenshot. A visual problem you raised earlier counts as fixed only when a newer screenshot or output shows it fixed. When the deliverable is something the user looks at and no recent screenshot shows it as the user will first open it, ask the main model to capture the first screen after the latest change, instead of asking for more test code.]'
+
+/**
+ * 无图规则：对话里存在图片但本次没有送达顾问（图片闸门丢弃、summary 档去图、去图降级重试）。
+ */
+export const NO_IMAGE_REVIEW_RULE = '[Images not delivered: images from this conversation were not sent to you in this call. Judge only from files, command output and test results; do not ask the main model to capture or show images.]'
+
+/**
+ * breakthrough 工具通道非 final 建议正文附带的防退化采纳护栏（主模型侧渲染，不是顾问原文）。
+ */
+export const BREAKTHROUGH_ADOPTION_GUARD = '[Acting on this advice: address only [blocker] items and [concern] items you have verified; ignore [nit]. When patching locally, keep the draft\'s other valid points, safety warnings, follow-up questions and key calculations. Do not add redundant changes just to match literal process wording when the condition is already met. If you keep your original conclusion and rebut a [blocker], state the firsthand evidence you rely on.]'
 
 export const COMPACTED_EVIDENCE_NOTE = 'Advisor context was compacted. Check the relevant original source before accepting a claim of missing information or reversing a conclusion.'
 
