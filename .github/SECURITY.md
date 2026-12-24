@@ -15,7 +15,7 @@
 
 ## Reporting a vulnerability
 
-Do **not** report security issues in a public issue. Use GitHub's private vulnerability report: **Security** → **Report a vulnerability** on the repository page, or contact the maintainer `raj601822-debug` directly.
+Do **not** report security issues in a public issue. Use GitHub's private vulnerability report: **Security** → **Report a vulnerability** on the repository page, or contact the maintainer `brokenstring777` directly.
 
 Please include when possible:
 

@@ -8,7 +8,7 @@
 ## 本地开发
 
 ```bash
-git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
+git clone https://github.com/brokenstring777/dsh-consult-advisor.git
 cd dsh-consult-advisor
 npm install          # 跑全量测试必需：安装 @deepseek-ai/schemastery（peer/runtime 依赖）与 devDependencies
 npm test             # 全量离线单测（缺依赖时导入 index.js 的测试文件无法加载）

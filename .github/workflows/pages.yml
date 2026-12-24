@@ -1,7 +1,7 @@
 name: Publish the plugin market index
 
 # 把 market/ 目录发布到 GitHub Pages，供 DSH 的「发现」页作为索引源使用：
-#   https://raj601822-debug.github.io/dsh-consult-advisor/index.json
+#   https://brokenstring777.github.io/dsh-consult-advisor/index.json
 on:
   push:
     branches: [main]
