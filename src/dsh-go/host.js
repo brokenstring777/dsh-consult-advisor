@@ -29,7 +29,7 @@ const VALID_EFFORTS = new Set(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
 // DSH Go 面板暂为只读提示：文案直接给出当前对话可用的 /advisor 命令，避免手机端无处操作。
 const TOAST_TOGGLE_ENABLED = '顾问按对话自决：发送 /advisor on 或 /advisor off（桌面端也可用顾问胶囊）'
 const TOAST_STRATEGY = '协作模式按本对话自决：发送 /advisor session strategy <minimax|breakthrough|proactive>'
-const TOAST_FINAL_REVIEW = '收尾复核（finalReview）按对话自决：发送 /advisor session finalReview on 或 off'
+const TOAST_FINAL_REVIEW = '收尾复核（finalReview）按对话自决：发送 /advisor session finalReview on 或 /advisor session finalReview off'
 const TOAST_MODEL = '模型按当前对话自决：发送 /advisor <provider>/<model>（可用 /advisor models 查看）'
 
 /**

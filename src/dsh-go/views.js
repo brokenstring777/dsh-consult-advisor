@@ -445,7 +445,7 @@ export function advisorPanelView(config, stats, globalStats) {
       },
       {
         type: 'text',
-        text: '所有修改直接写入全局配置，与桌面端和 /advisor 实时同步；统计仅含聚合数字。',
+        text: '开关、协作模式与收尾复核按当前对话生效，请发送 /advisor 命令或在桌面端胶囊设置；推理强度写入全局配置；统计仅含聚合数字。',
         tone: 'muted',
       },
     ],
@@ -635,7 +635,7 @@ export function advisorModelPickerView(config, groups, options = {}) {
     if (clipped) {
       children.push({
         type: 'text',
-        text: `已展示前 ${MAX_LIST_ITEMS} 个服务，其余请在官方网页版选择。`,
+        text: `已展示前 ${MAX_LIST_ITEMS} 个服务，其余可发送 /advisor <provider>/<model> 指定。`,
         tone: 'muted',
         style: { size: 'caption', maxLines: 1 },
       })
@@ -706,7 +706,7 @@ export function advisorModelPickerView(config, groups, options = {}) {
     if (clipped) {
       children.push({
         type: 'text',
-        text: `已展示前 ${MAX_LIST_ITEMS} 个模型，其余请在官方网页版选择。`,
+        text: `已展示前 ${MAX_LIST_ITEMS} 个模型，其余可发送 /advisor <provider>/<model> 指定。`,
         tone: 'muted',
         style: { size: 'caption', maxLines: 1 },
       })

@@ -1,16 +1,17 @@
 # consult-advisor plugin bundle defaults.
 #
-# Fresh installations enter the profile in disabled state. The live row in the
-# profile cordis.patch.yml is updated in place by Settings, the model menu, and
-# /advisor (volatile fields: enabled, provider, model, reasoningEffort,
-# strategy, reviewEverySteps, scope, mainModels).
+# Fresh installations enter the profile in disabled state. Each conversation
+# starts with the advisor off and saves its own overrides via the composer
+# capsule or /advisor. The live row in the profile cordis.patch.yml keeps
+# global advanced settings and remembered defaults (provider, model, route,
+# reasoningEffort, strategy) for prefill only.
 #
 # Kept strictly ASCII so GBK-locale shells never corrupt YAML quotes.
 - insert:
     - id: consult-advisor
       name: 'dsh-consult-advisor'
       config:
-        # Settings -> Advisor: same global switch as /advisor.
+        # Legacy global switch (kept for compatibility; ignored by per-conversation enablement).
         enabled: false
         provider: ''
         model: ''
