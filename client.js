@@ -177,6 +177,7 @@ window.__ModuleLoader__.load({
         capsuleStatusGlobalOff: '全局已关闭',
         capsuleStatusNoModel: '未选模型',
         capsuleStatusReenable: '迁移待重开',
+        capsuleStatusSameModel: '与主模型相同，已跳过，请更换顾问模型',
         capsuleTabSession: '本对话',
         capsuleTabGlobal: '全局设置',
         sessionEffectiveAllDefault: '本对话生效 · 使用全局设置（模型须本对话配置）',
@@ -217,6 +218,7 @@ window.__ModuleLoader__.load({
         capsuleAriaOff: '顾问未开启，点击打开设置面板',
         capsuleAriaNoModel: '顾问已开启但未选择模型，点击选择模型',
         capsuleAriaReenable: '顾问迁移待重开，点击打开设置面板',
+        capsuleAriaSameModel: '与主模型相同，已跳过，请更换顾问模型；点击打开设置面板',
         capsuleModelPlaceholder: '尚未选择顾问模型',
         capsuleChange: '更换',
         capsulePick: '选择模型',
@@ -495,6 +497,7 @@ window.__ModuleLoader__.load({
         capsuleStatusGlobalOff: 'Global off',
         capsuleStatusNoModel: 'No model',
         capsuleStatusReenable: 'Re-enable required',
+        capsuleStatusSameModel: 'Same as main model — skipped; choose another advisor model',
         capsuleTabSession: 'This chat',
         capsuleTabGlobal: 'Global settings',
         sessionEffectiveAllDefault: 'Active in this chat · Using global settings (model configured here)',
@@ -535,6 +538,7 @@ window.__ModuleLoader__.load({
         capsuleAriaOff: 'Advisor is off, click to open controls',
         capsuleAriaNoModel: 'Advisor is on with no model selected, click to pick a model',
         capsuleAriaReenable: 'Advisor migration requires re-enabling, click to open controls',
+        capsuleAriaSameModel: 'Same as main model — skipped; choose another advisor model. Click to open controls',
         capsuleModelPlaceholder: 'No advisor model selected',
         capsuleChange: 'Change',
         capsulePick: 'Pick model',
@@ -1896,21 +1900,6 @@ window.__ModuleLoader__.load({
         var hasEffortChoices = hasModel && effortChoices.length > 1
         var strategyLabel = strategy === 'proactive' ? t.strategyProactive : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
         var strategyShort = strategy === 'proactive' ? t.strategyProactiveShort : (strategy === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
-        var capsuleState = !enabled ? 'off' : (hasModel ? 'on' : 'warn')
-        var dotState = needsReenable ? 'pending' : capsuleState
-        var capsuleStatusText = needsReenable
-          ? t.capsuleStatusReenable
-          : (!enabled ? t.menuOff : (hasModel ? t.capsuleStatusOn : t.capsuleStatusNoModel))
-        var capsuleAria = needsReenable
-          ? t.capsuleAriaReenable
-          : (!enabled ? t.capsuleAriaOff : (hasModel ? t.capsuleAriaOn : t.capsuleAriaNoModel))
-        var isZh = t.nav === '顾问'
-        var tooltipModel = hasModel ? displayName : t.menuNone
-        var capsuleTitle = t.nav
-          + (isZh ? '（' + capsuleStatusText + '）：' : ' (' + capsuleStatusText + '): ')
-          + tooltipModel
-          + ' · ' + strategyLabel
-          + ' · ' + t.thinkingDepth + (isZh ? '：' : ': ') + effortDisplay
         var currentMain = mainModelProjection
           ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
           : null
@@ -1918,6 +1907,22 @@ window.__ModuleLoader__.load({
           ? normalizeKey(currentMain.provider, currentMain.model) : ''
         var routeKey = hasModel ? normalizeKey(provider, model) : ''
         var sameModelAsMain = mainRouteKey !== '' && routeKey !== '' && mainRouteKey === routeKey
+        var sameModelConflict = enabled && sameModelAsMain
+        var capsuleState = !enabled ? 'off' : (hasModel ? (sameModelConflict ? 'warn' : 'on') : 'warn')
+        var dotState = needsReenable ? 'pending' : capsuleState
+        var capsuleStatusText = needsReenable
+          ? t.capsuleStatusReenable
+          : (!enabled ? t.menuOff : (!hasModel ? t.capsuleStatusNoModel : (sameModelConflict ? t.capsuleStatusSameModel : t.capsuleStatusOn)))
+        var capsuleAria = needsReenable
+          ? t.capsuleAriaReenable
+          : (!enabled ? t.capsuleAriaOff : (!hasModel ? t.capsuleAriaNoModel : (sameModelConflict ? t.capsuleAriaSameModel : t.capsuleAriaOn)))
+        var isZh = t.nav === '顾问'
+        var tooltipModel = hasModel ? displayName : t.menuNone
+        var capsuleTitle = t.nav
+          + (isZh ? '（' + capsuleStatusText + '）：' : ' (' + capsuleStatusText + '): ')
+          + tooltipModel
+          + ' · ' + strategyLabel
+          + ' · ' + t.thinkingDepth + (isZh ? '：' : ': ') + effortDisplay
 
         var runCommand = function (line, after) {
           if (controlsDisabled) return
@@ -1933,50 +1938,12 @@ window.__ModuleLoader__.load({
           })
         }
 
-        var runCommands = function (lines, after) {
-          if (controlsDisabled || !Array.isArray(lines) || lines.length === 0) return
-          setFailed(false)
-          setBusy(true)
-          var idx = 0
-          var step = function () {
-            if (idx >= lines.length) {
-              setBusy(false)
-              if (typeof after === 'function') after({ ok: true })
-              return
-            }
-            var line = lines[idx]
-            idx += 1
-            executeAdvisorCommand(sessionId, line).then(function (result) {
-              if (!result || result.ok !== true) {
-                setBusy(false)
-                setFailed(true)
-                if (typeof after === 'function') after(result)
-                return
-              }
-              step()
-            }).catch(function () {
-              setBusy(false)
-              setFailed(true)
-            })
-          }
-          step()
-        }
-
         var toggle = function () {
           if (controlsDisabled) return
           if (enabled) { setHint(''); runCommand('/advisor session off'); return }
           if (!hasModel) { setHint(t.enabledHintNeedModel); return }
           setHint('')
-          if (needsReenable) {
-            runCommand('/advisor session on')
-            return
-          }
-          var setup = []
-          if (!sessionHasModel) setup.push('/advisor session model ' + provider + '/' + model)
-          if (!sessionHasEffort && effort !== '') setup.push('/advisor session reasoningEffort ' + effort)
-          if (!sessionHasStrategy) setup.push('/advisor session strategy ' + strategy)
-          setup.push('/advisor session on')
-          runCommands(setup)
+          runCommand('/advisor session on')
         }
         var toggleFinalReview = function () {
           if (controlsDisabled) return
@@ -2222,6 +2189,7 @@ window.__ModuleLoader__.load({
           className: 'ca-capsule',
           'data-state': capsuleState,
           'data-dot-state': dotState,
+          'data-same-model': sameModelConflict ? 'true' : 'false',
           'data-enabled': enabled ? 'true' : 'false',
           'data-strategy': strategy,
           'aria-haspopup': 'dialog',

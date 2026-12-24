@@ -10,10 +10,13 @@ import { normalizeConfig } from '../src/config.js'
 import { createRuntime } from '../src/runtime.js'
 import { createTool } from '../src/tool.js'
 import {
+  SESSION_SCOPE_MIGRATION_MARKER,
   SESSION_SCOPE_PROJECTION_KEY,
+  buildSessionScopeSnapshotMarker,
   createSessionScopeProjectionDefinition,
   foldSessionScopeEvent,
   overrideFromProjectionState,
+  parseSessionScopeSnapshot,
   parseSessionScopeCommand,
   viewOfSessionScopeState,
 } from '../src/session-scope.js'
@@ -695,7 +698,7 @@ test('删除全局硬刹车：全局 enabled=false 不拦截，本对话显式�
     assert.equal(h.sent.length, 1, '全局关不再拦截本对话手动开启')
     assert.equal(h.sent[0].route.model, 'pinned-m')
     const status = await h.runAdvisorCommand(agent, ' status')
-    assert.match(status.text, /strategy=breakthrough \(remembered\)/, '未显式指定策略时预填上次记住的协作模式')
+    assert.match(status.text, /strategy=breakthrough \(session\)/, '未显式指定策略时开启会把预填的协作模式原子锁定到本对话')
   } finally { h.dispose() }
 })
 
@@ -1148,5 +1151,142 @@ test('思考深度派发：本对话覆盖生效且记住作下个对话预填�
     assert.equal(h.sent[3].route.reasoningEffort, 'off', '显式 off 档位必须原样下发')
   } finally {
     h.dispose()
+  }
+})
+
+test('原子快照标记：白名单字段/枚举严格校验，拒绝空白、未知字段与非法类型', () => {
+  const marker = buildSessionScopeSnapshotMarker({
+    provider: 'remote', model: 'm/1', strategy: 'proactive', reasoningEffort: 'high',
+  })
+  assert.deepEqual(parseSessionScopeSnapshot(`Advisor enabled.\n${marker}`), {
+    provider: 'remote', model: 'm/1', strategy: 'proactive', reasoningEffort: 'high',
+  })
+  assert.equal(parseSessionScopeSnapshot('plain text without marker'), undefined)
+  assert.equal(parseSessionScopeSnapshot(marker.replace('-->', '')), undefined, '未闭合注释不得解析')
+  assert.equal(parseSessionScopeSnapshot('<!--consult-advisor:session-snapshot:{bad json}-->'), undefined, '坏 JSON 不得解析')
+
+  const bads = [
+    { provider: 'remote', model: 'm', strategy: 'proactive', enabled: true },
+    { provider: 'remote', model: 'm', strategy: 'proactive', finalReview: true },
+    { provider: 'remote', model: 'm', strategy: 'proactive', extra: 'x' },
+    { provider: 'remote', model: 'm', strategy: 'bogus' },
+    { provider: 'remote', model: 'm', strategy: 'proactive', reasoningEffort: 'turbo' },
+    { provider: 'remote', model: 'm', strategy: 'proactive', reasoningEffort: '' },
+    { provider: 'remote', model: 'm', strategy: 'proactive', reasoningEffort: 1 },
+    { provider: 'remote m', model: 'm', strategy: 'proactive' },
+    { provider: 'remote', model: 'm\n', strategy: 'proactive' },
+    { provider: '', model: 'm', strategy: 'proactive' },
+    { provider: 1, model: 'm', strategy: 'proactive' },
+    ['remote', 'm', 'proactive'],
+  ]
+  for (const bad of bads) {
+    assert.throws(() => buildSessionScopeSnapshotMarker(bad), TypeError, `构建必须拒绝非法快照: ${JSON.stringify(bad)}`)
+    const raw = `<!--consult-advisor:session-snapshot:${JSON.stringify(bad)}-->`
+    assert.equal(parseSessionScopeSnapshot(raw), undefined, `解析必须拒绝非法快照: ${JSON.stringify(bad)}`)
+  }
+
+  const escaped = buildSessionScopeSnapshotMarker({ provider: 'p<&', model: 'm>', strategy: 'breakthrough' })
+  assert.ok(!escaped.includes('p<&'), '标记内不得出现可破坏 HTML 注释的原文')
+  assert.deepEqual(parseSessionScopeSnapshot(escaped), { provider: 'p<&', model: 'm>', strategy: 'breakthrough' })
+})
+
+test('原子快照投影：成功开启锁定四字段，旧 v3 兼容，非法快照与非开启命令不覆盖', () => {
+  const initial = createSessionScopeProjectionDefinition().init()
+  const snapshot = { provider: 'remote', model: 'locked-m', strategy: 'proactive', reasoningEffort: 'high' }
+  const snapshotMarker = buildSessionScopeSnapshotMarker(snapshot)
+  const onRun = commandRun(' session on')
+  const onPending = foldSessionScopeEvent(initial, onRun)
+  const doneWith = text => ({
+    type: 'command/done',
+    data: { commandId: onRun.data.commandId, kind: 'success', text },
+  })
+  const locked = foldSessionScopeEvent(onPending, doneWith(`Advisor enabled.\n${SESSION_SCOPE_MIGRATION_MARKER}\n${snapshotMarker}`))
+  assert.deepEqual(overrideFromProjectionState(locked), {
+    enabled: true, strategy: 'proactive', provider: 'remote', model: 'locked-m', reasoningEffort: 'high',
+  })
+  assert.equal(locked.finalReview, null, '原子开启不得顺带打开 finalReview')
+  assert.equal(locked.migrated, 3)
+
+  const legacy = foldSessionScopeEvent(onPending, doneWith(`Advisor enabled.\n${SESSION_SCOPE_MIGRATION_MARKER}`))
+  assert.deepEqual(overrideFromProjectionState(legacy), { enabled: true }, '旧版仅带 v3 迁移标记的事件仍按原语义折叠')
+  assert.equal(legacy.migrated, 3)
+
+  const invalidText = `Advisor enabled.\n${SESSION_SCOPE_MIGRATION_MARKER}\n<!--consult-advisor:session-snapshot:{"provider":"remote","model":"bad","strategy":"proactive","enabled":true}-->`
+  const invalid = foldSessionScopeEvent(onPending, doneWith(invalidText))
+  assert.deepEqual(overrideFromProjectionState(invalid), { enabled: true }, '非法快照字段必须整体拒绝，只保留命令本身的 enabled')
+  assert.equal(invalid.finalReview, null)
+
+  const failedRun = commandRun(' session on')
+  const failedPending = foldSessionScopeEvent(initial, failedRun)
+  const failed = foldSessionScopeEvent(failedPending, {
+    type: 'command/done',
+    data: { commandId: failedRun.data.commandId, kind: 'error', text: `${SESSION_SCOPE_MIGRATION_MARKER}\n${snapshotMarker}` },
+  })
+  assert.deepEqual(overrideFromProjectionState(failed), {}, '失败命令即使带标记也不得提交快照')
+
+  const strategyRun = commandRun(' session strategy minimax')
+  const strategyPending = foldSessionScopeEvent(initial, strategyRun)
+  const strategyDone = foldSessionScopeEvent(strategyPending, {
+    type: 'command/done',
+    data: { commandId: strategyRun.data.commandId, kind: 'success', text: `ok\n${snapshotMarker}` },
+  })
+  assert.deepEqual(overrideFromProjectionState(strategyDone), { strategy: 'minimax' }, '快照只允许附着在开启成功分支')
+})
+
+test('原子开启重启回放：旧对话锁定自己的模型/策略/思考深度，不随新的全局预填漂移', async () => {
+  const first = makePluginHarness({
+    enabled: false, provider: 'remote', model: 'old-m', reasoningEffort: 'low', strategy: 'breakthrough',
+    confirmBeforeSend: false, decisionLogEnabled: false,
+  })
+  await new Promise(r => setImmediate(r))
+  let saved
+  try {
+    const { session, agent } = first.makeSession('s-atomic-restart')
+    const on = await first.runAdvisorCommand(agent, ' session on')
+    assert.equal(on.kind, 'success')
+    assert.deepEqual(parseSessionScopeSnapshot(on.text), {
+      provider: 'remote', model: 'old-m', strategy: 'breakthrough', reasoningEffort: 'low',
+    })
+    saved = first.getProjection(session)
+    assert.equal(saved.enabled, true)
+    assert.equal(saved.provider, 'remote')
+    assert.equal(saved.model, 'old-m')
+    assert.equal(saved.strategy, 'breakthrough')
+    assert.equal(saved.reasoningEffort, 'low')
+    assert.equal(saved.migrated, 3)
+    assert.equal(saved.finalReview, null)
+  } finally {
+    first.dispose()
+  }
+
+  const second = makePluginHarness({
+    enabled: false, provider: 'remote', model: 'new-m', reasoningEffort: 'high', strategy: 'minimax',
+    confirmBeforeSend: false, decisionLogEnabled: false,
+  })
+  await new Promise(r => setImmediate(r))
+  try {
+    const { session, agent } = second.makeSession('s-atomic-restart')
+    second.seedProjection(session, saved)
+    for (const ev of [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '继续这个旧对话。' }] } },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '完成。' }] } } },
+      { type: 'step/end', data: {} },
+    ]) second.pushSessionEvent(session, ev)
+    const status = await second.runAdvisorCommand(agent, ' status')
+    assert.match(status.text, /model=remote\/old-m \(session\)/)
+    assert.match(status.text, /strategy=breakthrough \(session\)/)
+    assert.match(status.text, /effort=low \(session\)/)
+    const res = await second.getTool().execute({ phase: 'solve' }, {
+      agent, turn: 1, step: 1, signal: new AbortController().signal,
+      modelSelection: { provider: 'local', model: 'main' },
+    })
+    assert.equal(res.status, 'ok')
+    assert.equal(second.sent.length, 1)
+    assert.equal(second.sent[0].route.provider, 'remote')
+    assert.equal(second.sent[0].route.model, 'old-m', '重启后仍派发锁定模型，不随新全局预填变成 new-m')
+    assert.equal(second.sent[0].route.reasoningEffort, 'low', '重启后仍保持锁定思考深度')
+  } finally {
+    second.dispose()
   }
 })

@@ -13,6 +13,7 @@ import {
 } from '../src/dsh-go/choice-fields.js'
 import { parseAdvisorCommand } from '../src/advisor-command.js'
 import { CARD_MAX_BYTES, VIEW_KEY, jsonBytes, toolCard } from '../src/dsh-go/card.js'
+import { buildStatsText, createDshGoHost } from '../src/dsh-go/host.js'
 import {
   findCatalogLabel,
   flattenCatalogKeys,
@@ -20,6 +21,7 @@ import {
   renderCatalogLines,
 } from '../src/dsh-go/model-catalog.js'
 import {
+  SAME_MODEL_WARNING_TEXT,
   advisorCardView,
   advisorModelPickerData,
   advisorModelPickerView,
@@ -379,11 +381,15 @@ test('模型选择面板：没有目录时给可读的提示', () => {
 test('模型选择面板：数据包含双开关、思考深度与当前路由', () => {
   assert.deepEqual(advisorModelPickerData(PICKER_CONFIG), {
     enabled: true,
-    finalReview: true,
+    finalReview: false,
     reasoningEffort: '__default__',
+    strategy: 'breakthrough',
     provider: 'qoder',
     model: 'mmodel_latest',
+    sameModelAsMain: false,
+    hasSession: true,
   })
+  assert.equal(advisorModelPickerData({ ...PICKER_CONFIG, finalReview: true }).finalReview, true)
 })
 
 test('换 provider 时 model 必须跟着校正', () => {
@@ -1044,65 +1050,66 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     assert.equal(state.model, 'qoder_pro', '必须真正把 model 落盘写入')
     assert.ok(mutateCalls.length >= 1)
 
-    // 全局默认顾问入口已删除：DSH Go 面板的开关/策略/模型/finalReview 动作只提示本对话可用的 /advisor 命令，不再写全局。
+    // 有 sessionId 时，面板动作直接在当前对话执行 /advisor 命令，绝不写全局配置。
     const statsPanel = panels.get('advisor-stats')
     const modelPanel = panels.get('advisor-model')
-    const assertReadOnlyToast = async (label, panel, action, event, expectedParts) => {
+    const assertSessionCommand = async (label, panel, action, event, expectedArgs) => {
       const writesBefore = mutateCalls.length
       const stateBefore = { ...state }
       const res = await panel.actions[action]({ sessionId: 's1' }, event)
       assert.equal(mutateCalls.length, writesBefore, `${label} 不得触发任何全局写入`)
       assert.deepEqual(state, stateBefore, `${label} 不得修改全局配置`)
-      assert.ok(Array.isArray(res) && res.length === 1 && res[0].type === 'toast', `${label} 应仅返回单个 toast`)
-      for (const part of expectedParts) {
-        assert.ok(res[0].text.includes(part), `${label} toast 应包含 "${part}"，实际为: ${res[0].text}`)
+      assert.ok(Array.isArray(res) && res.length <= 4, `${label} 效果数组不得超过 4 项`)
+      assert.deepEqual(res[0], { type: 'command', name: 'advisor', args: expectedArgs }, `${label} 命令映射不正确`)
+      assert.ok(res.some(effect => effect.type === 'refresh'), `${label} 必须刷新当前面板`)
+      for (const effect of res) {
+        if (effect.type === 'toast') assert.ok(effect.text.length <= 40, `${label} toast 超过 40 字符: ${effect.text}`)
       }
-      return res[0].text
+      return res
     }
 
-    await assertReadOnlyToast('stats/advisor-strategy', statsPanel, 'advisor-strategy', { value: { value: 'breakthrough' } }, [
-      '本对话',
-      '/advisor session strategy <minimax|breakthrough|proactive>',
-    ])
-    await assertReadOnlyToast('stats/toggle-enabled', statsPanel, 'toggle-enabled', undefined, [
-      '按对话',
-      '/advisor on',
-      '/advisor off',
-    ])
-    await assertReadOnlyToast('model/toggle-enabled', modelPanel, 'toggle-enabled', { value: false }, [
-      '按对话',
-      '/advisor on',
-      '/advisor off',
-    ])
-    await assertReadOnlyToast('model/toggle-final-review', modelPanel, 'toggle-final-review', { value: false }, [
-      'finalReview',
-      '/advisor session finalReview on',
-      '/advisor session finalReview off',
-    ])
-    await assertReadOnlyToast('stats/advisor-final-review', statsPanel, 'advisor-final-review', { value: { value: 'off' } }, [
-      'finalReview',
-      '/advisor session finalReview on',
-      '/advisor session finalReview off',
-    ])
+    await assertSessionCommand('stats/advisor-strategy', statsPanel, 'advisor-strategy', { value: { value: 'breakthrough' } }, 'session strategy breakthrough')
+    await assertSessionCommand('stats/toggle-enabled', statsPanel, 'toggle-enabled', undefined, 'session on')
+    await assertSessionCommand('model/toggle-enabled', modelPanel, 'toggle-enabled', { value: false }, 'session on')
+    await assertSessionCommand('model/toggle-final-review', modelPanel, 'toggle-final-review', { value: false }, 'session finalReview off')
+    await assertSessionCommand('stats/advisor-final-review', statsPanel, 'advisor-final-review', { value: { value: 'off' } }, 'session finalReview off')
 
-    // 推理强度仍是全局非触发配置，可写入。
+    // 推理强度改为会话级命令，不再写全局配置。
+    const mutateBeforeEffort = mutateCalls.length
     const efRes = await statsPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: { value: 'high' } })
-    assert.equal(state.reasoningEffort, 'high')
+    assert.equal(mutateCalls.length, mutateBeforeEffort)
+    assert.equal(state.reasoningEffort, '')
+    assert.deepEqual(efRes[0], { type: 'command', name: 'advisor', args: 'session reasoningEffort high' })
     assert.ok(Array.isArray(efRes) && efRes.some(e => e.type === 'refresh'))
     const efReset = await statsPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: { value: '__default__' } })
     assert.equal(state.reasoningEffort, '')
+    assert.deepEqual(efReset[0], { type: 'command', name: 'advisor', args: 'session reasoningEffort clear' })
     assert.ok(refreshedPanels.includes('advisor-stats'))
 
-    await assertReadOnlyToast('model/advisor-provider', modelPanel, 'advisor-provider', { args: { value: 'antigravity' } }, [
-      '当前对话',
-      '/advisor <provider>/<model>',
-      '/advisor models',
-    ])
-    await assertReadOnlyToast('model/advisor-model', modelPanel, 'advisor-model', { args: { value: 'gemini-4-neon' } }, [
-      '当前对话',
-      '/advisor <provider>/<model>',
-      '/advisor models',
-    ])
+    await assertSessionCommand('model/advisor-provider', modelPanel, 'advisor-provider', { args: { value: 'antigravity' } }, 'session model antigravity/gemini-4-neon')
+    await assertSessionCommand('model/advisor-model', modelPanel, 'advisor-model', { args: { value: 'mmodel_latest' } }, 'session model qoder/mmodel_latest')
+
+    // 无 sessionId 时所有会话级动作只返回短 toast，不写全局。
+    for (const [panel, action, event] of [
+      [statsPanel, 'toggle-enabled', undefined],
+      [statsPanel, 'advisor-strategy', { value: { value: 'proactive' } }],
+      [statsPanel, 'advisor-effort', { value: { value: 'high' } }],
+      [statsPanel, 'advisor-final-review', { value: { value: 'on' } }],
+      [modelPanel, 'toggle-enabled', { value: true }],
+      [modelPanel, 'toggle-final-review', { value: true }],
+      [modelPanel, 'advisor-effort', { value: { value: 'high' } }],
+      [modelPanel, 'advisor-provider', { args: { value: 'antigravity' } }],
+      [modelPanel, 'advisor-model', { args: { value: 'gemini-4-neon' } }],
+    ]) {
+      const writesBefore = mutateCalls.length
+      const stateBefore = { ...state }
+      const res = await panel.actions[action](undefined, event)
+      assert.equal(mutateCalls.length, writesBefore, `${action} 无 sessionId 不得写全局`)
+      assert.deepEqual(state, stateBefore)
+      assert.ok(Array.isArray(res) && res.length === 1 && res[0].type === 'toast')
+      assert.ok(res[0].text.length <= 40)
+      assert.match(res[0].text, /具体对话/)
+    }
 
     // 与命令解析器联动核对：toast 中广播的每条命令均须能被 parseAdvisorCommand 正确解析。
     const commandCases = [
@@ -1131,13 +1138,14 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
   }
 })
 
-test('DSH Go 视图文案：统计页脚区分会话/全局作用域，超 50 项截断提示引导 /advisor 命令', () => {
+test('DSH Go 视图文案：统计页脚说明手机端可直接控制当前对话，超 50 项截断提示引导 /advisor 命令', () => {
   const statsView = advisorPanelView(CONFIG, { totalCalls: 0 }, { sessionCount: 0 })
   const footer = statsView.children[statsView.children.length - 1]
   assert.equal(footer.type, 'text')
   assert.ok(!footer.text.includes('所有修改直接写入全局配置'))
   assert.ok(footer.text.includes('/advisor'))
-  assert.ok(footer.text.includes('推理强度写入全局配置'))
+  assert.ok(footer.text.includes('均按当前对话生效'))
+  assert.ok(!footer.text.includes('推理强度写入全局配置'))
   assert.ok(footer.text.includes('统计仅含聚合数字'))
 
   const manyProviders = Array.from({ length: 52 }, (_, i) => ({
@@ -1159,4 +1167,264 @@ test('DSH Go 视图文案：统计页脚区分会话/全局作用域，超 50 �
   const modelsFlat = JSON.stringify(modelsView)
   assert.ok(modelsFlat.includes('/advisor <provider>/<model>'))
   assert.ok(!modelsFlat.includes('官方网页版'))
+})
+
+function findViewNodes(node, predicate, out = []) {
+  if (node === null || typeof node !== 'object') return out
+  if (predicate(node)) out.push(node)
+  if (Array.isArray(node)) {
+    for (const item of node) findViewNodes(item, predicate, out)
+  } else {
+    for (const value of Object.values(node)) findViewNodes(value, predicate, out)
+  }
+  return out
+}
+
+const DSH_GO_CATALOG = [
+  { id: 'qoder', name: 'Qoder', models: [{ id: 'mmodel_latest', name: 'MMODEL Latest' }] },
+  { id: 'alt', name: 'Alt', models: [{ id: 'alt-m', name: 'Alt M' }] },
+  { id: 'empty', name: 'Empty', models: [] },
+]
+
+const DSH_GO_SESSION = {
+  enabled: true,
+  provider: 'qoder',
+  model: 'mmodel_latest',
+  strategy: 'breakthrough',
+  reasoningEffort: 'high',
+  finalReview: true,
+}
+
+function makeDshGoHostHarness({ session = DSH_GO_SESSION, main = { provider: 'other', model: 'main' }, catalog = DSH_GO_CATALOG } = {}) {
+  const panels = new Map()
+  const refreshes = []
+  const writeCalls = []
+  const globalOld = {
+    enabled: true,
+    provider: 'global-old',
+    model: 'old-m',
+    strategy: 'minimax',
+    reasoningEffort: 'low',
+    finalReview: true,
+  }
+  const dshGo = {
+    panel(id, def) { panels.set(id, def) },
+    refresh(id) { refreshes.push(id) },
+  }
+  const ctx = { dshGo, on: () => () => {} }
+  const host = createDshGoHost({
+    readConfig: () => ({ ...globalOld }),
+    readSessionConfig: sessionId => sessionId === 'sess'
+      ? { ...session, hasSession: true }
+      : { ...globalOld, enabled: false, finalReview: false, hasSession: false },
+    readMainModel: sessionId => sessionId === 'sess' ? main : undefined,
+    readStats: () => ({ totalCalls: 0 }),
+    readGlobalStats: () => ({ sessionCount: 0 }),
+    buildStatsText,
+    readCatalog: async () => ({ groups: catalog }),
+    writeGlobal: async patch => {
+      writeCalls.push(patch)
+      return true
+    },
+  })
+  const dispose = host.register(ctx)
+  return { panels, refreshes, writeCalls, host, dispose }
+}
+
+test('DSH Go 读取会话态：双面板 view/data 使用当前对话配置，不串读全局旧态', async () => {
+  const h = makeDshGoHostHarness()
+  try {
+    const statsPanel = h.panels.get('advisor-stats')
+    const modelPanel = h.panels.get('advisor-model')
+    const statsView = await statsPanel.view({ sessionId: 'sess' })
+    const statsFlat = JSON.stringify(statsView)
+    assert.ok(statsFlat.includes('qoder/mmodel_latest'))
+    assert.ok(!statsFlat.includes('global-old/old-m'), '不得把全局旧路由显示成当前对话路由')
+    assert.ok(statsFlat.includes('疑难会诊'))
+    assert.ok(statsFlat.includes('high'))
+    const finalReviewOption = findViewNodes(statsView, n => n.type === 'options' && n.id === 'advisor-final-review')[0]
+    assert.equal(finalReviewOption.selected, 'on')
+
+    const statsData = []
+    statsPanel.data({ sessionId: 'sess' }, data => statsData.push(data))
+    assert.equal(statsData[0].enabled, true)
+    assert.equal(statsData[0].provider, 'qoder')
+    assert.equal(statsData[0].model, 'mmodel_latest')
+    assert.equal(statsData[0].strategy, 'breakthrough')
+    assert.equal(statsData[0].reasoningEffort, 'high')
+    assert.equal(statsData[0].finalReview, true)
+    assert.equal(statsData[0].sameModelAsMain, false)
+    assert.equal(statsData[0].hasSession, true)
+
+    const modelView = await modelPanel.view({ sessionId: 'sess' })
+    const modelFlat = JSON.stringify(modelView)
+    assert.ok(modelFlat.includes('MMODEL Latest'))
+    assert.ok(!modelFlat.includes('global-old'))
+    const frToggle = findViewNodes(modelView, n => n.type === 'toggle' && n.bind === 'data.finalReview')[0]
+    assert.equal(frToggle.value, true)
+    const enabledToggle = findViewNodes(modelView, n => n.type === 'toggle' && n.bind === 'data.enabled')[0]
+    assert.equal(enabledToggle.value, true)
+    const modelData = []
+    const cleanup = modelPanel.data({ sessionId: 'sess' }, data => modelData.push(data))
+    assert.equal(modelData[0].enabled, true)
+    assert.equal(modelData[0].provider, 'qoder')
+    assert.equal(modelData[0].model, 'mmodel_latest')
+    assert.equal(modelData[0].strategy, 'breakthrough')
+    assert.equal(modelData[0].reasoningEffort, 'high')
+    assert.equal(modelData[0].finalReview, true)
+    assert.equal(modelData[0].sameModelAsMain, false)
+    assert.equal(modelData[0].hasSession, true)
+    cleanup?.()
+
+    const noSessionStats = await statsPanel.view(undefined)
+    assert.ok(JSON.stringify(noSessionStats).includes('顾问开关'))
+    const noSessionData = []
+    statsPanel.data(undefined, data => noSessionData.push(data))
+    assert.equal(noSessionData[0].enabled, false, '无 sessionId 不得把旧全局 enabled 伪装成已开启')
+    assert.equal(noSessionData[0].finalReview, false)
+    assert.equal(noSessionData[0].sameModelAsMain, false)
+    assert.equal(noSessionData[0].hasSession, false)
+
+    h.host.notifyConfigChanged()
+    assert.ok(h.refreshes.includes('advisor-stats'))
+    assert.ok(h.refreshes.includes('advisor-model'))
+  } finally {
+    h.dispose()
+  }
+})
+
+test('DSH Go 同模型冲突：开启时双面板显示醒目 warn 提示；异构模型不显示', async () => {
+  const same = makeDshGoHostHarness({ main: { provider: 'qoder', model: 'mmodel_latest' } })
+  try {
+    const statsPanel = same.panels.get('advisor-stats')
+    const modelPanel = same.panels.get('advisor-model')
+    const statsView = await statsPanel.view({ sessionId: 'sess' })
+    const modelView = await modelPanel.view({ sessionId: 'sess' })
+    for (const view of [statsView, modelView]) {
+      const warnings = findViewNodes(view, n => n.type === 'text' && n.tone === 'warn' && n.text === SAME_MODEL_WARNING_TEXT)
+      assert.equal(warnings.length, 1, '两个面板都必须有同模型 warn 提示行')
+    }
+    const statsData = []
+    statsPanel.data({ sessionId: 'sess' }, data => statsData.push(data))
+    const modelData = []
+    const cleanup = modelPanel.data({ sessionId: 'sess' }, data => modelData.push(data))
+    assert.equal(statsData[0].sameModelAsMain, true)
+    assert.equal(modelData[0].sameModelAsMain, true)
+    cleanup?.()
+  } finally {
+    same.dispose()
+  }
+
+  const hetero = makeDshGoHostHarness({ main: { provider: 'other', model: 'main' } })
+  try {
+    const statsView = await hetero.panels.get('advisor-stats').view({ sessionId: 'sess' })
+    const modelView = await hetero.panels.get('advisor-model').view({ sessionId: 'sess' })
+    assert.ok(!JSON.stringify(statsView).includes(SAME_MODEL_WARNING_TEXT))
+    assert.ok(!JSON.stringify(modelView).includes(SAME_MODEL_WARNING_TEXT))
+  } finally {
+    hetero.dispose()
+  }
+})
+
+test('DSH Go 面板动作：有 sessionId 时双面板映射为会话级 /advisor 命令，不写全局且协议限额合规', async () => {
+  const h = makeDshGoHostHarness()
+  try {
+    await h.panels.get('advisor-model').view({ sessionId: 'sess' })
+    const cases = [
+      ['advisor-stats', 'toggle-enabled', undefined, 'session off'],
+      ['advisor-model', 'toggle-enabled', undefined, 'session off'],
+      ['advisor-stats', 'advisor-strategy', { value: { value: 'proactive' } }, 'session strategy proactive'],
+      ['advisor-stats', 'advisor-final-review', { value: { value: 'off' } }, 'session finalReview off'],
+      ['advisor-model', 'toggle-final-review', { value: false }, 'session finalReview off'],
+      ['advisor-stats', 'advisor-effort', { value: { value: 'low' } }, 'session reasoningEffort low'],
+      ['advisor-stats', 'advisor-effort', { value: { value: '__default__' } }, 'session reasoningEffort clear'],
+      ['advisor-model', 'advisor-effort', { value: { value: 'xhigh' } }, 'session reasoningEffort xhigh'],
+      ['advisor-model', 'advisor-provider', { args: { value: 'alt' } }, 'session model alt/alt-m'],
+      ['advisor-model', 'advisor-model', { args: { value: 'mmodel_latest' } }, 'session model qoder/mmodel_latest'],
+    ]
+    for (const [panelId, action, event, expectedArgs] of cases) {
+      const before = h.writeCalls.length
+      const res = await h.panels.get(panelId).actions[action]({ sessionId: 'sess' }, event)
+      assert.equal(h.writeCalls.length, before, `${panelId}/${action} 不得写全局配置`)
+      assert.ok(Array.isArray(res) && res.length <= 4, `${panelId}/${action} effects 不得超过 4`)
+      assert.deepEqual(res[0], { type: 'command', name: 'advisor', args: expectedArgs })
+      assert.ok(res.some(effect => effect.type === 'refresh'))
+      assert.ok(res.some(effect => effect.type === 'refresh' && typeof effect.id === 'string'))
+      const toasts = res.filter(effect => effect.type === 'toast')
+      assert.equal(toasts.length, 1)
+      assert.ok(toasts[0].text.length <= 40, `toast 超过 40 字符: ${toasts[0].text}`)
+    }
+  } finally {
+    h.dispose()
+  }
+})
+
+test('DSH Go 开启与空目录边界：未开有模型发单条 session on，未选模型只提示，0 模型服务只提示', async () => {
+  const off = makeDshGoHostHarness({ session: { ...DSH_GO_SESSION, enabled: false } })
+  try {
+    await off.panels.get('advisor-model').view({ sessionId: 'sess' })
+    for (const panelId of ['advisor-stats', 'advisor-model']) {
+      const res = await off.panels.get(panelId).actions['toggle-enabled']({ sessionId: 'sess' })
+      assert.deepEqual(res[0], { type: 'command', name: 'advisor', args: 'session on' })
+      assert.ok(res.length <= 4)
+    }
+    const noModels = await off.panels.get('advisor-model').actions['advisor-provider']({ sessionId: 'sess' }, { args: { value: 'empty' } })
+    assert.ok(Array.isArray(noModels) && noModels.length === 1 && noModels[0].type === 'toast')
+    assert.ok(noModels[0].text.length <= 40)
+    assert.match(noModels[0].text, /暂无可用模型/)
+    assert.equal(off.writeCalls.length, 0)
+  } finally {
+    off.dispose()
+  }
+
+  const noModel = makeDshGoHostHarness({ session: { ...DSH_GO_SESSION, enabled: false, provider: '', model: '' } })
+  try {
+    for (const panelId of ['advisor-stats', 'advisor-model']) {
+      const res = await noModel.panels.get(panelId).actions['toggle-enabled']({ sessionId: 'sess' })
+      assert.ok(Array.isArray(res) && res.length === 1 && res[0].type === 'toast')
+      assert.equal(res[0].text, '请先选择本对话顾问模型')
+      assert.ok(res[0].text.length <= 40)
+    }
+    assert.equal(noModel.writeCalls.length, 0)
+  } finally {
+    noModel.dispose()
+  }
+})
+
+test('DSH Go 无 sessionId 安全降级：所有会话级动作只返回短 toast，不写全局也不发命令', async () => {
+  const h = makeDshGoHostHarness()
+  try {
+    await h.panels.get('advisor-model').view({ sessionId: 'sess' })
+    const cases = [
+      ['advisor-stats', 'toggle-enabled', undefined],
+      ['advisor-stats', 'advisor-strategy', { value: { value: 'proactive' } }],
+      ['advisor-stats', 'advisor-effort', { value: { value: 'high' } }],
+      ['advisor-stats', 'advisor-final-review', { value: { value: 'on' } }],
+      ['advisor-model', 'toggle-enabled', { value: true }],
+      ['advisor-model', 'toggle-final-review', { value: true }],
+      ['advisor-model', 'advisor-effort', { value: { value: 'high' } }],
+      ['advisor-model', 'advisor-provider', { args: { value: 'alt' } }],
+      ['advisor-model', 'advisor-model', { args: { value: 'mmodel_latest' } }],
+    ]
+    for (const [panelId, action, event] of cases) {
+      const res = await h.panels.get(panelId).actions[action](undefined, event)
+      assert.ok(Array.isArray(res) && res.length === 1 && res[0].type === 'toast', `${panelId}/${action} 应降级为单条 toast`)
+      assert.ok(res[0].text.length <= 40)
+      assert.equal(res[0].text, '请在具体对话内打开顾问面板操作')
+      assert.equal(res.some(effect => effect.type === 'command'), false, `${panelId}/${action} 不得发命令`)
+    }
+    assert.equal(h.writeCalls.length, 0)
+  } finally {
+    h.dispose()
+  }
+})
+
+test('DSH Go 协议文案：host.js 中所有 toast 常量长度严格 ≤ 40 字符', async () => {
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(new URL('../src/dsh-go/host.js', import.meta.url), 'utf8')
+  const texts = [...source.matchAll(/const TOAST_[A-Z_]+ = '([^']+)'/g)].map(match => match[1])
+  assert.ok(texts.length >= 10)
+  for (const text of texts) {
+    assert.ok(text.length <= 40, `toast 超过 40 字符（${text.length}）: ${text}`)
+  }
 })

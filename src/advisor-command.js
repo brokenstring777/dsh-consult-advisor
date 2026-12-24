@@ -23,7 +23,12 @@ import {
   resolveRouteCapacity,
 } from './context-budget.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
-import { parseRouteText, parseSessionScopeCommand, SESSION_SCOPE_MIGRATION_MARKER } from './session-scope.js'
+import {
+  buildSessionScopeSnapshotMarker,
+  parseRouteText,
+  parseSessionScopeCommand,
+  SESSION_SCOPE_MIGRATION_MARKER,
+} from './session-scope.js'
 
 /** 命令名（不含斜杠）。 */
 export const COMMAND_NAME = 'advisor'
@@ -536,13 +541,18 @@ export function createAdvisorCommand(io) {
             }
           }
         }
-        const patch = spec.kind === 'enabled'
+        const lockedSnapshot = spec.kind === 'enabled' && spec.value === true
           ? {
-            enabled: spec.value,
-            ...(spec.value === true && !sessionHasRoute ? { provider: activeProvider, model: activeModel } : {}),
-            ...(spec.value === true && !sessionHasStrategy && globalHasStrategy ? { strategy: strategyForSession } : {}),
-            ...(spec.value === true && !sessionHasEffort && reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+            provider: activeProvider,
+            model: activeModel,
+            strategy: strategyForSession,
+            ...(reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
           }
+          : undefined
+        const patch = spec.kind === 'enabled'
+          ? (spec.value === true
+            ? { enabled: true, ...lockedSnapshot }
+            : { enabled: false })
           : spec.kind === 'strategy' ? { strategy: spec.value }
             : spec.kind === 'reasoningEffort' ? { reasoningEffort: spec.value === null ? undefined : spec.value }
               : spec.kind === 'finalReview' ? { finalReview: spec.value === null ? undefined : spec.value }
@@ -598,7 +608,9 @@ export function createAdvisorCommand(io) {
         const statusText = renderAdvisorStatus(updated, nextIsDefault)
         return {
           kind: 'success',
-          text: spec.kind === 'enabled' && spec.value === true ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}` : statusText,
+          text: lockedSnapshot !== undefined
+            ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}\n${buildSessionScopeSnapshotMarker(lockedSnapshot)}`
+            : statusText,
         }
       }
       if (parsed.action === 'test') {
@@ -651,11 +663,15 @@ export function createAdvisorCommand(io) {
             text: 'Advisor: choose an advisor model in this conversation first (`/advisor <provider>/<model>` or the chat capsule). `/advisor on` did not enable anything.',
           }
         }
+        const lockedSnapshot = {
+          provider: activeProvider,
+          model: activeModel,
+          strategy: strategyForSession,
+          ...(reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+        }
         const next = io.writeSession(sessionId, {
           enabled: true,
-          ...(!sessionHasRoute ? { provider: activeProvider, model: activeModel } : {}),
-          ...(!sessionHasStrategy && globalHasStrategy ? { strategy: strategyForSession } : {}),
-          ...(!sessionHasEffort && reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+          ...lockedSnapshot,
         })
         return {
           kind: 'success',
@@ -672,7 +688,7 @@ export function createAdvisorCommand(io) {
               route: typeof next.provider === 'string' && next.provider !== '' && typeof next.model === 'string' && next.model !== '' ? 'session' : sessionSources.route,
               reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
             },
-          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}`,
+          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}\n${buildSessionScopeSnapshotMarker(lockedSnapshot)}`,
         }
       }
       if (parsed.action === 'off') {

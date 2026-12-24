@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { createAdvisorCommand, parseAdvisorCommand, renderAdvisorStatus } from '../src/advisor-command.js'
 import { createAdvisorState } from '../src/advisor-state.js'
+import { SESSION_SCOPE_MIGRATION_MARKER, parseSessionScopeSnapshot } from '../src/session-scope.js'
 
 const GLOBAL = { enabled: true, provider: 'antigravity', model: 'gemini-4-hydrogen-medium' }
 const session = id => ({ agent: { session: { id } } })
@@ -16,10 +17,14 @@ function harness(initial = GLOBAL) {
   const global = { ...initial }
   const state = createAdvisorState()
   const writes = []
+  const sessionWrites = []
   const command = createAdvisorCommand({
     readConfig: () => global,
     readSession: id => state.get(id),
-    writeSession: (id, patch) => state.set(id, patch),
+    writeSession: (id, patch) => {
+      sessionWrites.push({ id, patch: { ...patch } })
+      return state.set(id, patch)
+    },
     resetSession: id => state.reset(id),
     writeGlobal: async patch => {
       writes.push(patch)
@@ -27,7 +32,7 @@ function harness(initial = GLOBAL) {
       return true
     },
   })
-  return { command, state, global, writes }
+  return { command, state, global, writes, sessionWrites }
 }
 
 test('解析 /advisor 的各种参数', () => {
@@ -113,7 +118,63 @@ test('/advisor provider/model 只记本对话模型；全局开关关闭不拦�
   assert.equal(on.kind, 'success')
   const active = await command.handler({ ...session('s1'), rawInput: ' status' })
   assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this conversation\)/)
-  assert.match(active.text, /Session scope: enabled=on \(session\) · strategy=breakthrough \(default\)/)
+  assert.match(active.text, /Session scope: enabled=on \(session\) · strategy=breakthrough \(session\)/)
+})
+
+test('单条原子开启：on 与 session on 各只写一次会话，锁定模型/策略/思考深度并附隐藏快照', async () => {
+  for (const input of [' on', ' session on']) {
+    const { command, state, global, writes, sessionWrites } = harness({
+      enabled: false,
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen-medium',
+      strategy: 'proactive',
+      reasoningEffort: 'high',
+      finalReview: true,
+    })
+    const result = await command.handler({ ...session('s1'), rawInput: input })
+    assert.equal(result.kind, 'success')
+    assert.equal(sessionWrites.length, 1, `${input} 必须只调用一次 writeSession`)
+    assert.deepEqual(sessionWrites[0], {
+      id: 's1',
+      patch: {
+        enabled: true,
+        provider: 'antigravity',
+        model: 'gemini-4-hydrogen-medium',
+        strategy: 'proactive',
+        reasoningEffort: 'high',
+      },
+    })
+    assert.deepEqual(state.get('s1'), sessionWrites[0].patch)
+    assert.equal(Object.hasOwn(sessionWrites[0].patch, 'finalReview'), false, '开启不得自动写入 finalReview')
+    assert.ok(result.text.includes(SESSION_SCOPE_MIGRATION_MARKER), '必须保留旧迁移标记兼容性')
+    assert.deepEqual(parseSessionScopeSnapshot(result.text), {
+      provider: 'antigravity',
+      model: 'gemini-4-hydrogen-medium',
+      strategy: 'proactive',
+      reasoningEffort: 'high',
+    })
+    assert.equal(global.enabled, false)
+    assert.deepEqual(writes, [], '原子开启不得写全局配置')
+    assert.equal(state.get('s1').finalReview, undefined)
+  }
+})
+
+test('单条原子开启：未记住策略时默认 breakthrough，无思考深度时快照省略 reasoningEffort', async () => {
+  const { command, sessionWrites } = harness({ enabled: false, provider: 'p', model: 'm' })
+  const result = await command.handler({ ...session('s1'), rawInput: ' session on' })
+  assert.equal(result.kind, 'success')
+  assert.equal(sessionWrites.length, 1)
+  assert.deepEqual(sessionWrites[0].patch, {
+    enabled: true,
+    provider: 'p',
+    model: 'm',
+    strategy: 'breakthrough',
+  })
+  assert.deepEqual(parseSessionScopeSnapshot(result.text), {
+    provider: 'p',
+    model: 'm',
+    strategy: 'breakthrough',
+  })
 })
 
 test('/advisor status 只读，不改任何状态', async () => {
