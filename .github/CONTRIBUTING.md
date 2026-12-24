@@ -7,7 +7,7 @@ This is the DSH advisor-mode plugin: pair any two models as a main model plus an
 ## Local development
 
 ```bash
-git clone https://github.com/raj601822-debug/dsh-consult-advisor.git
+git clone https://github.com/brokenstring777/dsh-consult-advisor.git
 cd dsh-consult-advisor
 npm install          # required for the full test suite: installs @deepseek-ai/schemastery (peer/runtime dep) + devDependencies
 npm test             # offline unit tests (test files importing index.js fail to load without npm install)

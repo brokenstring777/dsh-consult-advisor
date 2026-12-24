@@ -18,7 +18,7 @@
 ## 报告漏洞
 
 请**不要**用公开 issue 报告安全问题。改用 GitHub 的私密漏洞报告：
-仓库页面的 **Security** → **Report a vulnerability**，或直接联系维护者 `raj601822-debug`。
+仓库页面的 **Security** → **Report a vulnerability**，或直接联系维护者 `brokenstring777`。
 
 请尽量提供：
 

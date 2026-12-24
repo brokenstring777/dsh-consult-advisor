@@ -82,7 +82,7 @@ CI（`.github/workflows/publish.yml`）会：
 
 | 字段 | 值 |
 |---|---|
-| Organization / user | `raj601822-debug` |
+| Organization / user | `brokenstring777` |
 | Repository | `dsh-consult-advisor` |
 | Workflow filename | `publish.yml` |
 | Environment name | **留空** |
@@ -95,7 +95,7 @@ CI（`.github/workflows/publish.yml`）会：
 
 ```bash
 npm trust github dsh-consult-advisor --file publish.yml \
-  --repo raj601822-debug/dsh-consult-advisor --allow-publish --yes
+  --repo brokenstring777/dsh-consult-advisor --allow-publish --yes
 npm trust list dsh-consult-advisor      # 确认
 ```
 
@@ -206,7 +206,7 @@ DSH 的终端里向 `Read-Host` 之类的地方粘贴文本，会被转成 **Ctr
 
 `market/index.json` 是 DSH 的 format 1 索引，用户把它加进 **插件 → 发现 → 添加索引源** 就能浏览和安装本插件。
 
-- 索引文件托管在 GitHub Pages：<https://raj601822-debug.github.io/dsh-consult-advisor/index.json>
+- 索引文件托管在 GitHub Pages：<https://brokenstring777.github.io/dsh-consult-advisor/index.json>
 - `main` 分支一有提交，`.github/workflows/pages.yml` 会重建索引、校验格式、发布到 Pages。
 - 索引里的 `source`：
   - 已经发到 npm 的版本用 `{ "type": "npm" }`；
@@ -292,7 +292,7 @@ dsh plugin --profile scratch-verify add dsh-consult-advisor
 ## 10. 换机器 / 换账号时
 
 - **换 npm 账号**：包会挂在**发布时登录的账号**下，与 GitHub 用户名无关。
-  本包发布在 npm 账号 `waynezhou` 下（GitHub 是 `raj601822-debug`）。
+  本包发布在 npm 账号 `waynezhou` 下（GitHub 是 `brokenstring777`）。
 - **换 GitHub 账号**：需要在 npmjs.com 的 Trusted publishing 里重新配一份信任关系，
   workflow 文件名与仓库名都要改到新的值。
 - **首次在一个新账号上发包**：先开 2FA（`npm trust` 和 `npm stage approve` 都要求），

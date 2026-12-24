@@ -29,8 +29,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
 
 const REGISTRY = process.env.NPM_REGISTRY || 'https://registry.npmjs.org'
-const REPO = 'raj601822-debug/dsh-consult-advisor'
-const DEFAULT_INDEX_URL = 'https://raj601822-debug.github.io/dsh-consult-advisor/index.json'
+const REPO = 'brokenstring777/dsh-consult-advisor'
+const DEFAULT_INDEX_URL = 'https://brokenstring777.github.io/dsh-consult-advisor/index.json'
 const INDEX_URL = process.env.MARKET_INDEX_URL || DEFAULT_INDEX_URL
 
 const args = process.argv.slice(2)

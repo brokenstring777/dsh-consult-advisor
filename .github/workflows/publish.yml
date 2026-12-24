@@ -5,7 +5,7 @@ name: Publish
 # 发布身份用 npm 的 Trusted Publishing（OIDC）：CI 用 GitHub Actions 的身份发布，
 # 仓库里不需要存任何 npm token，也不需要配置 2FA。
 # 前置：npmjs.com → 包页面 → Settings → Trusted publishing，加上
-#       仓库 raj601822-debug/dsh-consult-advisor + 工作流 publish.yml（环境名留空）。
+#       仓库 brokenstring777/dsh-consult-advisor + 工作流 publish.yml（环境名留空）。
 #
 # 注意 Node 版本：npm 的 OIDC 可信发布需要 npm >= 11.5.1，Node 22 自带的 npm 10 不支持，
 # 所以发布作业固定用 Node 24（自带 npm 11.x）。
@@ -68,6 +68,7 @@ jobs:
         with:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify ref, version, and dist-tag isolation
         id: verify

@@ -65,7 +65,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 ### 方式二：GitHub 源码
 
 ```bash
-dsh plugin --profile desktop add github:raj601822-debug/dsh-consult-advisor
+dsh plugin --profile desktop add github:brokenstring777/dsh-consult-advisor
 ```
 
 本包不需要构建步骤（`client.js` 已随仓库提供），因此不需要为构建脚本额外放行。
@@ -75,7 +75,7 @@ dsh plugin --profile desktop add github:raj601822-debug/dsh-consult-advisor
 本仓库自带一份 format 1 索引，托管在 GitHub Pages：
 
 ```
-https://raj601822-debug.github.io/dsh-consult-advisor/index.json
+https://brokenstring777.github.io/dsh-consult-advisor/index.json
 ```
 
 在 DSH 里：**插件 → 实验性插件 → 自定义插件市场** 打开开关，再到 **发现 → 添加索引源** 粘贴上面的地址。
@@ -261,7 +261,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 这个插件想长期可用，靠一个人维护不住，欢迎一起搭：
 
-- **报告问题 / 提需求**：开 [issue](https://github.com/raj601822-debug/dsh-consult-advisor/issues)。新功能请先开 issue 讨论，避免白做。
+- **报告问题 / 提需求**：开 [issue](https://github.com/brokenstring777/dsh-consult-advisor/issues)。新功能请先开 issue 讨论，避免白做。
 - **认领任务**：[CONTRIBUTING.md](.github/CONTRIBUTING.md) 里列了适合新来人的方向（文档翻译、评测样本、Provider 适配、UI 体验、回归防线），留言即可认领。
 - **路线图**：[docs/ROADMAP.md](docs/ROADMAP.md) 列了接下来要做的事和明确不做的事，欢迎在其中提 PR。
 - **提交 PR**：见 [CONTRIBUTING.md](.github/CONTRIBUTING.md) 的硬约束与自检清单；本地跑 `npm run check && npm test` 即可。
