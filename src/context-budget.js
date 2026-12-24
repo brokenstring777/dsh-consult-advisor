@@ -2,8 +2,8 @@
  * 按请求计算顾问上下文容量与证据预算（纯函数，无副作用）。
  *
  * 职责：
- * 1. 从可验证的路由/目录/显式配置中识别模型上下文窗口，不把历史校验项 `maxInputTokens`
- *    当作模型窗口声明；窗口未知时显式标记 `estimated: true` 并沿用保守估计。
+ * 1. 从可验证的路由/目录/显式配置中识别模型上下文窗口；旧配置键 `maxInputTokens` 已在
+ *    0.15.0 PR 3 移除并静默忽略，不作为模型窗口声明；窗口未知时显式标记 `estimated: true` 并沿用保守估计。
  * 2. 扣除系统提示、协议槽位/焦点/尾注开销、图片估算、输出预留与安全余量，得出可用于
  *    对话证据的 Token 与 UTF-8 字节上限，并与用户配置的 `maxConversationBytes` 取交集。
  * 3. 提供单条正文与工具参数的软参考上限（超过参考值时可借用剩余总预算，不再先硬截）。
@@ -157,7 +157,7 @@ export function extractReasoningMetadata(source) {
 /**
  * 解析当前目标路由的容量信息。
  * 优先级：路由准备态 (`preparedConfig`) > 宿主模型目录 (`modelInfo`) > 显式配置 (`config.modelContextWindow`) > 未知。
- * 明确忽略历史校验项 `config.maxInputTokens`。
+ * 明确忽略旧配置键 `config.maxInputTokens`（已移除，归一化结果不再包含）。
  * @param {{preparedConfig?: object, modelInfo?: object, config?: object}} [input] 容量来源。
  * @returns {{contextWindow: number, maxOutputTokens: number, defaultMaxTokens: number, windowSource: 'route'|'catalog'|'config'|'unknown', estimated: boolean, supportsReasoning: boolean, supportsOff: boolean, defaultReasoningEffort: string}}
  */
@@ -290,7 +290,7 @@ const LEGACY_PERSISTED_MAX_OUTPUT_TOKENS = 2048
  *   调用方不得下发 maxTokens，由模型/适配器默认决定输出长度；
  * - 不做声明上限上探，不做硬顶回退，也不按推理档位推算输出上限；
  * - 用户显式配置了 maxOutputTokens 时原样尊重（含旧版持久化 2048，仅标注来源与迁移提示）；
- * - 历史 maxInputTokens 不参与输出预算或容量钳制；本地 maxResponseBytes 是独立的正文
+ * - 旧 maxInputTokens（已移除）不参与输出预算或容量钳制；本地 maxResponseBytes 是独立的正文
  *   字节上限，保持不变。
  * @param {{
  *   config?: {maxOutputTokens?: number, maxOutputTokensExplicit?: boolean, reasoningEffort?: string},

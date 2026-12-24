@@ -25,7 +25,7 @@ function createAdvisorSection(deps) {
     var failed = failedState[0]
     var setFailed = failedState[1]
 
-    var confirmBeforeSend = value.confirmBeforeSend !== false
+    var confirmBeforeSend = value.confirmBeforeSend === true
     var redactBeforeSend = value.redactBeforeSend !== false
     var privacyTier = (value.privacyTier === undefined || value.privacyTier === '' || value.privacyTier === 'full')
       ? 'full'

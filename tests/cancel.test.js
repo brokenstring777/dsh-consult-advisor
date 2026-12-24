@@ -12,6 +12,8 @@ const CONFIG = normalizeConfig({
   pilotPreset: 'pilot',
   provider: 'llm-deepseek',
   model: 'deepseek-v4',
+  // 新装默认 confirmBeforeSend=false（静默外发）；本文件专测取消/确认阶段，显式开启确认。
+  confirmBeforeSend: true,
   confirmationTimeoutMs: 500,
   requestTimeoutMs: 5000,
 }).config

@@ -340,7 +340,10 @@ export function createFinalReviewHook(deps) {
     const textOnlyReview = config.finalReview === true && done === 0
       && work.hasTextOnlyReply === true && work.textOnlyReviewed !== true && work.advisorSawAllWork !== true
     if (!work.hasWork && !textOnlyReview) {
-      runtime.noteTurnSkipReason?.(agent.session, 'no_work')
+      // 纯文本长答已被审过（textOnlyReviewed）：这一批工作已覆盖，不是「没有活可审」。
+      const textOnlyCovered = config.finalReview === true && done === 0
+        && work.hasTextOnlyReply === true && work.textOnlyReviewed === true
+      runtime.noteTurnSkipReason?.(agent.session, textOnlyCovered ? 'covered' : 'no_work')
       return
     }
     if (!textOnlyReview) {

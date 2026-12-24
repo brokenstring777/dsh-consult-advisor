@@ -266,7 +266,7 @@ test('预算五情形：未配置/显式0/显式上限/声明上限/未知上限
   }
 })
 
-test('maxInputTokens 不参与容量或输出预算钳制；maxResponseBytes 本地上限保持不变', () => {
+test('已移除的 maxInputTokens 旧配置静默忽略、不钳制输出；maxResponseBytes 本地上限保持不变', () => {
   const reasoning = { efforts: [{ id: 'high' }], defaultEffort: 'high' }
   const narrow = resolveRouteCapacity({
     modelInfo: { context: { contextWindow: 40_000 }, reasoning, maxOutputTokens: 32768 },
@@ -288,6 +288,7 @@ test('maxInputTokens 不参与容量或输出预算钳制；maxResponseBytes 本
   assert.equal(explicitOverWindow.clampedBy, 'none')
 
   const inputOnly = normalized({ reasoningEffort: 'high', maxInputTokens: 100 })
+  assert.equal(Object.hasOwn(inputOnly, 'maxInputTokens'), false, 'maxInputTokens 已从 DEFAULTS 移除，归一化结果不得包含该键')
   assert.equal(inputOnly.maxOutputTokens, 4096)
   const meta = resolveEffectiveMaxOutputTokensWithMeta({
     config: inputOnly,
@@ -295,9 +296,10 @@ test('maxInputTokens 不参与容量或输出预算钳制；maxResponseBytes 本
     reasoningEffort: 'high',
     channel: 'tool',
   })
-  assert.equal(meta.maxTokens, undefined, 'maxInputTokens=100 不得钳制输出或制造上限')
+  assert.equal(meta.maxTokens, undefined, '旧 maxInputTokens=100 静默忽略，不得钳制输出或制造上限')
   const largeInput = normalizeConfig({ maxInputTokens: 100, maxOutputTokens: 8192 })
   assert.equal(largeInput.ok, true, 'maxOutputTokens > maxInputTokens 不应再报错')
+  assert.equal(Object.hasOwn(largeInput.config, 'maxInputTokens'), false)
   assert.equal(largeInput.config.maxOutputTokens, 8192)
   assert.equal(largeInput.config.maxResponseBytes, 32768, '本地 maxResponseBytes 默认保持不变')
   const customLocal = normalizeConfig({ maxResponseBytes: 16384 })

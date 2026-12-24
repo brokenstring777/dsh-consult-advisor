@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { normalizeConfig } from '../src/config.js'
 import { OUTPUT_SCHEMA } from '../src/result.js'
+import { advisorCardView } from '../src/dsh-go/views.js'
 import { createRuntime } from '../src/runtime.js'
 import { createTool as createRealTool, renderConversation } from '../src/tool.js'
 import { SYNTHETIC_API_KEY_24 } from './fixtures/synthetic-secrets.mjs'
@@ -16,6 +17,8 @@ const CONFIG = normalizeConfig({
   pilotPreset: 'pilot',
   provider: 'llm-deepseek',
   model: 'deepseek-v4',
+  // 新装代码默认 confirmBeforeSend=false；本文件多数用例专测确认/改稿/取消，显式开启确认。
+  confirmBeforeSend: true,
 }).config
 
 function sessionEvents({ humanText = '把两个已排序数组合并，保留原顺序' } = {}) {
@@ -154,7 +157,17 @@ test('confirmBeforeSend=false 时跳过确认直接外发（完全对齐 MiniMax
   assert.equal(ctx.calls.streamed, 1)
 })
 
-test('默认开启确认：拒绝时零外发', async () => {
+test('confirmBeforeSend=false 时跳过确认直接外发（完全对齐 MiniMax；新装代码默认即为 false）', async () => {
+  assert.equal(normalizeConfig({ enabled: true, provider: 'llm-deepseek', model: 'deepseek-v4' }).config.confirmBeforeSend, false)
+  const ctx = makeCtx({ advisorOutput: ADVICE })
+  const config = { ...CONFIG, confirmBeforeSend: false }
+  const result = await createTool(ctx, config, createRuntime()).execute({ phase: 'plan' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(ctx.calls.asked, 0)
+  assert.equal(ctx.calls.streamed, 1)
+})
+
+test('显式开启确认：拒绝时零外发', async () => {
   const ctx = makeCtx({ answer: ['不发送'] })
   const result = await createTool(ctx, CONFIG, createRuntime()).execute({ phase: 'plan' }, exec())
   assert.equal(result.status, 'not_confirmed')
@@ -673,6 +686,10 @@ test('O1 breakthrough 非 final：完整 NO_CONCERNS 静默 noticeOnly（verdict
   assert.match(text, /\nNO_CONCERNS/)
   assert.doesNotMatch(text, /untrusted advisor suggestion/)
   assert.doesNotMatch(text, /Acting on this advice/)
+  // D1：空正文分支也必须识别 finalOutcome=no_concerns，工具卡不得落回「没有留下正文」。
+  const cardTexts = JSON.stringify(advisorCardView({ phase: 'solve' }, result))
+  assert.ok(cardTexts.includes('顾问在本次审阅范围内未提出问题。'), cardTexts)
+  assert.ok(!cardTexts.includes('顾问没有留下正文。'))
   for (const key of Object.keys(result)) {
     assert.ok(Object.hasOwn(OUTPUT_SCHEMA.properties, key), `OUTPUT_SCHEMA 缺少字段 ${key}`)
   }
@@ -734,6 +751,9 @@ test('O1 breakthrough 非 final：全 [nit] 静默丢弃；[blocker]+[nit] 只�
   assert.match(nitText, /^\[advisor-status/)
   assert.match(nitText, /NO_CONCERNS/)
   assert.doesNotMatch(nitText, /Tidy the heading/)
+  const nitCardTexts = JSON.stringify(advisorCardView({ phase: 'solve' }, nitResult))
+  assert.ok(nitCardTexts.includes('顾问在本次审阅范围内未提出问题。'), nitCardTexts)
+  assert.ok(!nitCardTexts.includes('顾问没有留下正文。'))
 
   const mixed = makeCtx({ advisorOutput: '[blocker] Fix the off-by-one in merge.\n[nit] Rename the variable.\n[concern] Check the empty input.' })
   const mixTool = createTool(mixed, BT, createRuntime())

@@ -228,8 +228,8 @@ test('四项高级配置读写正确：缺省值、非法 privacyTier fail-close
     const btnSummary = () => findNodes(tree, n => n.props?.['data-privacy-tier'] === 'summary')[0]
     const btnLog = () => findNodes(tree, n => n.props?.['data-action'] === 'toggle-decision-log')[0]
 
-    // 缺省值与 src/config.js DEFAULTS 一致。
-    assert.equal(btnConfirm().props['aria-checked'], true)
+    // 缺省值与 src/config.js DEFAULTS 一致：confirmBeforeSend 新装默认 false（缺省/undefined 时前端也必须显示为关闭）。
+    assert.equal(btnConfirm().props['aria-checked'], false)
     assert.equal(btnRedact().props['aria-checked'], true)
     assert.equal(btnFull().props['aria-pressed'], true)
     assert.equal(btnSummary().props['aria-pressed'], false)
@@ -241,8 +241,8 @@ test('四项高级配置读写正确：缺省值、非法 privacyTier fail-close
     btnConfirm().props.onClick()
     await flush()
     tree = env.harness.rerender()
-    assert.equal(env.getValue().confirmBeforeSend, false)
-    assert.equal(btnConfirm().props['aria-checked'], false)
+    assert.equal(env.getValue().confirmBeforeSend, true)
+    assert.equal(btnConfirm().props['aria-checked'], true)
 
     btnRedact().props.onClick()
     await flush()
@@ -277,7 +277,7 @@ test('四项高级配置读写正确：缺省值、非法 privacyTier fail-close
     assert.equal(btnFull().props['aria-pressed'], true)
 
     assert.deepEqual(JSON.parse(JSON.stringify(env.mutatedOps)), [
-      [{ op: 'set', path: ['confirmBeforeSend'], value: false }],
+      [{ op: 'set', path: ['confirmBeforeSend'], value: true }],
       [{ op: 'set', path: ['redactBeforeSend'], value: false }],
       [{ op: 'set', path: ['privacyTier'], value: 'summary' }],
       [{ op: 'set', path: ['decisionLogEnabled'], value: false }],

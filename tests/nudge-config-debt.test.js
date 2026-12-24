@@ -93,8 +93,6 @@ test('触发可见性与配置冲突：status 显示生效组合、无兜底警�
     reasoningEffort: 'high',
     maxOutputTokens: 2048,
     maxOutputTokensExplicit: true,
-    maxInputTokens: 6000,
-    maxInputTokensExplicit: true,
     maxEvents: 2000,
     maxEventsExplicit: true,
     maxConversationBytes: 120000,
@@ -108,11 +106,11 @@ test('触发可见性与配置冲突：status 显示生效组合、无兜底警�
   assert.match(text, /Warning: route conflict — route="minimaxcode\/DeepSeek-Flash" is ignored/)
   assert.match(text, /effective route is antigravity\/claude-opus-5-5/)
   assert.match(text, /Output budget:/)
-  for (const cap of ['maxOutputTokens:', 'maxInputTokens:', 'maxResponseBytes:', 'maxConversationBytes:', 'maxEvents:']) {
+  for (const cap of ['maxOutputTokens:', 'maxResponseBytes:', 'maxConversationBytes:', 'maxEvents:']) {
     assert.ok(text.includes(`- ${cap}`), `status 必须列全预算字段，缺少 ${cap}\n${text}`)
   }
   assert.match(text, /maxOutputTokens: configured=2048 \(explicit\); plugin sends maxTokens=2048; host effective value is reported after dispatch; legacy persisted cap — remove maxOutputTokens to let the host\/model default apply/)
-  assert.match(text, /maxInputTokens: configured=6000; legacy field ignored for capacity and output-budget clamping/)
+  assert.doesNotMatch(text, /maxInputTokens/, '已移除的旧 maxInputTokens 不再出现在 status 输出')
   assert.match(text, /maxResponseBytes: configured=default \(32768B\) \(local response text limit, unchanged and independent of provider maxTokens\)/)
   assert.match(text, /maxConversationBytes: configured=120000B \(explicit hard cap\); dynamicTarget=up to 320000B/)
   assert.match(text, /remove maxConversationBytes to enable adaptive up to 320KB/)

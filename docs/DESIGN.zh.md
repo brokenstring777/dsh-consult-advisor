@@ -32,7 +32,7 @@
 
 1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
 2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（23 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`confirmBeforeSend`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。（历史记录：其中 `fallbackRoute` 已于 0.15.0 移除。）
+3. **缺少可写活配置**：已导出 `Config`（23 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`confirmBeforeSend`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。（历史记录：其中 `fallbackRoute` 已于 0.15.0 移除；多批分段审阅的 `multiBatchEnabled` 等旧键已于 PR 3 从配置面与源码移除。）
 
 ---
 
@@ -45,10 +45,10 @@
 | MiniMax Code（含 v3.1.22） | 三入口热更新、完整对话转发、三段散文复核、`proactive` 定时巡检 | `index.js` / `client.js` / `src/policy.js` / `src/proactive.js` | 已落地 |
 | MiniMax Code 0.8.5（上游已全面开源） | 收尾复核（初答可能已显示，对应上游 `createFinalReviewHook`）、审阅专用提示词族（静默优先 + `NO_CONCERNS`）、`<advisor-review>` 标签 | `src/final-review.js` / `src/review.js` / `src/policy.js`（`silent-review` 模式） | 已落地 |
 | Claude Code Advisor | `/advisor` 会话内管理、系统提示放尾部保护前缀缓存、user 侧篇幅软约束 | `src/advisor-command.js` / `order: 10300` / `advisorBrevityHint` | 已落地 |
-| OpenHands Critic | 顾问自评完成度低于阈值时附改进提示 | `src/refinement.js` | **实验项已冻结（默认关闭）** |
+| OpenHands Critic | 顾问自评完成度低于阈值时附改进提示 | 原 `src/refinement.js`（已删除） | **已删除（D7；旧三键已随 PR 3 移除，静默忽略）** |
 | aider architect/editor | 推理与编辑分离双模型 | 不采用（职责边界不同） | 明确不取 |
 
-> 关于 `src/refinement.js`：由于默认顾问系统策略不要求模型打完成度分，该模块目前保留为显式关闭的实验能力；在建立起长期真实评价集并证实自动追问确有净收益前，不再扩写或默认启用。
+> 关于改进轮次：`src/refinement.js` 已按 D7 删除，不再产生提示、额度或结果字段；`refineEnabled` / `refineThreshold` / `maxRefinements` 三个旧键已在 0.15.0 PR 3 从 `DEFAULTS` 移除，旧配置携带时静默忽略、不报错也不产生行为。同理，多批分段审阅的 `src/chunk-planner.js` 与 `src/batch-review.js` 已删除，工具通道只走单包路径（`sumDispatchUsage` 纯函数迁至 `src/usage.js`）。
 
 ---
 
@@ -84,7 +84,8 @@
 | `src/runtime.js` / `src/usage.js` / `src/main-usage.js` / `src/diag.js` | 并发控制、每轮额度、统计与用量归一化、主模型四桶折叠、在途活动追踪与诊断落盘 |
 | `src/insights.js` / `src/decision-log.js` / `src/adoption.js` / `src/budget.js` | 观测层：白名单决策日志、结构化采纳推断、单进程预算闸门与预占续期 |
 | `src/redaction.js` | 路径/邮箱/长编号脱敏、凭据扫描/打码与 O(1) UTF-8 字节截断 |
-| `src/refinement.js` | 实验性完成度读取与改进提示构造（冻结，默认关闭） |
+| ~~`src/refinement.js`~~（已删除） | 原改进轮次实验模块；D7 删除，旧三键随 PR 3 移除并静默忽略 |
+| ~~`src/chunk-planner.js` / `src/batch-review.js`~~（已删除） | 原多批分块规划与综合执行；PR 3 移除，工具通道仅单包，`sumDispatchUsage` 迁至 `src/usage.js` |
 | `src/dsh-go/*`（5 个模块） | DSH Go 手机端原生工具卡、胶囊/面板宿主桥接、模型目录与 union 选择器字段 |
 
 ---
@@ -148,7 +149,7 @@
   - **尾注不再误标**：turnTail 只说「已附顾问审阅意见 · 主模型已回应」，失败行说「顾问本轮未给出意见」并给原因；**彻底移除**「已按顾问意见修订」——「之后有助手回复」证明不了主模型按顾问意见改了什么（`data-revised` 一并去掉，改记 `data-outcome` / `data-responded` / `data-failures`）。
   - **失败提示首次可见、同因合并**（`runtime.noteFailureNotice` / `clearFailureNotice`）：按「任务（人工输入代次）+ 失败类别」去重，同一任务里同一原因只挂第一条可见提示，其余合并成计数并写诊断（`final-review:failure-notice-merged` / `proactive:failure-notice-merged`）。复位三条：新人工输入、换失败类别、任一通道成功返回（恢复后清冷却）。
   - **用户不发即不再追问**（`dispatch.isUserDeclined` + `runtime.noteUserDeclined` / `autoChannelDeclined`）：只有确认卡上选「不发送」（`not_selected`）与改用手输（`custom_answer`）算**用户决定**；同一任务里定时巡检与收尾审阅直接跳过（诊断 `proactive:declined-suppressed` / `final-review:declined-suppressed`），不跨通道重弹同一请求；用户发新消息即新任务，自动恢复。`no_answer` / `no_answerer` 不是用户决定，巡检与收尾审阅会挂出带去重的用户可见失败提示行，不静默吞掉。
-  - **口径补全**：巡检单次请求 120s（`proactiveTimeoutMs`）；覆盖水位只在顾问真正成功返回后推进，中途切策略递增 `strategyEpoch` 作废在途派发但**不退配额**；`confirmBeforeSend` 代码默认 `true`、安装补丁写 `false`，`contextMode` 按通道取不同默认（工具 / 收尾审阅按 `breakthrough` 走 `compact`，巡检未显式配置时固定 `compact`）；终审发生在**初答展示之后**（宿主 `turn-stopping` 时机），`finalReviewProactiveFallback` 是 proactive 的早停兜底开关。
+  - **口径补全**：巡检单次请求 120s（`proactiveTimeoutMs`）；覆盖水位只在顾问真正成功返回后推进，中途切策略递增 `strategyEpoch` 作废在途派发但**不退配额**；`confirmBeforeSend` 代码默认与安装补丁均为 `false`（常规单包默认静默脱敏外发；显式开启后逐次确认；`/advisor audit` 始终强制确认），`contextMode` 按通道取不同默认（工具 / 收尾审阅按 `breakthrough` 走 `compact`，巡检未显式配置时固定 `compact`）；终审发生在**初答展示之后**（宿主 `turn-stopping` 时机），`finalReviewProactiveFallback` 是 proactive 的早停兜底开关。
 
 ---
 

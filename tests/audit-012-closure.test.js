@@ -25,13 +25,12 @@ import {
   sanitizeAdvisorResponse,
 } from '../src/advisor-protocol.js'
 import { extractAdvisorMetaDecisionId } from '../src/output-integrity.js'
-import { buildSynthesisPackage, executeMultiBatchReview } from '../src/batch-review.js'
-import { planMultiBatchReview } from '../src/chunk-planner.js'
 import { createInsights } from '../src/insights.js'
 import { handleReviewAction } from '../src/review-action.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from '../src/context-budget.js'
 import { renderAdvisorStatus } from '../src/advisor-command.js'
 import { requestAdvisor } from '../src/advisor-client.js'
+import { normalizeConfig } from '../src/config.js'
 import {
   SYNTHETIC_SK_LIVE_KEY_SAMPLE,
   SYNTHETIC_XML_UNCLOSED_CREDENTIAL,
@@ -207,7 +206,7 @@ test('截断 P1-1 & P1-2 & P1-5：bgOther 不抢占 required 回补、本轮关�
   assert.ok(escaped.includes('## Architecture Notes'))
 })
 
-test('截断 P1-7 & P1-8：partialReasonsOf 接入 coverage.gaps；综合预算超发标 condensed；缺批时 synthesized=false', async () => {
+test('截断 P1-7：partialReasonsOf 接入 coverage.gaps', () => {
   // P1-7: 改稿后 coverage=partial 不再返回空 partialReasons
   const reasons = partialReasonsOf(
     { payloadTruncated: false, coverage: { status: 'partial', gaps: ['user_edited'] } },
@@ -215,64 +214,9 @@ test('截断 P1-7 & P1-8：partialReasonsOf 接入 coverage.gaps；综合预算�
     { truncated: false, text: 'NO_CONCERNS' },
   )
   assert.ok(reasons.includes('unverified_edited_evidence'))
-
-  // P1-8a: 紧预算下综合载荷如实收缩并标 synthesisInputCondensed=true
-  const pkg = buildSynthesisPackage({
-    plan: { planVersion: 'p1', plannedBatches: 4, taskMessages: [{ role: 'user', human: true, content: '核对全部变更。' }] },
-    batchOutputs: Array.from({ length: 4 }, (_, i) => ({
-      batchIndex: i,
-      chunks: [{ itemId: 'E2', field: 'content', chunkIndex: i, chunkCount: 4 }],
-      text: `Batch ${i}: ${'finding detail '.repeat(40)}`,
-    })),
-    missingRefs: [],
-    phase: 'final',
-    advisorMode: 'review',
-    effectiveConversationBytes: 2200,
-  })
-  assert.equal(pkg.blocked, false)
-  assert.equal(pkg.synthesisInputCondensed, true)
-
-  // P1-8b: 存在缺批时 batchSummary.synthesized 必须为 false
-  const batchMsgs = [
-    { role: 'user', human: true, content: '核对长文档全部内容' },
-    { role: 'tool', name: 'write', args: '{"path":"big.txt"}', content: 'W'.repeat(12_000) },
-  ]
-  const inventory = buildEvidenceInventory(batchMsgs, { contextMode: 'full', strategy: 'smart' })
-  const plan = planMultiBatchReview({
-    sanitizedMessages: batchMsgs,
-    inventory,
-    effectiveConversationBytes: 4500,
-    maxBatches: 6,
-    maxChunkRetries: 0,
-    maxOutputTokens: 2048,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  assert.equal(plan.feasible, true)
-  assert.ok(plan.plannedBatches >= 2)
-  const res = await executeMultiBatchReview({
-    plan,
-    inventory,
-    sanitizedMessages: batchMsgs,
-    effectiveConversationBytes: 4500,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 2048,
-    dispatchBatch: async (_payload, meta) => {
-      if (meta.kind === 'chunk' && meta.batchIndex === 1) {
-        return { status: 'failed', failureKind: 'network', dispatched: true }
-      }
-      return { status: 'ok', text: 'looks fine', dispatched: true, truncated: false }
-    },
-    parseBatchOutput: text => ({ ok: true, text, truncated: false }),
-    parseSynthesisOutput: text => ({ ok: true, text, truncated: false, verdict: 'on_track' }),
-  })
-  assert.equal(res.status, 'ok')
-  assert.ok(res.batchSummary.missingRefs.length > 0)
-  assert.equal(res.batchSummary.synthesized, false, '存在缺批时不得同时报告 synthesized=true')
 })
 
-test('截断 P1-9 新口径：显式上限原样透出、maxInputTokens 不再钳制、maxResponseBytes 独立保留与 fallback 重规划透传', async () => {
+test('截断 P1-9 新口径：显式上限原样透出、旧 maxInputTokens 静默忽略且不钳制、maxResponseBytes 独立保留', async () => {
   // 1) audit 非思考通道显式 4096 原样保留，不推算动态目标。
   const auditMeta = resolveEffectiveMaxOutputTokensWithMeta({
     config: { maxOutputTokens: 4096, maxOutputTokensExplicit: true },
@@ -283,13 +227,14 @@ test('截断 P1-9 新口径：显式上限原样透出、maxInputTokens 不再�
   assert.equal(auditMeta.explicit, true)
   assert.equal(auditMeta.clampedBy, 'none')
 
-  // 2) 旧 maxInputTokens 不再参与钳制；status 明示忽略，并分别保留 maxResponseBytes 与 maxConversationBytes。
+  // 2) 旧 maxInputTokens 已从 DEFAULTS 移除：旧配置携带该键时静默忽略、不报错也不产生行为；status 不再输出该字段，并分别保留 maxResponseBytes 与 maxConversationBytes。
+  const legacy = normalizeConfig({ maxInputTokens: 6000 })
+  assert.equal(legacy.ok, true)
+  assert.equal(Object.hasOwn(legacy.config, 'maxInputTokens'), false)
   const clampedMeta = resolveEffectiveMaxOutputTokensWithMeta({
     config: {
       maxOutputTokens: 8192,
       maxOutputTokensExplicit: true,
-      maxInputTokens: 6000,
-      maxInputTokensExplicit: true,
       reasoningEffort: 'high',
     },
     channel: 'tool',
@@ -304,13 +249,11 @@ test('截断 P1-9 新口径：显式上限原样透出、maxInputTokens 不再�
     reasoningEffort: 'high',
     maxOutputTokens: 8192,
     maxOutputTokensExplicit: true,
-    maxInputTokens: 6000,
-    maxInputTokensExplicit: true,
     maxConversationBytes: 120000,
     maxConversationBytesExplicit: true,
     maxResponseBytes: 16384,
   })
-  assert.ok(statusText.includes('maxInputTokens: configured=6000; legacy field ignored for capacity and output-budget clamping'), statusText)
+  assert.ok(!statusText.includes('maxInputTokens'), statusText)
   assert.ok(statusText.includes('maxConversationBytes: configured=120000B'), statusText)
   assert.ok(statusText.includes('maxResponseBytes: configured=16384B (local response text limit, unchanged and independent of provider maxTokens)'), statusText)
 })

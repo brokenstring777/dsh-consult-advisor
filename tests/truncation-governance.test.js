@@ -138,8 +138,9 @@ test('resolveEffectiveMaxOutputTokens 为思考模型与 audit 自动预留推�
   })
   assert.equal(resolveEffectiveMaxOutputTokens({ config: implicit, routeCapacity: offDefaultCap, reasoningEffort: '', channel: 'tool' }), undefined)
 
-  // 历史 maxInputTokens 不再参与容量钳制
+  // 历史 maxInputTokens 已从 DEFAULTS 移除：旧配置携带时静默忽略，不参与容量钳制也不出现在归一化结果中
   const tinyInputCfg = normalized({ maxInputTokens: 100 })
+  assert.equal(Object.hasOwn(tinyInputCfg, 'maxInputTokens'), false)
   assert.equal(resolveEffectiveMaxOutputTokens({ config: tinyInputCfg, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' }), undefined)
 
   // 小模型声明输出上限或小窗口都不再触发插件回退。
@@ -151,6 +152,7 @@ test('resolveEffectiveMaxOutputTokens 为思考模型与 audit 自动预留推�
   // 旧配置仅传小 maxInputTokens 且未显式设 maxOutputTokens 时平滑兼容不报错
   const legacy = normalizeConfig({ maxInputTokens: 3000 })
   assert.equal(legacy.ok, true)
+  assert.equal(Object.hasOwn(legacy.config, 'maxInputTokens'), false, '旧 maxInputTokens 键静默忽略')
   assert.equal(legacy.config.maxOutputTokens, 4096)
   assert.equal(extractReasoningMetadata({ supportsThinking: true }).supportsReasoning, true)
 })

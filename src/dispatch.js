@@ -14,13 +14,6 @@ function snapshot(value) {
 
 const fingerprint = pack => payloadHash(JSON.stringify([
   pack.payloadText,
-  pack.batchPlan && [
-    pack.batchPlan.planVersion, pack.batchPlan.plannedBatches, pack.batchPlan.plannedCalls,
-    pack.batchPlan.maxRetries, pack.batchPlan.worstCaseDispatches,
-    Array.isArray(pack.batchPlan.batches)
-      ? pack.batchPlan.batches.map(b => [b.batchIndex, b.batchCount, b.payloadText])
-      : undefined,
-  ],
   pack.images, pack.imagesDropped, pack.imagesMissing, pack.payloadTruncated,
 ]))
 
@@ -32,7 +25,7 @@ export const DISPATCH_SCOPE_KEYS = Object.freeze([
   'enabled', 'strategy', 'confirmBeforeSend', 'reviewProfile',
   'routeContract', 'routeTransport', 'routeSandbox', 'privacyTier', 'secretPolicy', 'redactBeforeSend',
   'contextMode', 'contextModeExplicit', 'contextStrategy', 'contextStrategyExplicit',
-  'multiBatchEnabled', 'maxBatchesPerReview', 'maxChunkRetries', 'modelContextWindow',
+  'modelContextWindow',
   'outboundImagesEnabled', 'maxOutboundImages',
   'maxOutboundImageBytes', 'maxConversationBytes', 'maxConversationBytesExplicit', 'maxOutputTokens', 'maxOutputTokensExplicit', 'maxResponseBytes', 'reasoningEffort',
   'requireOwnerSource', 'finalReview', 'finalReviewProactiveFallback',
@@ -72,14 +65,13 @@ export function isUserDeclined(status, reason) {
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
     versionCheck, reserve, settleReservation, renewReservation, activity, replanForRoute,
-    batchPlan, maxOutputTokens,
+    maxOutputTokens,
     requireConfirm = false, confirmNotice = '', confirmationTimeoutMs,
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
   const scope = DISPATCH_SCOPE_KEYS.map(key => config[key])
-  // 即使只分出一批证据，仍有一次综合；按计划本身强制确认，普通单包不受影响。
-  const mustConfirm = config.confirmBeforeSend === true || requireConfirm === true || batchPlan?.feasible === true
-  const original = mustConfirm ? fingerprint({ ...outbound, batchPlan }) : undefined
+  const mustConfirm = config.confirmBeforeSend === true || requireConfirm === true
+  const original = mustConfirm ? fingerprint(outbound) : undefined
   const guard = target => {
     // 任务版本（轮号 / 人工代次 / 策略 epoch）与实际设置先过通道守卫：
     // 派发前最后一次机会作废这次介入，旧建议零送达。
@@ -108,24 +100,12 @@ export async function prepareDispatch(ctx, options) {
     return guard(target)
   }
   const ask = (target, active, notice = '', readOnly = false, { singleTarget = false } = {}) => {
-    // 批次合并预览仅用于首发确认；换路/去图重试（confirmRetry）必须原样展示本次 target 的实际载荷与字节。
-    const isMultiBatch = !singleTarget
-      && !target.edited
-      && batchPlan?.feasible === true
-      && Array.isArray(batchPlan.batches)
-      && batchPlan.batches.length > 0
-    const batchBytes = isMultiBatch ? batchPlan.batches.map(b => b.payloadBytes) : undefined
-    const previewText = isMultiBatch
-      ? batchPlan.batches.map(b => `[Batch ${b.batchIndex + 1}/${b.batchCount} · ${b.payloadBytes} bytes]\n${b.payloadText}`).join('\n\n---\n\n')
-      : target.payloadText
-    const bytes = isMultiBatch
-      ? batchBytes.reduce((s, b) => s + b, 0)
-      : Buffer.byteLength(target.payloadText, 'utf8')
-    const effectiveBreakdown = isMultiBatch
-      ? (Array.isArray(batchPlan.itemBreakdown) ? batchPlan.itemBreakdown : undefined)
-      : (singleTarget || target.edited
-        ? (Array.isArray(target.itemBreakdown) ? target.itemBreakdown : undefined)
-        : (Array.isArray(outbound.itemBreakdown) ? outbound.itemBreakdown : undefined))
+    // 去图重试（confirmRetry）必须原样展示本次 target 的实际载荷与字节。
+    const previewText = target.payloadText
+    const bytes = Buffer.byteLength(target.payloadText, 'utf8')
+    const effectiveBreakdown = singleTarget || target.edited
+      ? (Array.isArray(target.itemBreakdown) ? target.itemBreakdown : undefined)
+      : (Array.isArray(outbound.itemBreakdown) ? outbound.itemBreakdown : undefined)
     return requestConsent(ctx, {
       agent, signal: active, notice, readOnly,
       system: target.system, previewText,
@@ -134,11 +114,6 @@ export async function prepareDispatch(ctx, options) {
         imageCount: target.images.length, imagesDropped: outbound.imagesDropped,
         imageHashes: target.images.map(img => payloadHash(JSON.stringify(img))),
         ...(effectiveBreakdown ? { itemBreakdown: effectiveBreakdown } : {}),
-        ...(isMultiBatch ? {
-          batchCount: batchPlan.plannedBatches,
-          batchBytes,
-          worstCaseDispatches: batchPlan.worstCaseDispatches,
-        } : {}),
       },
     })
   }
@@ -148,7 +123,7 @@ export async function prepareDispatch(ctx, options) {
     const blocked = guard(target)
     if (blocked || target.signal.aborted) return blocked ?? { status: 'cancelled' }
     if (original === undefined) return
-    // 把重试确认指纹严格绑定到本次实际派发的 target（单批 / 综合 / 换路重裁正文），防止预览与实际派发不同源。
+    // 把重试确认指纹严格绑定到本次实际派发的 target，防止预览与实际派发不同源。
     const retryHashOf = t => payloadHash(JSON.stringify([
       t.provider, t.model, t.system, t.payloadText, t.images,
     ]))
@@ -233,7 +208,7 @@ export async function prepareDispatch(ctx, options) {
           inventory: outbound.inventory,
           strategy: outbound.coverage?.strategy,
           edited: true,
-          batchSkipReason: outbound.needsChunking === true || batchPlan?.feasible === true ? 'user_edited' : undefined,
+          batchSkipReason: outbound.needsChunking === true ? 'user_edited' : undefined,
           editedClipped: edited.truncated,
           truncationCauses: edited.truncated ? ['edited_clip'] : [],
           tierRestricted: outbound.tier === 'summary' && (outbound.tierDroppedMessages ?? 0) > 0,

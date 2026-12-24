@@ -772,18 +772,26 @@ export function prepareAdvisorOutbound(messages, options = {}) {
   const brevityText = typeof options.maxOutputTokens === 'number'
     ? advisorBrevityHint(options.maxOutputTokens, options.advisorMode)
     : ''
-  const protocolOverheadBytes = 256
-    + utf8Bytes(note)
-    + utf8Bytes(rubricText)
-    + utf8Bytes(brevityText)
-    + slots.reduce((sum, s) => sum + utf8Bytes(s.text) + 16, 0)
-
   const preImages = sanitized.flatMap(msg => (Array.isArray(msg.images) ? msg.images : []))
   const preImageGate = applyImageLimits(preImages, {
     enabled: options.outboundImagesEnabled !== false,
     maxImages: options.maxOutboundImages,
     maxBytes: options.maxOutboundImageBytes,
   })
+  // 看图/无图规则在渲染时追加到 user 消息尾部，但预算计算在渲染之前：
+  // 保守起见，只要本回合可能带图（原对话含图片/图片被省略/闸门有图）且不是 audit，
+  // 就按两条规则中较长者预留字节；纯文本零图片回合仍为 0，不占预算。
+  const conversationHadImagesBeforeBudget = sanitized.some(m => (Array.isArray(m.images) && m.images.length > 0) || m.offloadedImages > 0 || m.strippedImages > 0)
+  const imageRuleReserveBytes = options.advisorMode !== 'audit'
+    && (conversationHadImagesBeforeBudget || preImageGate.images.length > 0 || preImageGate.dropped > 0)
+    ? Math.max(utf8Bytes(IMAGE_REVIEW_RULE), utf8Bytes(NO_IMAGE_REVIEW_RULE))
+    : 0
+  const protocolOverheadBytes = 256
+    + utf8Bytes(note)
+    + utf8Bytes(rubricText)
+    + utf8Bytes(brevityText)
+    + slots.reduce((sum, s) => sum + utf8Bytes(s.text) + 16, 0)
+    + imageRuleReserveBytes
   const routeCapacity = options.routeCapacity ?? resolveRouteCapacity({
     preparedConfig: options.preparedConfig,
     modelInfo: options.modelInfo,

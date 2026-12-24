@@ -11,12 +11,13 @@
  *
  * 三组配置（固定材料、固定模型、固定路由；`maxConversationBytes` 三组一致）
  * ------------------------------------------------------------------------
- *   A（现役）：`maxOutputTokens=2048` + `maxInputTokens=6000` + `maxEvents=2000`
+ *   A（旧显式输出 2048）：`maxOutputTokens=2048` + 旧键 `maxInputTokens=6000` + `maxEvents=2000`
  *   B（去旧约束）：输出预算自动，解除前两项旧显式约束，`maxEvents` 仍是 2000
  *   C（B + 回归默认事件窗口）：同 B，`maxEvents` 回到默认 4000
  *
- * 口径提醒：显式 `maxInputTokens=6000` 是**历史兼容约束**（只在用户显式配置时把
- * `maxOutputTokens` 钳到它以下），它与模型窗口无关；模型窗口由路由/目录声明决定。
+ * 口径提醒：`maxInputTokens` 已在 0.15.0 PR 3 从 DEFAULTS 移除；A 组仍携带 `maxInputTokens=6000`
+ * 只是为了回归「旧配置携带已移除键时静默忽略、不报错且不产生行为」——它不再钳制输出或参与容量计算，
+ * 与模型窗口无关；模型窗口由路由/目录声明决定。A/B 的实际差异来自显式 `maxOutputTokens=2048`。
  *
  * 用法：
  *   node evaluation/config-abc-replay.mjs                 # Markdown
@@ -40,7 +41,7 @@ import { prepareAdvisorOutbound } from '../src/outbound.js'
 /** 三组配置：只改这三处差异，其余（策略、隐私档、对话字节上限）全部一致。 */
 export const ARMS = Object.freeze({
   A: Object.freeze({
-    label: 'A · 现役（2048/6000/2000）',
+    label: 'A · 旧显式输出 2048（旧键 maxInputTokens=6000 已静默忽略，2000 事件）',
     raw: Object.freeze({ maxOutputTokens: 2048, maxInputTokens: 6000, maxEvents: 2000 }),
   }),
   B: Object.freeze({
@@ -310,13 +311,13 @@ export function renderReport(rows) {
     '',
     '三组配置固定材料、模型、路由与 `maxConversationBytes=120000`，只改旧约束与事件窗口：',
     '',
-    '| 组 | maxOutputTokens | maxInputTokens | maxEvents |',
+    '| 组 | maxOutputTokens | 旧键 maxInputTokens（已移除，静默忽略） | maxEvents |',
     '|---|---|---|---|',
-    '| A（现役） | 2048（显式） | 6000（显式） | 2000 |',
-    '| B | 自动（按模型/思考自动预留） | 解除 | 2000 |',
+    '| A（旧显式输出 2048） | 2048（显式） | 携带 6000（静默忽略、不产生行为） | 2000 |',
+    '| B | 自动（按模型/思考自动预留） | 未携带 | 2000 |',
     '| C | 同 B | 解除 | 4000（默认） |',
     '',
-    '> 口径：显式 `maxInputTokens=6000` 是历史兼容约束（只把 `maxOutputTokens` 钳到它以下），与模型窗口无关；',
+    '> 口径：`maxInputTokens` 已从 DEFAULTS 移除，旧配置携带时静默忽略、不报错不产生行为；A/B 差异只来自显式 `maxOutputTokens=2048` 与自动输出预留；',
     '> 离线重放不调用模型，因此「延迟」一栏为空，成本只按外发字节折算估算输入 token。',
     '',
   ]

@@ -4,8 +4,6 @@ import { requestAdvisor } from '../src/advisor-client.js'
 import { prepareDispatch, scopeFingerprint } from '../src/dispatch.js'
 import { createInsights } from '../src/insights.js'
 import { createRuntime } from '../src/runtime.js'
-import { executeMultiBatchReview } from '../src/batch-review.js'
-import { planMultiBatchReview } from '../src/chunk-planner.js'
 import { buildEvidenceInventory } from '../src/evidence-inventory.js'
 
 function fixture(config = {}, failure = { status: 429, code: 'rate_limit' }) {
@@ -119,47 +117,6 @@ test('分块成功仅记物理消耗，不产生建议或逻辑投递', () => {
   assert.equal(runtime.globalStats().okCalls, 0)
 })
 
-async function review(f) {
-  const sanitizedMessages = [
-    { role: 'user', human: true, content: 'check' },
-    { role: 'tool', name: 'write', content: 'a'.repeat(280000) },
-  ]
-  const opts = {
-    sanitizedMessages, inventory: buildEvidenceInventory(sanitizedMessages), effectiveConversationBytes: 120000,
-    phase: 'final', advisorMode: 'review', maxOutputTokens: 2048, maxBatches: 6,
-  }
-  const plan = planMultiBatchReview(opts)
-  assert.equal(plan.plannedCalls, 4)
-  const parse = text => ({ ok: true, text })
-  return executeMultiBatchReview({
-    ...opts, plan, dispatchBatch: payloadText => f.call({ payloadText }),
-    parseBatchOutput: parse, parseSynthesisOutput: parse,
-  })
-}
-
-test('三批遇 429 后上限四次，综合拦截记零，汇总对齐四次物理派发', async () => {
-  const f = fixture({ budgetMaxCallsPerSession: 4 })
-  const result = await review(f)
-  assert.equal(result.reason, 'session_call_budget_exceeded')
-  assert.equal(f.sent.length, 4)
-  assert.equal(result.totalDispatches, 4)
-  assert.equal(result.synthesisDispatch.dispatched, false)
-  assert.equal(result.batchSummary.totalTokens, 44)
-  assert.equal(result.totalPayloadBytes, f.sent.reduce((sum, r) => sum + Buffer.byteLength(r.messages[0].content[0].text), 0))
-  assert.deepEqual(f.costs(), [4, 4, 44, 44])
-})
-
-test('三批一次换路全部成功，返回五次物理调用与总用量', async () => {
-  const f = fixture({ budgetMaxCallsPerDay: 5 })
-  const result = await review(f)
-  assert.equal(result.status, 'ok')
-  assert.equal(result.response.totalDispatches, 5)
-  assert.equal(result.response.totalUsage.totalTokens, 55)
-  assert.equal(result.batchSummary.totalDispatches, 5)
-  assert.equal(result.response.physicalAttempts.length, 5)
-  assert.deepEqual(f.costs(), [5, 5, 55, 55])
-})
-
 test('自动通道去图重试确认抛错，首发仍归入原通道且没有预占残留', async () => {
   const entries = []
   const runtime = createRuntime({ insights: { recordPhysicalAttempt: e => entries.push(e) } })
@@ -212,7 +169,7 @@ test('隐式上限的改稿沿用适配预算，显式上限仍然裁剪', async
   assert.equal((await editedRequest(true)).payloadTruncated, true)
 })
 
-test('改稿对覆盖信息明示未走多批的原因', async () => {
+test('历史兼容：改稿对覆盖信息保留 batchSkipReason=user_edited', async () => {
   assert.equal((await editedRequest(false)).coverage.batchSkipReason, undefined)
   const { coverage } = await editedRequest(false, true)
   assert.equal(coverage.batchSkipReason, 'user_edited')

@@ -104,9 +104,9 @@ export const Config = z.object({
   /** 隐私档位：`full` 转发窗口内对话；`summary` 只转发用户与助手的文字轮次（工具结果、工具参数、运行时通知与图片一律不出本机）。 */
   privacyTier: z.string().default('full').volatile()
     .description({ zh: '隐私档位：发送窗口内对话与工具输出，或只发送对话文字（工具结果与图片不出本机）。', en: 'Privacy tier: send bounded conversation with tool outputs, or text-only summary without tool results.' }),
-  /** 发送前是否弹出确认预览卡；关闭后进入静默外发模式（仅 /advisor audit 仍保留逐包确认）。 */
-  confirmBeforeSend: z.boolean().default(true).volatile()
-    .description({ zh: '外发前确认：开启时每次外发先弹预览确认卡；关闭后进入静默外发。', en: 'Confirm before sending: show a preview card before each outbound send; turning off enables silent sending.' }),
+  /** 发送前是否弹出确认预览卡；新装默认关闭（静默脱敏外发），显式开启后常规外发逐次确认；仅 /advisor audit 始终强制确认。 */
+  confirmBeforeSend: z.boolean().default(false).volatile()
+    .description({ zh: '外发前确认：新装默认关闭（常规单包静默脱敏外发）；开启后常规外发先弹预览确认卡；独立复核（/advisor audit）始终强制确认。', en: 'Confirm before sending: off by default on fresh installs (ordinary single-payload sends go out silently after redaction); when on, regular sends show a preview card first; explicit audit (/advisor audit) always requires confirmation.' }),
   /** 图片外发总闸门：关掉就完全不外发图片。 */
   outboundImagesEnabled: z.boolean().default(true).volatile()
     .description({ zh: '外发图片：关掉就完全不把图片发给顾问。', en: 'Send images: turn off to never send images to the advisor.' }),
