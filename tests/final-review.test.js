@@ -971,3 +971,46 @@ test('O8：纯文本长答 NO_CONCERNS 静默；finalReview=false 或仅 proacti
     } finally { env.cleanup() }
   }
 })
+
+test('O8：仅调过一次 todo_write + 纯文本长答（>=200 码点）+ 显式 finalReview=true 仍触发 1 次 answer 口径收尾复核，同版不重审', async () => {
+  const reply = '这是只更新待办后的纯文本长答分析正文，不涉及任何产物改动。'.repeat(10)
+  const env = makeLoggedFinalReview('Check the conclusion in section 3.')
+  try {
+    env.runtime.recordSessionEvent(env.session, userMessage('请分析这份方案并给出建议'), 100)
+    env.runtime.recordSessionEvent(
+      env.session,
+      toolCallWith('agy_tool', '{"tool":"todo_write","input":{"todos":[{"content":"分析方案","status":"completed"}]}}'),
+      100,
+    )
+    env.runtime.recordSessionEvent(env.session, assistantMessage(reply), 100)
+
+    const work = env.runtime.reviewWorkState(env.session)
+    assert.equal(work.hasWork, false, '仅 todo_write 且未声称改动产物不算实质工作')
+    assert.equal(work.hasTextOnlyReply, true, '只调过 todo_write 的纯文本长答应进入 O8 判定')
+    assert.equal(work.textOnlyReviewed, false)
+
+    await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+    assert.equal(env.ctx.calls.length, 2, '应发起一次顾问请求')
+    const payload = env.ctx.calls[1].request.messages[0].content[0].text
+    assert.ok(payload.includes(REVIEW_NOTE_ANSWER), '应走回答口径')
+    assert.ok(!payload.includes(REVIEW_NOTE_FINAL), '不得走产物交付口径')
+    assert.equal(env.agent.injected.length, 1, '有建议应正常交回主模型')
+
+    const records = env.records('decision', 'finalReview')
+    assert.equal(records.length, 1)
+    assert.equal(records[0].trigger, 'final')
+    assert.equal(records[0].workUnit, 'activity', '纯文本回合不伪造工具数')
+    assert.equal(records[0].workDelta, 1)
+    assert.equal(records[0].outcome, 'advice')
+    assert.equal(env.runtime.statsOf(env.session.id).finalReviewCalls, 1)
+
+    // 同版再次收尾：不得重审，也不得再派发顾问。
+    const after = env.runtime.reviewWorkState(env.session)
+    assert.equal(after.textOnlyReviewed, true)
+    await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+    assert.equal(env.ctx.calls.length, 2, '同版纯文本长答不得重复二审')
+    assert.equal(env.runtime.statsOf(env.session.id).finalReviewCalls, 1)
+  } finally {
+    env.cleanup()
+  }
+})

@@ -83,13 +83,14 @@ function freshState() {
 }
 
 /**
- * 解析完整路由 `provider/model`（允许 model 段含 `/`，但禁止任何空白字符）。
+ * 解析完整路由 `provider/model`（允许 model 段含 `/`，但禁止任何空白字符与
+ * 文档占位符里的尖括号 `<` `>`，避免把 `/advisor <provider>/<model>` 原样写入会话）。
  * @param {unknown} text 原始文本。
  * @returns {{provider: string, model: string}|undefined} 路由或 undefined。
  */
 export function parseRouteText(text) {
   const raw = typeof text === 'string' ? text.trim() : ''
-  if (raw === '' || /\s/.test(raw)) return undefined
+  if (raw === '' || /[\s<>]/.test(raw)) return undefined
   const slash = raw.indexOf('/')
   if (slash <= 0 || slash === raw.length - 1) return undefined
   const provider = raw.slice(0, slash)

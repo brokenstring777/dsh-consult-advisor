@@ -12,9 +12,25 @@
 
 import { normalizeUsage } from '../usage.js'
 import { hasInputTruncation, isFinalNoConcerns, reviewLimits } from '../result.js'
+import { REASONING_EFFORT_LEVELS, STRATEGIES } from '../config.js'
 
 /** 主模型与顾问同路由时，两个手机端面板共用的告警文案。 */
 export const SAME_MODEL_WARNING_TEXT = '与主模型相同，本对话已自动跳过，请换其他顾问模型'
+
+/** 协作模式分段选项（与 DSH Go 面板、/advisor session strategy 白名单一致）。 */
+const STRATEGY_SEGMENT_OPTIONS = Object.freeze([
+  { label: '疑难会诊', value: 'breakthrough' },
+  { label: '节点把关', value: 'minimax' },
+  { label: '定时巡检', value: 'proactive' },
+])
+
+/** 思考深度分段的「默认」项：清空会话级覆盖，回到适配器默认。 */
+const EFFORT_DEFAULT_OPTION = Object.freeze({ label: '默认', value: '__default__' })
+
+/** 全部合法思考深度档位（上游固定英文名，不汉化）。 */
+function effortLevelOptions(levels) {
+  return levels.map(level => ({ label: level, value: level }))
+}
 
 function inputTruncationText(info) {
   const causes = Array.isArray(info?.causes) ? info.causes : []
@@ -429,12 +445,8 @@ export function advisorPanelView(config, stats, globalStats) {
           ? config.reasoningEffort
           : '__default__',
         options: [
-          { label: '默认', description: '使用适配器默认思考深度', value: '__default__' },
-          { label: 'minimal', value: 'minimal' },
-          { label: 'low', value: 'low' },
-          { label: 'medium', value: 'medium' },
-          { label: 'high', value: 'high' },
-          { label: 'xhigh', value: 'xhigh' },
+          { ...EFFORT_DEFAULT_OPTION, description: '使用适配器默认思考深度' },
+          ...effortLevelOptions(REASONING_EFFORT_LEVELS),
         ],
       },
       {
@@ -574,6 +586,7 @@ export function advisorModelPickerView(config, groups, options = {}) {
   const effortValue = typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
     ? config.reasoningEffort
     : '__default__'
+  const strategyValue = STRATEGIES.includes(config.strategy) ? config.strategy : 'breakthrough'
 
   const validGroups = list.filter(group => group !== null && typeof group === 'object' && typeof group.id === 'string' && group.id.trim() !== '')
   const currentGroup = validGroups.find(group => group.id === config.provider)
@@ -581,6 +594,16 @@ export function advisorModelPickerView(config, groups, options = {}) {
     ? currentGroup.models.filter(model => model !== null && typeof model === 'object' && typeof model.id === 'string' && model.id.trim() !== '')
     : []
   const currentModelObj = currentModels.find(model => model.id === config.model)
+
+  // 思考深度：优先用当前模型声明的档位子集；未声明（或声明里没有合法档位）时回退全部档位。
+  const declaredEfforts = Array.isArray(currentModelObj?.reasoning?.efforts)
+    ? currentModelObj.reasoning.efforts
+      .map(item => (typeof item === 'string' ? item : item !== null && typeof item === 'object' ? item.id : undefined))
+      .filter((item, index, list) => REASONING_EFFORT_LEVELS.includes(item) && list.indexOf(item) === index)
+    : []
+  const effortLevels = declaredEfforts.length > 0 ? declaredEfforts : [...REASONING_EFFORT_LEVELS]
+  if (effortValue !== '__default__' && !effortLevels.includes(effortValue)) effortLevels.push(effortValue)
+  const effortOptions = [EFFORT_DEFAULT_OPTION, ...effortLevelOptions(effortLevels)]
 
   const currentProviderLabel = config.provider === ''
     ? ''
@@ -807,17 +830,19 @@ export function advisorModelPickerView(config, groups, options = {}) {
 
   children.push({
     type: 'segmented',
+    label: '协作模式',
+    bind: 'data.strategy',
+    value: strategyValue,
+    options: STRATEGY_SEGMENT_OPTIONS.map(option => ({ ...option })),
+    onChange: 'advisor-strategy',
+  })
+
+  children.push({
+    type: 'segmented',
     label: '思考深度',
     bind: 'data.reasoningEffort',
     value: effortValue,
-    options: [
-      { label: '默认', value: '__default__' },
-      { label: 'minimal', value: 'minimal' },
-      { label: 'low', value: 'low' },
-      { label: 'medium', value: 'medium' },
-      { label: 'high', value: 'high' },
-      { label: 'xhigh', value: 'xhigh' },
-    ],
+    options: effortOptions,
     onChange: 'advisor-effort',
   })
 
@@ -863,7 +888,7 @@ export function advisorModelPickerData(config) {
     reasoningEffort: typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
       ? config.reasoningEffort
       : '__default__',
-    strategy: config.strategy ?? '',
+    strategy: STRATEGIES.includes(config.strategy) ? config.strategy : 'breakthrough',
     provider: config.provider ?? '',
     model: config.model ?? '',
     sameModelAsMain: config.sameModelAsMain === true,

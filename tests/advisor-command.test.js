@@ -18,6 +18,7 @@ function harness(initial = GLOBAL) {
   const state = createAdvisorState()
   const writes = []
   const sessionWrites = []
+  const remembered = []
   const command = createAdvisorCommand({
     readConfig: () => global,
     readSession: id => state.get(id),
@@ -26,13 +27,17 @@ function harness(initial = GLOBAL) {
       return state.set(id, patch)
     },
     resetSession: id => state.reset(id),
+    rememberSelection: async patch => {
+      remembered.push({ ...patch })
+      return true
+    },
     writeGlobal: async patch => {
       writes.push(patch)
       Object.assign(global, patch)
       return true
     },
   })
-  return { command, state, global, writes, sessionWrites }
+  return { command, state, global, writes, sessionWrites, remembered }
 }
 
 test('解析 /advisor 的各种参数', () => {
@@ -52,6 +57,28 @@ test('解析 /advisor 的各种参数', () => {
   assert.deepEqual(parseAdvisorCommand('a/b c'), { action: 'bad', text: 'a/b c' })
   assert.deepEqual(parseAdvisorCommand('a/b/c'), { action: 'set', provider: 'a', model: 'b/c' })
   assert.equal(parseAdvisorCommand('这是中文乱写').action, 'bad')
+  assert.deepEqual(parseAdvisorCommand('<provider>/<model>'), { action: 'bad', text: '<provider>/<model>' })
+  assert.deepEqual(parseAdvisorCommand('p/<m>'), { action: 'bad', text: 'p/<m>' })
+})
+
+test('/advisor 与 session model 拒绝字面尖括号占位路由：返回明确错误，不写会话也不写全局预填', async () => {
+  for (const rawInput of [' <provider>/<model>', ' session model <provider>/<model>', ' <p>/m', ' session model p/<m>']) {
+    const { command, state, global, writes, sessionWrites, remembered } = harness({ ...GLOBAL, enabled: false })
+    const globalBefore = { ...global }
+    const result = await command.handler({ ...session('s1'), rawInput })
+    assert.equal(result.kind, 'error', `${rawInput} 必须被拒绝`)
+    if (rawInput.includes('session model')) {
+      assert.match(result.text, /model must be provider\/model, or clear/, 'session model 给出明确路由错误')
+    } else {
+      assert.match(result.text, /Unrecognized advisor argument/, '旧式路由给出明确未识别错误')
+      assert.ok(result.text.includes('<provider>/<model>') || result.text.includes('<p>/m'), '错误中回显原始占位输入')
+    }
+    assert.deepEqual(state.get('s1'), {}, `${rawInput} 不得写入会话覆盖`)
+    assert.deepEqual(sessionWrites, [], `${rawInput} 不得调用 writeSession`)
+    assert.deepEqual(remembered, [], `${rawInput} 不得写入全局预填`)
+    assert.deepEqual(writes, [], `${rawInput} 不得写全局配置`)
+    assert.deepEqual(global, globalBefore, `${rawInput} 不得改动全局配置`)
+  }
 })
 
 test('会话覆盖表只存模型，不存开关', () => {
