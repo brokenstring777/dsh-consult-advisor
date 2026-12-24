@@ -49,7 +49,7 @@ function outputTruncationText(info) {
 }
 
 const BATCH_SKIP_TEXT = Object.freeze({
-  disabled_by_config: '可在插件配置中开启多批审阅（multiBatchEnabled）',
+  disabled_by_config: '历史兼容：旧配置曾关闭多批审阅；多批分段审阅已移除，现统一单包发送',
   disabled_by_strategy: '当前上下文策略仅用单包',
   exceeds_max_batches: '预计批数超过上限',
   session_call_budget_exceeded: '会话调用次数不足',
@@ -288,7 +288,9 @@ export function advisorCardView(args, value) {
         text: clipped.truncated ? `${clipped.text}\n（建议较长，卡片里只显示开头）` : clipped.text,
       })
     } else {
-      const text = isFinalNoConcerns(args, value) ? '顾问在本次审阅范围内未提出问题。' : '顾问没有留下正文。'
+      const text = isFinalNoConcerns(args, value) || value?.finalOutcome === 'no_concerns'
+        ? '顾问在本次审阅范围内未提出问题。'
+        : '顾问没有留下正文。'
       children.push({ type: 'text', text, tone: 'muted' })
     }
     const row = { type: 'row', children: [] }

@@ -71,11 +71,12 @@ test('分批跳过：卡片显示不同中文原因、预计批次上限和实�
   assert.doesNotMatch(card(skipped('constructor')), /未分批/)
 })
 
-test('卡片把具体输入、输出限制合并为一条，跳批提示给出开启方式', () => {
+test('卡片把具体输入、输出限制合并为一条，历史跳批原因不再引导开启多批', () => {
   const value = { ...skipped('disabled_by_config'), advice: '核对缺失证据。', partial: true, partialReasons: ['input_truncated', 'images_missing', 'max_tokens'],
     inputTruncation: { causes: ['budget_trim'], omittedMessages: 0 } }
   const text = card(value)
-  assert.match(text, /开启多批审阅/)
+  assert.match(text, /多批分段审阅已移除/)
+  assert.doesNotMatch(text, /开启多批审阅|multiBatchEnabled/)
   assert.match(text, /消息已裁剪以满足总预算/)
   assert.match(text, /未包含全部图片/)
   assert.match(text, /顾问输出/)

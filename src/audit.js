@@ -633,14 +633,15 @@ export function createAuditHook(deps) {
         signals: signal === undefined ? [] : [signal],
       })
       // audit 自己的口径键不在共享派发指纹里，这里单独快照并在三个复核点一并比对。
-      const auditScope = JSON.stringify([config.auditPolicy, config.auditDepth, config.auditFamilyPolicy])
+      // 深度固定为常量 'blind'（旧 auditDepth 配置键已移除并静默忽略）。
+      const auditScope = JSON.stringify([config.auditPolicy, 'blind', config.auditFamilyPolicy])
       const check = () => {
         const blocked = guard.check()
         if (blocked) return blocked
         // 回合已经结束：绝不补发。停止钩子晚到或顾问慢回来时，意见一个字节都不许再送。
         if (auditState.isTurnEnded(sessionId)) return { status: 'cancelled', reason: 'turn_ended' }
         const live = readConfig(sessionId)
-        if (JSON.stringify([live.auditPolicy, live.auditDepth, live.auditFamilyPolicy]) !== auditScope) {
+        if (JSON.stringify([live.auditPolicy, 'blind', live.auditFamilyPolicy]) !== auditScope) {
           return { status: 'stale', reason: 'audit_settings_changed' }
         }
         return undefined

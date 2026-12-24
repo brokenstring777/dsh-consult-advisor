@@ -13,15 +13,12 @@
  */
 
 import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
-import { executeMultiBatchReview } from './batch-review.js'
 import { estimateReservationTokens } from './budget.js'
-import { planMultiBatchReview } from './chunk-planner.js'
-import { resolveEffectiveContextStrategy, resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
+import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { toolCard } from './dsh-go/card.js'
 import { advisorCardView } from './dsh-go/views.js'
-import { buildCoverageSummary } from './evidence-inventory.js'
 import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
 import { clipFinalFindings, gateReviewFindings, isFindingLabel, isNoConcerns, parseReviewFindings } from './review.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
@@ -439,7 +436,7 @@ export function createTool(
         void writeDiag('tool:compat', { sessionId, strategy: config.strategy, phase, missingPhase, missingFocus, compat })
       }
 
-      // 本次逻辑请求的预占句柄：派发（首发 / 去图重试 / 换路重试 / 多批）各一条，
+      // 本次逻辑请求的预占句柄：派发（首发 / 去图重试）各一条，
       // 记完实际用量之后在 finally 里统一结算（B4）。
       let reservations = []
       try {
@@ -459,8 +456,6 @@ export function createTool(
           droppedHumanMessages: snap?.droppedHumanMessages ?? 0,
           missingCallBackfills: snap?.missingCallBackfills ?? 0,
         })
-        const effectiveStrategy = resolveEffectiveContextStrategy('tool', config)
-
         const prepareOutbound = (messages, snap = snapshot, routeCapacity = primaryCapacity) => prepareAdvisorOutbound(messages, {
           channel: 'tool',
           contextMode,
@@ -516,71 +511,17 @@ export function createTool(
           })
         }
 
-        // 受控多批规划（仅在用户显式开启 multiBatchEnabled 且单次放不下必要证据时规划；升级初期默认关闭）。
-        let batchPlan
-        let skippedPlan
-        if (outbound.needsChunking === true && config.multiBatchEnabled === true && effectiveStrategy !== 'economy') {
-          const usedSuccess = runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey)
-          const remainingTurnCalls = Math.max(0, maxInTurn - usedSuccess)
-          const candidatePlan = planMultiBatchReview({
-            sanitizedMessages: outbound.sanitizedMessages,
-            inventory: outbound.inventory,
-            effectiveConversationBytes: outbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
-            maxBatches: config.maxBatchesPerReview ?? 6,
-            maxChunkRetries: config.maxChunkRetries ?? 1,
-            maxOutputTokens: effectiveMaxOutputTokens,
-            phase,
-            advisorMode,
-            note: outbound.note ?? '',
-            slots: outbound.slots,
-            privacyTier: outbound.tier,
-            remainingTurnCalls,
-            budgetCheck: (estTokens, plannedCalls) => {
-              const snapBudget = runtime.budgetSnapshot?.(sessionId)
-              if (snapBudget) {
-                if (snapBudget.limitSessionCalls > 0
-                  && snapBudget.sessionCalls + snapBudget.pendingSessionCalls + plannedCalls > snapBudget.limitSessionCalls) {
-                  return { allowed: false, reason: 'session_call_budget_exceeded', scope: 'session' }
-                }
-                if (snapBudget.limitDayCalls > 0
-                  && snapBudget.dayCalls + snapBudget.pendingDayCalls + plannedCalls > snapBudget.limitDayCalls) {
-                  return { allowed: false, reason: 'daily_call_budget_exceeded', scope: 'day' }
-                }
-              }
-              return runtime.budgetCheck?.(sessionId, { pendingTokens: estTokens }) ?? { allowed: true }
-            },
-          })
-          if (candidatePlan.feasible === true) {
-            batchPlan = candidatePlan
-          } else {
-            skippedPlan = candidatePlan
-          }
-        } else if (outbound.needsChunking) {
-          skippedPlan = { reason: config.multiBatchEnabled ? 'disabled_by_strategy' : 'disabled_by_config' }
-        }
-        const effectiveOutbound = skippedPlan
-          ? {
-            ...outbound,
-            coverage: buildCoverageSummary({
-              ...outbound.coverageInput,
-              batchSkipReason: skippedPlan.reason ?? 'planning_failed',
-              plannedBatches: skippedPlan.plannedBatches,
-              maxBatches: skippedPlan.maxBatches,
-            }),
-          }
-          : outbound
-        const { trim, images, payloadText } = effectiveOutbound
+        // 单包路径：多批分段审阅已移除，超出单包预算时如实裁剪并报告覆盖率缺口。
+        const { trim, images, payloadText } = outbound
 
         // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗，
         // 已用 + 预估达到限额就停发。真正的占用在派发前由预占原子完成，
         // 所以这里只负责「别为了必然越线的调用去打扰用户确认」。
         const budget = runtime.budgetCheck?.(sessionId, {
-          pendingTokens: batchPlan
-            ? batchPlan.estimatedTotalTokens
-            : estimateReservationTokens({
-              bytes: Buffer.byteLength(payloadText, 'utf8'),
-              maxTokens: effectiveMaxOutputTokens,
-            }),
+          pendingTokens: estimateReservationTokens({
+            bytes: Buffer.byteLength(payloadText, 'utf8'),
+            maxTokens: effectiveMaxOutputTokens,
+          }),
         }) ?? { allowed: true }
         if (budget.allowed !== true) {
           runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
@@ -590,8 +531,8 @@ export function createTool(
             proactive: false,
             channel: 'tool',
             dispatched: false,
-            coverage: effectiveOutbound.coverage,
-            ...(effectiveOutbound.inputTruncation === undefined ? {} : { inputTruncation: effectiveOutbound.inputTruncation }),
+            coverage: outbound.coverage,
+            ...(outbound.inputTruncation === undefined ? {} : { inputTruncation: outbound.inputTruncation }),
             ...baseMeta,
           })
           void writeDiag('budget:blocked', { sessionId, route, reason: budget.reason, scope: budget.scope })
@@ -612,30 +553,22 @@ export function createTool(
           images: images.length,
           bytes: Buffer.byteLength(payloadText, 'utf8'),
           toolResults: conversation.toolResultCount,
-          privacyTier: effectiveOutbound.tier ?? 'full',
-          imagesDropped: effectiveOutbound.imagesDropped ?? 0,
-          clippedMessages: effectiveOutbound.clippedMessages ?? 0,
-          compactedMessages: effectiveOutbound.compactedMessages ?? 0,
-          omittedMessages: effectiveOutbound.omittedMessages ?? 0,
-          coverageStatus: effectiveOutbound.coverage?.status,
+          privacyTier: outbound.tier ?? 'full',
+          imagesDropped: outbound.imagesDropped ?? 0,
+          clippedMessages: outbound.clippedMessages ?? 0,
+          compactedMessages: outbound.compactedMessages ?? 0,
+          omittedMessages: outbound.omittedMessages ?? 0,
+          coverageStatus: outbound.coverage?.status,
         })
 
-        if (config.confirmBeforeSend || batchPlan?.feasible === true) runtime.notePrompt(turnKey)
+        if (config.confirmBeforeSend === true) runtime.notePrompt(turnKey)
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
-        const warnHighCost = batchPlan?.worstCaseDispatches >= 10
-          && !(config.budgetMaxCallsPerSession > 0 || config.budgetMaxCallsPerDay > 0)
-        const batchConfirmNotice = batchPlan
-          ? (warnHighCost ? `【高调用成本】本次确认含重试，最坏物理派发 ${batchPlan.worstCaseDispatches} 次，未设置会话或每日调用次数上限。\n` : '')
-            + `多批审阅计划预计用量：约 ${batchPlan.estimatedTotalTokens} tokens（按计划调用估算）。`
-            + (batchPlan.sharedDraft ? `助手原稿 ${batchPlan.sharedDraft.evidenceId} 随每批发送，综合时仅在有余量时再附一次。` : '')
-          : ''
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: readSessionConfig, route: sessionRoute, mainModel: exec.modelSelection,
-          reviewProfile, advisorMode, outbound: effectiveOutbound, batchPlan, maxOutputTokens: effectiveMaxOutputTokens,
+          reviewProfile, advisorMode, outbound, maxOutputTokens: effectiveMaxOutputTokens,
           signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,
-          confirmNotice: batchConfirmNotice,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与请求超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
@@ -651,25 +584,7 @@ export function createTool(
           settleReservation: handle => { runtime.settleDispatch?.(handle) },
           rebuild: async activeSignal => {
             const fresh = await loadSnapshot(agent.session, activeSignal, config.maxEvents)
-            const freshOutbound = prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
-            if (!batchPlan || freshOutbound.blocked) return freshOutbound
-            const freshPlan = planMultiBatchReview({
-              sanitizedMessages: freshOutbound.sanitizedMessages,
-              inventory: freshOutbound.inventory,
-              effectiveConversationBytes: freshOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
-              maxBatches: config.maxBatchesPerReview ?? 6,
-              maxChunkRetries: config.maxChunkRetries ?? 1,
-              maxOutputTokens: effectiveMaxOutputTokens,
-              phase,
-              advisorMode,
-              note: freshOutbound.note ?? '',
-              slots: freshOutbound.slots,
-              privacyTier: freshOutbound.tier,
-              // 初次规划可能因预算保留普通分块；确认后只复建获批的方案，仍逐包校验指纹。
-              allowSharedDraft: !!batchPlan.sharedDraft,
-              remainingTurnCalls: Math.max(0, maxInTurn - (runtime.successCountOf?.(turnKey) ?? runtime.requestCountOf(turnKey))),
-            })
-            return { ...freshOutbound, batchPlan: freshPlan.feasible === true ? freshPlan : undefined }
+            return prepareOutbound(buildConversation(fresh.events).messages, fresh, primaryCapacity)
           },
         })
         if (!prepared.request) {
@@ -698,7 +613,7 @@ export function createTool(
         if (beforeRequest) return buildResult(beforeRequest.status, { reason: beforeRequest.reason, route })
         if (runtime.inFlight >= config.maxConcurrentPerProfile) return buildResult('busy', { route })
         runtime.noteRequest(turnKey)
-        // 饱和、取消或准备路由失败均未派发；分块、综合和换路共享同一个逻辑派发点。
+        // 饱和、取消或准备路由失败均未派发；首发与去图重试共享同一个逻辑派发点。
         let dispatchTracked = false
         let nudgeFollowed = false
         const onPhysicalDispatch = () => {
@@ -720,81 +635,10 @@ export function createTool(
         })
         let response
         let superseded = false
-        let batchOutcome
         try {
-          // 仅在多批计划可行且用户未改稿时走分批执行（改稿一律视为单一批准版本，绝不借分块恢复用户删去的内容）。
-          if (batchPlan && prepared.request.edited !== true) {
-            batchOutcome = await executeMultiBatchReview({
-              plan: batchPlan,
-              inventory: effectiveOutbound.inventory,
-              sanitizedMessages: effectiveOutbound.sanitizedMessages,
-              effectiveConversationBytes: effectiveOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes,
-              phase,
-              advisorMode,
-              note: effectiveOutbound.note ?? '',
-              slots: effectiveOutbound.slots,
-              privacyTier: effectiveOutbound.tier,
-              maxOutputTokens: effectiveMaxOutputTokens,
-              secretPolicy: config.secretPolicy,
-              redactBeforeSend: config.redactBeforeSend,
-              signal: requestWindow.signal,
-              guardCheck: guard.check,
-              dispatchBatch: async (batchPayloadText, meta) => {
-                // 分块与综合请求各自独立，不附带 replanForRoute。
-                const batchRes = await requestAdvisor(ctx, {
-                  ...prepared.request,
-                  onPhysicalDispatch,
-                  payloadText: batchPayloadText,
-                  images: meta.kind === 'chunk' && meta.batchIndex === 0 ? prepared.request.images : Object.freeze([]),
-                  signal: requestWindow.signal,
-                })
-                const batchHandles = batchRes.reservations ?? []
-                if (meta.kind === 'chunk' && batchRes.dispatched === true) {
-                  runtime.recordAdvisorCall?.(sessionId, {
-                    status: batchRes.status,
-                    physicalOnly: true,
-                    route,
-                    proactive: false,
-                    channel: 'tool',
-                    dispatched: true,
-                    payloadBytes: batchRes.payloadBytes,
-                    ...batchRes.usage === undefined ? {} : { usage: sanitizeUsage(batchRes.usage) },
-                    ...baseMeta,
-                  })
-                }
-                // 逐批先记账后立即结算该批预占，避免单并发上限自锁且让后续批次实时看到已耗额度。
-                if (meta.kind === 'chunk') {
-                  runtime.settleDispatches?.(batchHandles)
-                } else {
-                  reservations.push(...batchHandles)
-                }
-                return batchRes
-              },
-              parseBatchOutput: text => parseAdvisorOutput(text, parseOptions),
-              parseSynthesisOutput: parseForDelivery,
-            })
-            superseded = guard.signal.aborted
-            if (batchOutcome.status === 'ok') {
-              response = {
-                ...batchOutcome.response,
-                dispatched: batchOutcome.totalDispatches > 0,
-              }
-            } else {
-              response = {
-                status: batchOutcome.status,
-                reason: batchOutcome.reason,
-                failureKind: batchOutcome.failureKind,
-                failureText: batchOutcome.failureText,
-                dispatched: batchOutcome.totalDispatches > 0,
-                payloadBytes: batchOutcome.totalPayloadBytes,
-                usage: batchOutcome.usage,
-              }
-            }
-          } else {
-            response = await requestAdvisor(ctx, { ...prepared.request, onPhysicalDispatch, signal: requestWindow.signal })
-            reservations = response.reservations ?? []
-            superseded = guard.signal.aborted
-          }
+          response = await requestAdvisor(ctx, { ...prepared.request, onPhysicalDispatch, signal: requestWindow.signal })
+          reservations = response.reservations ?? []
+          superseded = guard.signal.aborted
           if (!superseded && requestWindow.signal.aborted) {
             // 保留流中止前已收集的 usage / fallbackUsed / observation / payloadBytes，不整对象覆写。
             response = {
@@ -817,16 +661,9 @@ export function createTool(
         const effectiveProvider = sessionRoute.provider
         const resolvedMaxOutputTokens = effectiveReq.maxTokens ?? effectiveMaxOutputTokens
         const resolvedMaxOutputTokensSource = effectiveReq.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
-        // 多批模式下各 chunk 已独立记过单次账，最终记录只计入综合那一次的物理派发与用量，绝不双计 token。
-        const recordDispatched = batchOutcome !== undefined
-          ? batchOutcome.synthesisDispatch?.dispatched === true
-          : response.dispatched === true
-        const recordPayloadBytes = batchOutcome !== undefined
-          ? batchOutcome.synthesisDispatch?.payloadBytes
-          : response.payloadBytes
-        const recordRawUsage = batchOutcome !== undefined
-          ? batchOutcome.synthesisDispatch?.usage
-          : response.usage
+        const recordDispatched = response.dispatched === true
+        const recordPayloadBytes = response.payloadBytes
+        const recordRawUsage = response.usage
         const sanitizedRecordUsage = recordRawUsage === undefined ? undefined : sanitizeUsage(recordRawUsage)
         const callMeta = {
           ...baseMeta,
@@ -903,7 +740,7 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: response.failureKind,
-            coverage: effectiveReq.coverage ?? effectiveOutbound.coverage,
+            coverage: effectiveReq.coverage ?? outbound.coverage,
             ...(effectiveReq.payloadTruncated === true && effectiveReq.inputTruncation !== undefined
               ? { inputTruncation: effectiveReq.inputTruncation }
               : {}),
@@ -939,7 +776,7 @@ export function createTool(
           void writeDiag('route_observation', { route: effectiveRoute, observation: response.observation })
         }
 
-        const parsed = batchOutcome?.parsed ?? parseForDelivery(response.text, response)
+        const parsed = parseForDelivery(response.text, response)
         if (!parsed.ok) {
           const invalidDiagnostics = buildOutputDiagnostics({
             provider: effectiveProvider,
@@ -957,7 +794,7 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: 'unparsable_output',
-            coverage: effectiveReq.coverage ?? effectiveOutbound.coverage,
+            coverage: effectiveReq.coverage ?? outbound.coverage,
             ...(effectiveReq.payloadTruncated === true && effectiveReq.inputTruncation !== undefined
               ? { inputTruncation: effectiveReq.inputTruncation }
               : {}),
@@ -981,18 +818,8 @@ export function createTool(
           })
         }
 
-        const finalCoverage = batchOutcome?.batchSummary !== undefined
-          ? buildCoverageSummary({
-            inventory: effectiveOutbound.inventory,
-            strategy: effectiveStrategy,
-            tierRestricted: effectiveOutbound.tier === 'summary' && effectiveOutbound.tierDroppedMessages > 0,
-            imagesMissing: effectiveReq.imagesMissing === true || response.imagesOmitted === true,
-            batchSummary: batchOutcome.batchSummary,
-          })
-          : Object.freeze({ ...effectiveReq.coverage, totalDispatches: response.totalDispatches ?? 1 })
-        const effectivePayloadTruncated = batchOutcome?.batchSummary !== undefined
-          ? (batchOutcome.coverageCheck?.complete !== true)
-          : effectiveReq.payloadTruncated
+        const finalCoverage = Object.freeze({ ...effectiveReq.coverage, totalDispatches: response.totalDispatches ?? 1 })
+        const effectivePayloadTruncated = effectiveReq.payloadTruncated
         const requestForPartial = {
           ...effectiveReq,
           coverage: finalCoverage,
@@ -1050,7 +877,7 @@ export function createTool(
             coverage: snapshotCoverage,
             phase,
             protocol,
-            scope: effectiveOutbound.tier ?? 'full',
+            scope: outbound.tier ?? 'full',
             limited: prepared.request.edited === true,
             noticeOnly,
           })

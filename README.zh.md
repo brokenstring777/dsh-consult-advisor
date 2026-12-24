@@ -28,7 +28,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 
 > 装完在 **插件** 页启用，然后**在需要顾问的对话里**打开输入框底部「顾问」胶囊，选择本对话的顾问模型，再打开本对话开关（默认会诊 `breakthrough`，可改节点把关 `minimax` 或定时巡检 `proactive`）。选模型不会自动开启；未选模型时开关只提示先选模型。每个新对话默认关闭且无模型，不继承其他对话或全局配置。请选择与主模型不同的模型路由，同一路由会自动跳过、不调用顾问，界面会即时警示。
 >
-> **启用前先看外发方式**：新装按安装补丁默认**静默外发**，常规工具、定时巡检与收尾复核会直接发送对话，不逐次确认。需要每次预览，请在配置文件（或 DSH Go 原生表单）把 `confirmBeforeSend` 设为 `true`；显式独立复核（`/advisor audit`）与可行的多批工具计划始终强制确认。
+> **启用前先看外发方式**：`confirmBeforeSend` 代码默认与安装补丁均为 `false`，新装默认**静默脱敏外发**：常规工具、定时巡检与收尾复核会直接脱敏发送当前对话，不逐次确认。需要每次预览，可在桌面设置页把「外发前确认」打开（或配置文件设 `confirmBeforeSend: true`）；显式独立复核（`/advisor audit`）无论开关如何始终强制确认。
 > 直达：[Discover 插件市场](#方式三discover-插件市场) · [三档协作模式](#三档协作模式) · [三条入口：全局设置与本对话配置](#三条入口全局设置与本对话配置) · [显式独立复核](#显式独立复核advisor-audit) · [卡住提醒与观察术语](#卡住提醒与观察术语) · [核心特性](#核心特性) · [DSH Go 手机端](#dsh-go-手机端) · [数据与隐私](#数据与隐私) · [配置参考](#配置参考) · [设计文档](docs/DESIGN.zh.md) · [路线图](docs/ROADMAP.zh.md)
 
 ## 适用场景与快速定位
@@ -144,11 +144,9 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 > 此外，DSH 仍在持续迭代，后续 `agent/turn-stopping` 时机或客户端对话契约是否调整尚未可知，
 > 宿主升级后建议重跑 `node evaluation/probe-final-review.mjs` 复核。
 
-### 受控多批工具复核
+### 多批分段审阅已移除（0.15.0 PR 3）
 
-多批证据复核只作用于主动 `tool` 通道。将 `multiBatchEnabled=true` 后，当单包预算装不下必要证据时，规划器才会拆分发送；`maxBatchesPerReview` 限制证据分块数为 1–16（默认 `6`），`maxChunkRetries` 限制每个失败证据分块的补发次数为 0–3（默认 `1`）。证据分块之后还会有一次综合调用，因此确认预览同时列出逻辑调用数与最坏物理派发数（按 `batchCount * (1 + maxChunkRetries) + 1` 计算；`fallbackRoute` 已于 0.15.0 移除，不再因备用路由放大）。
-
-只要形成可行的多批计划，即使 `confirmBeforeSend=false` 也必须先对整份计划确认一次。确认绑定精确的分块正文与边界、`planVersion`、计划调用与重试/最坏派发上限、图片与截断标志，并由守卫校验路由与设置指纹；内容、分块边界、批次数、路由或相关设置变化都会使原批准失效。明确拒绝、未回答、超时或宿主没有确认入口时，结果会以可见终态结束且零派发。普通单包工具调用仍遵循原确认开关。自动收尾复核与 proactive 不继承此开关，始终单包并沿用既有裁剪/覆盖率报告；任一分块失败或综合输出被截断时，覆盖率保持 partial，完整覆盖基线不推进。
+`multiBatchEnabled`、`maxBatchesPerReview`、`maxChunkRetries` 三键与 `src/chunk-planner.js`、`src/batch-review.js` 已一并移除；工具通道只走单包路径：保留单包动态预算、O2 预算优先保真、覆盖率摘要、输入截断提示与历史日志解析兼容。超出单包预算时如实裁剪并在 `coverage` / `partialReasons` 中报告缺口，不再拆批或做综合调用。旧 `cordis.patch.yml` 若仍残留这些键，归一化时静默忽略、不报错也不产生行为。收尾复核与 proactive 始终单包。
 
 ## 核心特性
 
@@ -217,7 +215,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 |---|---|---|
 | `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱、长编号 |
 | `secretPolicy` | `mask` | 命中高置信凭据时打码；`block` 则整次拦截 |
-| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次常规外发前都要确认预览；关闭后普通单包外发静默进行（`fallbackRoute` 已于 0.15.0 移除，不再有备用路由整包重试）。当前精简 Web 设置页只保留四项全局高级配置，其中「外发前确认」开关显示并设置当前模式，不再在启用决策点或隐私区重复展示；DSH Go 原生表单已隐藏旧全局键。无论此开关如何，**显式独立复核（`/advisor audit`）与可行的多批工具计划都强制确认**：前者逐次展示整包预览，后者对整份计划确认一次；改配置或升级后以实际 profile 为准 |
+| `confirmBeforeSend` | `false`（代码默认与安装补丁一致） | `true` 时每次常规外发前都确认预览；关闭后普通单包外发静默脱敏进行。桌面设置页四项全局高级配置之一，其中「外发前确认」开关显示并设置当前模式；DSH Go 原生表单已隐藏旧全局键。无论此开关如何，**显式独立复核（`/advisor audit`）始终强制确认**：逐次展示整包预览；改配置或升级后以实际 profile 为准 |
 | `maxConversationBytes` | `120000`（`tool`、`audit` 与 `finalReview` 可自适应） | 省略且窗口可验证时（经 `resolveModelInfo` / 目录 / `modelContextWindow`），`tool`、显式 `audit` 与 `finalReview` 最高扩至 `320000` 字节；`proactive` 与未知窗口沿用 `120000`；显式配置（含 `120000`）始终作为上限。系统策略、附注、槽位与图片块另计。 |
 
 细节见 [安全策略](docs/SECURITY.zh.md)（[English](.github/SECURITY.md)）。
@@ -244,7 +242,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `pilotPreset` | 否（patch） | 试点 preset；空串表示不筛选 |
 | `maxConversationBytes` / `maxOutputTokens` / `maxEvents` / `maxFocusCodePoints` | 否（patch） | 转录字节预算（默认 `120000`，省略且窗口可验证时 `tool`、显式 `audit` 与 `finalReview` 最高扩至 `320000`，`proactive` 与未知窗口沿用 `120000`，显式配置含 `120000` 始终作为上限） / 输出控制：**未显式配置 `maxOutputTokens` 时插件不下发 `maxTokens`、不做声明上限上探、不做硬顶回退**；`maxTokens` 未定义时预算预占按 `ceil(输入字节/3)+4096` 保守输出预留计算（不是下发上限，不按 0），结束后按真实 usage 结算；宿主 `prepareCall` 可能填入模型默认 `maxTokens`，插件把宿主实际生效值 `hostMaxTokens` 与 `hostMaxTokensSource` 写入诊断、决策日志与 last dispatch（含 proactive 截断），因此界面与文档不宣称“无上限”。**显式配置 `maxOutputTokens` 时原样下发并记录来源；显式值可能低于模型默认或导致思考过程占满额度而截断，由用户自行承担，插件不再动态上探或代改。** 本地正文上限 `maxResponseBytes` 默认 `32768` 保持不变 / 本地事件窗口上限（默认 `4000`） / `focus` 提问码点上限（默认 `2048`，范围 `256–8192`，超限显式拒发并回报精确码点数与超出量；**隐私提示**：`focus` 在 `privacyTier=summary` 下同样会外发，调大上限会放大自由文本外发面，最小化场景建议保持默认） |
 | `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security`。**实际来源**：安装补丁不写死 `contextMode`；工具通道与收尾复核按 `args.context` → 显式配置的 `contextMode` → `breakthrough` 策略下 `compact` → 否则 `full`；定时巡检在未显式配置时固定 `compact` |
-| `confirmBeforeSend` | 是 | 常规单包通道逐次确认预览（精简 Web 设置页保留静态说明：开启时先展示预览卡，关闭后静默发送，独立复核与多批计划仍强制确认）。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。**tool 多批计划即使该开关为 `false` 也必须先做一次整计划确认**；预览覆盖每个证据分块、综合调用、重试上限与最坏物理派发次数（`fallbackRoute` 已于 0.15.0 移除）。自动收尾复核 / proactive 不继承 tool 分批，始终单包。**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
+| `confirmBeforeSend` | 是 | 常规单包通道确认预览（桌面设置页四项全局高级配置之一：开启时先展示预览卡，关闭后静默脱敏发送；独立复核始终强制确认）。**实际来源**：代码归一化默认 `false`，安装补丁（`cordis.patch.yml`）同为 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。新装默认静默脱敏外发；**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
 | `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 是（高级选项） | 会话内 / 每日的顾问 token 上限，`0` 或留空 = 不限（只在单个 DSH 进程内协调；已真实派发的已知 token 计入）；Web 设置页放在「高级选项」 |
@@ -299,8 +297,8 @@ npm run build:client
 
 ## 0.13.0 瘦身与界面收口（历史实施记录）
 
-- **配置面 O6**：公开活跃配置从 71 个历史键收敛为 **28 项**（主区 16 / 高级折叠 9 / 仅文档部署 3）。其余 43 项仍保留在 `DEFAULTS` 中兼容读取，不在公开界面出现。详见 [配置分档](docs/CONFIG-TIERS.zh.md)。
-- **设置页（历史记录，0.15.0 已精简）**：0.13.0 曾把常用项与高级项全部放在设置页；0.15.0 仅保留外发前确认、脱敏、隐私档位、决策日志四项全局高级配置，其余日常选择移至本对话胶囊。`confirmBeforeSend` 代码默认仍为 `true`、安装补丁新装默认 `false`；显式审计与可行多批计划始终确认。
+- **配置面 O6**：公开活跃配置 **27 项**（主区 16 / 高级 8 / 仅文档部署 3）；PR 3 清理后 `DEFAULTS` 共 **61 键**，其中 **34 键**为历史兼容读取、不出现在公开界面。详见 [配置分档](docs/CONFIG-TIERS.zh.md)。
+- **设置页（历史记录，0.15.0 已精简）**：0.13.0 曾把常用项与高级项全部放在设置页；0.15.0 仅保留外发前确认、脱敏、隐私档位、决策日志四项全局高级配置，其余日常选择移至本对话胶囊；`enabled` / `strategy` / `finalReview` 已隐藏，由胶囊、DSH Go 面板或 `/advisor` 按对话控制。`confirmBeforeSend` 代码默认与安装补丁一致为 `false`（常规单包默认静默脱敏外发）；显式独立复核（`/advisor audit`）始终强制确认。
 - **会话级覆盖**：在对话输入框「顾问」胶囊顶部新增「本对话」：
   - 本对话启停：`/advisor session on | off | inherit`
   - 本对话策略：`/advisor session strategy minimax | breakthrough | proactive | inherit`
@@ -308,5 +306,5 @@ npm run build:client
   - 全部恢复跟随全局：`/advisor session reset`；查看来源：`/advisor status`（Session scope 行逐字段标明 session/global）
   - 优先级：逐字段 **会话覆盖 > 全局**；未覆盖字段实时跟随全局。会话覆盖写入当前会话日志的标准 `command/run` 事件，并通过只读投影 `consultAdvisorSession` 回灌与展示；宿主不支持投影时仅本次运行有效，不污染全局。旧 `/advisor <provider>/<model>` 只在本会话固定模型并开启本会话，不再改写全局开关；`/advisor on|off` 仍是显式全局开关。
 - **观察兼容**：带会话覆盖的回合（含会话级关闭的回合）在决策日志回合摘要中标记 `sessionScope:true`，`observe-nudges` 主队列排除它们并单列计数，不计入预注册跟随率分母；无覆盖时行为与旧版一致。
-- **D7**：改进轮次 `refinement` 已删除，旧 `refineEnabled` / `refineThreshold` / `maxRefinements` 仅兼容保留、不再产生行为；`multiBatch` 继续冻结默认关闭。
+- **D7 / PR 3**：改进轮次 `refinement` 已删除；`multiBatch` 分段审阅已整体移除（源码、测试、配置键均不再保留）。共移除 9 个废弃/退役键：`multiBatchEnabled`、`maxBatchesPerReview`、`maxChunkRetries`、`refineEnabled`、`refineThreshold`、`maxRefinements`、`maxInputTokens`、`auditDepth`、`auditTemplate`；旧配置携带时静默忽略、不报错不产生行为，`auditDepth`/`auditTemplate` 固定为常量 `blind`/`general`。
 - **D3**：中文文档为权威；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览。

@@ -285,7 +285,6 @@ export function renderAdvisorStatus(state, isDefault = true) {
     } else {
       lines.push('  - maxOutputTokens: not explicitly configured; plugin does not send maxTokens; host prepareCall decides the effective value (reported as hostMaxOut after dispatch, not an unlimited claim)')
     }
-    lines.push(`  - maxInputTokens: configured=${state.maxInputTokens ?? 'default'}; legacy field ignored for capacity and output-budget clamping`)
     lines.push(`  - maxResponseBytes: configured=${Number.isSafeInteger(state.maxResponseBytes) && state.maxResponseBytes > 0 ? `${state.maxResponseBytes}B` : 'default (32768B)'} (local response text limit, unchanged and independent of provider maxTokens)`)
     lines.push(`  - maxConversationBytes: ${state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' ? `configured=${state.maxConversationBytes}B (explicit hard cap); dynamicTarget=up to 320000B when the model window is verified${routeCapacity ? ` (declared window ${routeCapacity.contextWindow})` : ' (window unverified here, stays 120000B)'}; binding=${state.maxConversationBytesExplicit ? 'conversation_bytes' : 'model_window'}; remove maxConversationBytes to enable adaptive up to 320KB` : `configured=${state.maxConversationBytes ?? 'default'}B (implicit adaptive default, up to 320000B with verified window; no legacy cap to remove)`}`)
     lines.push(`  - maxEvents: configured=${state.maxEvents ?? 'default'}${state.maxEventsExplicit === true ? ` (explicit legacy window; default=${4000}; binding=event_window; remove maxEvents to use the default 4000)` : ' (default/implicit; no explicit legacy cap to remove)'}`)
@@ -480,15 +479,13 @@ export function createAdvisorCommand(io) {
         finalReviewProactiveFallback: strategyForSession === 'proactive' ? global.finalReviewProactiveFallback === true : false,
         auditPolicy: global.auditPolicy,
         auditFamilyPolicy: global.auditFamilyPolicy,
-        auditDepth: global.auditDepth,
-        auditTemplate: global.auditTemplate,
+        auditDepth: 'blind',
+        auditTemplate: 'general',
         strictPhaseContract: global.strictPhaseContract,
         reasoningEffort: reasoningEffortForSession,
         modelContextWindow: global.modelContextWindow,
         maxOutputTokens: global.maxOutputTokens,
         maxOutputTokensExplicit: global.maxOutputTokensExplicit,
-        maxInputTokens: global.maxInputTokens,
-        maxInputTokensExplicit: global.maxInputTokensExplicit,
         maxConversationBytes: global.maxConversationBytes,
         maxConversationBytesExplicit: global.maxConversationBytesExplicit,
         maxResponseBytes: global.maxResponseBytes,

@@ -51,3 +51,27 @@ export function normalizeUsage(usage) {
     totalFromProvider,
   }
 }
+
+/**
+ * 合并多次物理派发的用量统计（保留缺数语义：若所有派发都缺 usage 则返回 undefined）。
+ * @param {Array<{usage?: object}>} dispatches 物理派发记录。
+ * @returns {object|undefined} 汇总用量。
+ */
+export function sumDispatchUsage(dispatches) {
+  const fields = ['inputTokens', 'outputTokens', 'totalTokens', 'reasoningTokens', 'cacheReadTokens', 'cacheWriteTokens']
+  const totals = {}
+  let sawAny = false
+  for (const entry of dispatches) {
+    const usage = entry?.usage
+    const normalized = normalizeUsage(usage)
+    if (!normalized) continue
+    for (const field of fields) {
+      const value = field === 'totalTokens' ? normalized.totalTokens : usage[field]
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        totals[field] = (totals[field] ?? 0) + value
+        sawAny = true
+      }
+    }
+  }
+  return sawAny ? totals : undefined
+}

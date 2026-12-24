@@ -305,7 +305,7 @@ function formatInputTruncationDetail(info) {
     parts.push(`transcript ${before}B -> ${after}B${pct > 0 ? ` (~${pct}% trimmed)` : ''}${budgetPart}`)
   }
   if (parts.length === 0) return ''
-  return ` — details: ${parts.join('; ')}. Note: single-item limits borrow unused budget; raise maxConversationBytes or enable tool multiBatchEnabled to cover larger evidence.`
+  return ` — details: ${parts.join('; ')}. Note: single-item limits borrow unused budget; raise maxConversationBytes to cover larger evidence.`
 }
 
 /**

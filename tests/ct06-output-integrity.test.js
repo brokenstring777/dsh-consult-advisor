@@ -14,7 +14,6 @@ import {
 import { createAuditState } from '../src/advisor-state.js'
 import { createAuditHook } from '../src/audit.js'
 import { parseAuditOpinion } from '../src/audit-protocol.js'
-import { buildSynthesisPackage, executeMultiBatchReview } from '../src/batch-review.js'
 import { normalizeConfig } from '../src/config.js'
 import {
   resolveEffectiveMaxOutputTokensWithMeta,
@@ -1049,6 +1048,7 @@ test('CT-06 审查 P1-7 新口径: 小声明或不显式时不下发 maxTokens�
   assert.equal(rModelCap.clampedBy, 'none')
 
   const tinyInputCfg = normalized({ maxInputTokens: 100 })
+  assert.equal(Object.hasOwn(tinyInputCfg, 'maxInputTokens'), false, '已移除的旧 maxInputTokens 键应静默忽略')
   const rBoth = resolveEffectiveMaxOutputTokensWithMeta({ config: tinyInputCfg, routeCapacity: tinyModelCap, channel: 'tool' })
   assert.equal(rBoth.maxTokens, undefined)
   const explicitTiny = normalized({ maxInputTokens: 100, maxOutputTokens: 100 })
@@ -1056,7 +1056,7 @@ test('CT-06 审查 P1-7 新口径: 小声明或不显式时不下发 maxTokens�
   assert.equal(rExplicit.maxTokens, 100, '显式 100 原样尊重，不设 256 地板')
 })
 
-test('CT-06 审查 P2 组合回归: finish.reason=null 防崩溃、probe 拒残缺、卡片合并组合原因、诊断白名单、多批完整透传与 review NO_CONCERNS 零字节', async () => {
+test('CT-06 审查 P2 组合回归: finish.reason=null 防崩溃、probe 拒残缺、卡片合并组合原因、诊断白名单与 review NO_CONCERNS 零字节', async () => {
   // 1) finish.reason = null 不抛 TypeError
   const { ctx: nullReasonCtx } = makeStreamCtx(async function* () {
     yield { type: 'text-delta', index: 0, text: 'Some text' }
@@ -1114,65 +1114,4 @@ test('CT-06 审查 P2 组合回归: finish.reason=null 防崩溃、probe 拒残�
   assert.equal(silentRev.markerBytes, 0)
   assert.equal(silentRev.outputBytesBefore, Buffer.byteLength('NO_CONCERNS', 'utf8'))
 
-  // 6) 多批不同残缺原因全部保留，综合输入标分块不完整，且聚合完整性不报 complete/complete 自相矛盾
-  const synthPkg = buildSynthesisPackage({
-    plan: { planVersion: 'p1', plannedBatches: 2, taskMessages: [] },
-    batchOutputs: [
-      { batchIndex: 0, chunks: [{ itemId: 'E1', field: 'content', chunkIndex: 0, chunkCount: 2 }], text: 'finding 1', truncated: false, incompleteOutput: true, outputIncompleteReason: 'provider_error' },
-      { batchIndex: 1, chunks: [{ itemId: 'E1', field: 'content', chunkIndex: 1, chunkCount: 2 }], text: 'finding 2', truncated: false, incompleteOutput: true, outputIncompleteReason: 'no_terminal_state' },
-    ],
-    missingRefs: [],
-    phase: 'final',
-    advisorMode: 'tool',
-    maxOutputTokens: 4096,
-    effectiveConversationBytes: 60_000,
-  })
-  assert.ok(synthPkg.payloadText.includes('provider_error'), '综合请求应向综合模型标注分块不完整原因')
-  assert.ok(synthPkg.payloadText.includes('no_terminal_state'))
-
-  const rawText = 'hello world'
-  const hash = (await import('node:crypto')).createHash('sha256').update(rawText, 'utf8').digest('hex')
-  const chunkMeta = { itemId: 'E1', field: 'content', chunkIndex: 0, chunkCount: 2, byteStart: 0, byteEnd: Buffer.byteLength(rawText, 'utf8'), hash }
-  const chunkMeta2 = { itemId: 'E2', field: 'content', chunkIndex: 0, chunkCount: 1, byteStart: 0, byteEnd: Buffer.byteLength(rawText, 'utf8'), hash }
-  const mbRes = await executeMultiBatchReview({
-    plan: {
-      planVersion: 'p2',
-      plannedBatches: 2,
-      plannedCalls: 3,
-      maxRetries: 0,
-      taskMessages: [],
-      batches: [
-        { batchIndex: 0, batchCount: 2, payloadText: 'b0', payloadBytes: 2, chunks: [chunkMeta] },
-        { batchIndex: 1, batchCount: 2, payloadText: 'b1', payloadBytes: 2, chunks: [chunkMeta2] },
-      ],
-    },
-    inventory: {
-      items: [
-        { id: 'E1', index: 0, required: true, field: 'content' },
-        { id: 'E2', index: 1, required: true, field: 'content' },
-      ],
-    },
-    sanitizedMessages: [{ role: 'tool', content: rawText }, { role: 'tool', content: rawText }],
-    effectiveConversationBytes: 60_000,
-    phase: 'final',
-    advisorMode: 'tool',
-    maxOutputTokens: 4096,
-    async dispatchBatch(_payload, meta) {
-      if (meta.kind === 'chunk' && meta.batchIndex === 0) {
-        return { status: 'ok', text: 'b0 partial', dispatched: true, incompleteOutput: true, outputIncompleteReason: 'provider_error', generationIntegrity: 'error', collectionIntegrity: 'partial' }
-      }
-      if (meta.kind === 'chunk' && meta.batchIndex === 1) {
-        return { status: 'ok', text: 'b1 no term', dispatched: true, incompleteOutput: true, outputIncompleteReason: 'no_terminal_state', generationIntegrity: 'unknown', collectionIntegrity: 'partial' }
-      }
-      return { status: 'ok', text: '1. Verdict: issues found.', dispatched: true, generationIntegrity: 'complete', collectionIntegrity: 'complete' }
-    },
-    parseBatchOutput: t => ({ ok: true, text: t, truncated: false }),
-    parseSynthesisOutput: t => ({ ok: true, text: t, truncated: false, verdict: 'issues_found' }),
-  })
-  assert.equal(mbRes.status, 'ok')
-  const mbReasons = partialReasonsOf({}, mbRes.response, mbRes.parsed)
-  assert.ok(mbReasons.includes('provider_error'), `应保留全部批次残缺原因: ${JSON.stringify(mbReasons)}`)
-  assert.ok(mbReasons.includes('no_terminal_state'), `应保留全部批次残缺原因: ${JSON.stringify(mbReasons)}`)
-  assert.notEqual(mbRes.response.generationIntegrity, 'complete', '分块报错时聚合 generationIntegrity 不得报 complete')
-  assert.notEqual(mbRes.response.collectionIntegrity, 'complete', '分块残缺时聚合 collectionIntegrity 不得报 complete')
 })

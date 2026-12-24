@@ -934,6 +934,14 @@ test('O8：纯文本长答（>=200 码点）+ 本对话显式 finalReview=true �
     await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
     assert.equal(env.ctx.calls.length, 2, '同版纯文本答复不得重复二审')
     assert.equal(env.runtime.statsOf(env.session.id).finalReviewCalls, 1)
+    // D2：下一回合（done=0）同一纯文本长答已审过（textOnlyReviewed=true）且无工具工作量：
+    // 收尾复核应上报 skipReason='covered'（这批工作已覆盖），而不是 'no_work'。
+    env.runtime.flushTurnSummary(env.session, { strategy: 'breakthrough' })
+    await env.hook({ agent: env.agent, turn: 2, signal: new AbortController().signal })
+    assert.equal(env.ctx.calls.length, 2, '已审过的纯文本长答不得二审')
+    env.runtime.flushTurnSummary(env.session, { strategy: 'breakthrough' })
+    const coveredTurn = env.records('turn').at(-1)
+    assert.equal(coveredTurn?.skipReason, 'covered', 'finalReview=true + done=0 + hasTextOnlyReply + textOnlyReviewed 且无工具工作量时记 covered')
   } finally { env.cleanup() }
 })
 

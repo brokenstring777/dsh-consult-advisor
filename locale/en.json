@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Advisor",
-    "description": "Turn it on in Settings, pick an advisor model in the composer's model menu, or type /advisor — all three write the same switch. Once on, the main model sends conversation context (subject to byte-budget trimming and compact compression of early read-only output) to the advisor before acting, when stuck, before changing approach, and at turn end.",
+    "description": "Advisor review: off by default per chat and decided per conversation; control the current chat from the composer advisor capsule, the DSH Go panel, or /advisor. Once on, the main model sends conversation context (subject to byte-budget trimming and compact compression of early read-only output) to the advisor before acting, when stuck, before changing approach, and at turn end; regular sends go out silently after redaction by default, and explicit audit (/advisor audit) always requires confirmation.",
     "detail": "docs/DETAIL.md"
   }
 }

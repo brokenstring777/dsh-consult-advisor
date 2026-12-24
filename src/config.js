@@ -27,9 +27,6 @@ export const DEFAULTS = Object.freeze({
   scope: 'all',
   // 仅指定主模型时生效的主模型键列表（每项形如 "provider/model"）。
   mainModels: Object.freeze([]),
-  // 历史兼容字段，仅保留读取；不参与输出预算钳制或模型上下文容量计算。
-  // 实际模型上下文窗口由路由/目录探测或 modelContextWindow 声明，外发对话字节上限由 maxConversationBytes 控制。
-  maxInputTokens: 6000,
   // 基础输出 Token 默认值（未显式配置且命中思考/推理模型或 audit 通道时，会按模型容量自动预留推理空间，避免思考耗尽正文）。
   maxOutputTokens: 4096,
   // 顾问返回正文的本地字节上限（默认 32 KiB，可配范围 4 KiB–128 KiB；减少中文、代码与综合结论被本地硬截）。
@@ -40,19 +37,13 @@ export const DEFAULTS = Object.freeze({
   maxConversationBytes: 120000,
   // 上下文覆盖策略（独立于协作模式与 compact/full）：'economy' 经济 / 'smart' 智能 / 'complete' 完整。
   contextStrategy: 'smart',
-  // 受控多批分块审阅开关：仅作用于主动 tool 通道，默认关闭；收尾复核始终单批。
-  multiBatchEnabled: false,
-  // tool 多批模式下，单次逻辑审阅允许的最大证据分块批数（不含综合调用，范围 1–16，默认 6）。
-  maxBatchesPerReview: 6,
-  // tool 多批模式下，单个失败分块最多补发次数（范围 0–3，默认 1）。
-  maxChunkRetries: 1,
   // focus 提问文本上限（去首尾空白后的 Unicode 码点数，允许范围 256–8192，默认 2048；超限显式拒发并回报精确码点数）。
   maxFocusCodePoints: 2048,
   // 会话事件窗口上限：有界读取最近事件并保留首条人工锚点，减少长会话触发 source_overflow。
   maxEvents: 4000,
-  // 外发前是否弹一次确认预览。MiniMax 只在开启时提示一次；本机保留逐次确认
-  // 作为默认（本机外发闸门），需要完全对齐 MiniMax 行为时设为 false。
-  confirmBeforeSend: true,
+  // 外发前是否弹一次确认预览。新装默认 false：常规单包外发静默脱敏发送；
+  // 用户显式开启后逐次确认；`/advisor audit` 独立复核无论此开关如何都强制确认。
+  confirmBeforeSend: false,
   confirmationTimeoutMs: 900000,
   // MiniMax 默认 5 分钟；工具通道放宽到 10 分钟以免慢路由被误判超时。
   requestTimeoutMs: 600000,
@@ -85,11 +76,6 @@ export const DEFAULTS = Object.freeze({
   // phase / focus 阶段契约：false 兼容旧调用并记录 legacy_default；true 严格拦截缺失项（零外发、不计额度）。
   strictPhaseContract: false,
   requireOwnerSource: true,
-  // 改进轮次（取自 OpenHands Critic 的 iterative refinement）：
-  // 顾问自评完成度低于阈值时，工具结果附跟进提示，并放宽本轮额度允许再咨询。
-  refineEnabled: false,
-  refineThreshold: 0.6,
-  maxRefinements: 3,
   // Adapter contract for the single-dispatch guarantee. Default refuses adapters
   // known to re-dispatch below prepared.stream (antigravity); relax only after
   // verifying that specific adapter end-to-end.
@@ -123,11 +109,8 @@ export const DEFAULTS = Object.freeze({
   // 'off' 关掉这条通道（标记会被拒绝）。'suggest' / 'risk'（建议 / 按风险排队）属后续，
   // 现在写进配置也按 'explicit' 处理——**绝不因为配置里写了就自动外发**。
   auditPolicy: 'explicit',
-  // 深度：首版只有 'blind'（一次盲答 + 主模型对照）。'blind_compare'（A2 核对）属后续，
-  // 现在写进配置也按 'blind' 处理，并在状态里如实说明降级。
-  auditDepth: 'blind',
-  // 领域模板：首版只有 'general'（固定骨架 + 通用检查项）。领域模板属后续。
-  auditTemplate: 'general',
+  // 深度固定为常量 'blind'（一次盲答 + 主模型对照），模板固定为常量 'general'（固定骨架 + 通用检查项）；
+  // 旧配置里的 auditDepth / auditTemplate 键在归一化时静默忽略，不报错也不产生行为。
   // 谱系口径：'prefer_different' 尽量不同模型即可，未核实也照发但如实标「谱系未核实」；
   // 'require_verified_different' 要求可核实的跨谱系——本机拿不到谱系证明，
   // 这种口径下不外发，并让用户选择路由或改回 prefer_different。
@@ -163,8 +146,9 @@ export const DEFAULTS = Object.freeze({
 /**
  * O6 公开配置面：只有这里列出的键是用户可理解的活跃配置。
  *
- * `DEFAULTS` 保留全部 70 个历史键用于兼容读取与冻结守卫，不在公开界面展示；
- * 主区 16 项默认展开，高级 8 项折叠，部署 3 项仅维护者文档说明。
+ * `DEFAULTS` 共 61 个键：27 个活跃配置 + 34 个历史兼容键；
+ * 活跃配置里主区 16 项、高级 8 项、部署 3 项仅维护者文档说明。
+ * 桌面设置页当前只保留四项全局高级配置，其余日常开关在顾问胶囊按对话设置。
  */
 export const CONFIG_GROUPS = Object.freeze({
   main: Object.freeze([
@@ -181,7 +165,7 @@ export const CONFIG_GROUPS = Object.freeze({
   deployment: Object.freeze(['pilotPreset', 'routeTransport', 'routeSandbox']),
 })
 
-/** 27 个活跃配置键（主区 16 + 高级 8 + 仅文档部署 3）。 */
+/** 27 个活跃配置键（主区 16 + 高级 8 + 仅文档部署 3）；其余 34 键为历史兼容。 */
 export const ACTIVE_CONFIG_KEYS = Object.freeze([
   ...CONFIG_GROUPS.main, ...CONFIG_GROUPS.advanced, ...CONFIG_GROUPS.deployment,
 ])
@@ -289,7 +273,6 @@ function bool(value, fallback) {
 // 只信任本模块生成的缺省值。复制后显式写回与缺省同值，也必须按用户显式配置处理。
 const implicitConversationBudgets = new WeakSet()
 const implicitOutputBudgets = new WeakSet()
-const implicitInputBudgets = new WeakSet()
 const implicitEventWindows = new WeakSet()
 
 /**
@@ -355,9 +338,6 @@ export function normalizeConfig(raw) {
   const rawContextStrategy = read('contextStrategy', undefined)
   config.contextStrategyExplicit = rawContextStrategy === 'economy' || rawContextStrategy === 'smart' || rawContextStrategy === 'complete'
   config.contextStrategy = config.contextStrategyExplicit ? rawContextStrategy : DEFAULTS.contextStrategy
-  config.multiBatchEnabled = bool(read('multiBatchEnabled', DEFAULTS.multiBatchEnabled), DEFAULTS.multiBatchEnabled)
-  config.maxBatchesPerReview = Math.min(16, Math.max(1, positiveInt(read('maxBatchesPerReview', DEFAULTS.maxBatchesPerReview), DEFAULTS.maxBatchesPerReview)))
-  config.maxChunkRetries = Math.min(3, nonNegativeInt(read('maxChunkRetries', DEFAULTS.maxChunkRetries), DEFAULTS.maxChunkRetries))
   config.reviewProfile = read('reviewProfile', DEFAULTS.reviewProfile) === 'security' ? 'security' : 'general'
   config.routeContract = read('routeContract', DEFAULTS.routeContract) === 'allow-unverified' ? 'allow-unverified' : 'single-dispatch'
   config.routeTransport = read('routeTransport', DEFAULTS.routeTransport) === 'cli' ? 'cli' : ''
@@ -366,11 +346,6 @@ export function normalizeConfig(raw) {
   // pilotPreset 为空串表示不按 preset 筛选：没有 agent preset 的部署
   // （例如 SDK profile）里所有原生顶层会话都在范围内。
 
-  const rawMaxInputTokens = read('maxInputTokens', undefined)
-  config.maxInputTokensExplicit = rawMaxInputTokens !== undefined
-    && !(rawMaxInputTokens === DEFAULTS.maxInputTokens && implicitInputBudgets.has(source))
-  if (!config.maxInputTokensExplicit) implicitInputBudgets.add(config)
-  config.maxInputTokens = positiveInt(rawMaxInputTokens, DEFAULTS.maxInputTokens)
   const rawMaxOutputTokens = read('maxOutputTokens', undefined)
   const parsedMaxOutputTokens = positiveIntLoose(rawMaxOutputTokens, 0)
   // 显式 0 等价于未指定：不能变成 0 上限，也不能伪装成显式配置的 4096。
@@ -398,10 +373,9 @@ export function normalizeConfig(raw) {
   config.maxConsultationsPerTurn = positiveInt(read('maxConsultationsPerTurn', DEFAULTS.maxConsultationsPerTurn), DEFAULTS.maxConsultationsPerTurn)
   config.breakthroughMaxPerTurn = positiveInt(read('breakthroughMaxPerTurn', DEFAULTS.breakthroughMaxPerTurn), DEFAULTS.breakthroughMaxPerTurn)
   config.strictPhaseContract = bool(read('strictPhaseContract', DEFAULTS.strictPhaseContract), DEFAULTS.strictPhaseContract)
-  // D7：改进轮次已删除；三个旧键保留在 DEFAULTS 以兼容旧配置与冻结守卫，但不再产生行为。
-  config.refineEnabled = false
-  config.refineThreshold = DEFAULTS.refineThreshold
-  config.maxRefinements = DEFAULTS.maxRefinements
+  // 已移除的旧键（multiBatchEnabled / maxBatchesPerReview / maxChunkRetries / refineEnabled /
+  // refineThreshold / maxRefinements / maxInputTokens / auditDepth / auditTemplate）在归一化时静默忽略：
+  // 不读入、不报错、不产生行为，也不出现在归一化结果中。
   config.finalReview = read('finalReview', DEFAULTS.finalReview) === true
   config.finalReviewTimeoutMs = positiveInt(read('finalReviewTimeoutMs', DEFAULTS.finalReviewTimeoutMs), DEFAULTS.finalReviewTimeoutMs)
   config.finalReviewMaxPerTurn = positiveInt(read('finalReviewMaxPerTurn', DEFAULTS.finalReviewMaxPerTurn), DEFAULTS.finalReviewMaxPerTurn)
@@ -410,11 +384,6 @@ export function normalizeConfig(raw) {
   // 独立复核：只认已实现的口径，写错或写了未实现的值一律回落默认（不因为配置坏了就自动外发）。
   const rawAuditPolicy = read('auditPolicy', DEFAULTS.auditPolicy)
   config.auditPolicy = rawAuditPolicy === 'off' ? 'off' : 'explicit'
-  // 深度与模板：首版只有 'blind' + 'general'。配置里写了别的值也按这个执行，
-  // 状态里如实说明「按首版口径执行」，不假装做到了配置要求的深度。
-  void read('auditDepth', DEFAULTS.auditDepth)
-  config.auditDepth = 'blind'
-  config.auditTemplate = 'general'
   const rawAuditFamily = read('auditFamilyPolicy', DEFAULTS.auditFamilyPolicy)
   config.auditFamilyPolicy = rawAuditFamily === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
   config.auditTimeoutMs = positiveInt(read('auditTimeoutMs', DEFAULTS.auditTimeoutMs), DEFAULTS.auditTimeoutMs)

@@ -475,3 +475,32 @@ test('收尾复核本对话开关：不继承全局 finalReview=true，点击仅
     onEnv.ctx.dispose()
   }
 })
+
+test('胶囊确认提示缺省口径：全局省略 confirmBeforeSend 且本对话已开启时不显示「外发前确认已开启」；显式 true 才显示', async () => {
+  const omittedEnv = setupCapsuleTest({
+    globalValue: { provider: 'antigravity', model: 'gemini-4-hydrogen' },
+    projection: { enabled: true, strategy: 'breakthrough', provider: 'antigravity', model: 'gemini-4-hydrogen', reasoningEffort: null, finalReview: null, rev: 1 },
+  })
+  try {
+    const { trigger, pop } = await openPanel(omittedEnv)
+    assert.equal(trigger.props['data-state'], 'on')
+    const popText = collectText(pop).join(' ')
+    assert.ok(!popText.includes('外发前确认已开启'), `缺省 undefined 必须按默认 false 处理，不得显示开启提示：${popText}`)
+  } finally {
+    omittedEnv.harness.unmount()
+    omittedEnv.ctx.dispose()
+  }
+
+  const explicitEnv = setupCapsuleTest({
+    globalValue: { provider: 'antigravity', model: 'gemini-4-hydrogen', confirmBeforeSend: true },
+    projection: { enabled: true, strategy: 'breakthrough', provider: 'antigravity', model: 'gemini-4-hydrogen', reasoningEffort: null, finalReview: null, rev: 1 },
+  })
+  try {
+    const { pop } = await openPanel(explicitEnv)
+    const popText = collectText(pop).join(' ')
+    assert.ok(popText.includes('外发前确认已开启'), `显式 confirmBeforeSend=true 且本对话开启时应显示确认提示：${popText}`)
+  } finally {
+    explicitEnv.harness.unmount()
+    explicitEnv.ctx.dispose()
+  }
+})

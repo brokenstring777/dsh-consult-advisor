@@ -50,7 +50,6 @@ export function buildPreview(route, previewText, system = ADVISOR_POLICY) {
   const imageSuffix = typeof route.imageCount === 'number' && route.imageCount > 0
     ? `，另附 ${route.imageCount} 张图片`
     : ''
-  const isMultiBatch = Number.isInteger(route.batchCount) && route.batchCount > 0 && Array.isArray(route.batchBytes)
   const breakdownLine = Array.isArray(route.itemBreakdown) && route.itemBreakdown.length > 0
     ? `逐项外发字节：${route.itemBreakdown.map(it => {
       if (!it.kept) return `${it.id}(omitted)=0B`
@@ -58,30 +57,14 @@ export function buildPreview(route, previewText, system = ADVISOR_POLICY) {
       if (it.contentSentBytes > 0) parts.push(`正文${it.contentSentBytes}B`)
       if (it.argsSentBytes > 0) parts.push(`参数${it.argsSentBytes}B`)
       const base = parts.join('+') || '0B'
-      if (Number.isInteger(it.repeatBatches) && it.repeatBatches > 1) {
-        const total = Number.isInteger(it.totalTransmittedBytes)
-          ? it.totalTransmittedBytes
-          : (it.contentSentBytes + it.argsSentBytes) * it.repeatBatches
-        return `${it.id}(${base}×${it.repeatBatches}批=${total}B)`
-      }
-      if (Number.isInteger(it.chunkCount) && it.chunkCount > 0) {
-        const ov = Number.isInteger(it.overlapBytes) && it.overlapBytes > 0 ? `+重叠${it.overlapBytes}B` : ''
-        return `${it.id}(${base}${ov}，${it.chunkCount}块)`
-      }
       return `${it.id}(${base})`
     }).join('、')}`
     : ''
-  const batchLine = isMultiBatch
-    ? `分批计划：${route.batchCount} 批分块 + 1 次综合（最坏物理派发 ${route.worstCaseDispatches ?? route.batchCount + 1} 次）；各批字节：${route.batchBytes.map((b, i) => `第${i + 1}批 ${b}B`).join(' / ')}`
-    : ''
-  const payloadHeading = isMultiBatch
-    ? `分批完整载荷（共 ${route.bytes} 字节，UTF-8${imageSuffix}）`
-    : `本轮对话（${route.bytes} 字节，UTF-8${imageSuffix}）`
+  const payloadHeading = `本轮对话（${route.bytes} 字节，UTF-8${imageSuffix}）`
   return [
     `接收方：${route.provider} / ${route.model}`,
     '用途：独立复核；顾问仅给建议，无工具。以下为两条完整模型消息；传输封装和认证信息另由宿主管理。',
     ...(breakdownLine ? [breakdownLine] : []),
-    ...(batchLine ? [batchLine] : []),
     `固定系统策略（${Buffer.byteLength(system)} 字节）`,
     fenced(system),
     ...(route.imageHashes ?? []).map((hash, i) => `图片 ${i + 1}（请求块 SHA-256）：${hash}`),
@@ -126,10 +109,7 @@ export async function requestConsent(ctx, input) {
   const droppedNote = imagesDropped > 0
     ? `；另有 ${imagesDropped} 张因超出张数或体积上限未发送`
     : ''
-  const isMultiBatch = Number.isInteger(route.batchCount) && route.batchCount > 0 && Array.isArray(route.batchBytes)
-  const questionText = isMultiBatch
-    ? `${input.notice ?? ''}把当前对话分 ${route.batchCount} 批发送给顾问路由 ${route.provider}/${route.model}（分批载荷共 ${route.bytes} 字节${imageNote}${droppedNote}；加 1 次综合共 ${route.batchCount + 1} 次计划调用，最坏物理派发 ${route.worstCaseDispatches ?? route.batchCount + 1} 次）。是否发送这一次？`
-    : `${input.notice ?? ''}把当前对话发送给顾问路由 ${route.provider}/${route.model}（${route.bytes} 字节${imageNote}${droppedNote}），用于一次审阅。是否发送这一次？`
+  const questionText = `${input.notice ?? ''}把当前对话发送给顾问路由 ${route.provider}/${route.model}（${route.bytes} 字节${imageNote}${droppedNote}），用于一次审阅。是否发送这一次？`
   let answer
   try {
     answer = await ctx.userQuestions.ask({

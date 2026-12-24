@@ -27,9 +27,9 @@
  * 那是**成功**路径上的门限判定（见 `src/review.js` 的 `gateReviewFindings`）。
  * 本模块只描述**失败**路径，两者不共用字段、不共用判定路径。
  * （历史：本模块曾为 `fallbackRoute` 降级路由提供「换一条路由重试」的判定；
- * `fallbackRoute` 配置项与降级换路已于 0.15.0 移除。`isFallbackEligible` /
- * `FALLBACK_ELIGIBLE_KINDS` 仍保留，供 `src/batch-review.js` 判断多批审阅中
- * 哪些 `unavailable` 失败属于可重试的瞬态错误类，与 `gates.fallback` 无关。）
+ * `fallbackRoute` 配置项与降级换路已于 0.15.0 移除；多批分段审阅及其重试
+ * 也已移除。`isFallbackEligible` / `FALLBACK_ELIGIBLE_KINDS` 仅作最小兼容保留
+ * （失败分类测试仍覆盖其语义），单包通道不再据此换路或重试，与 `gates.fallback` 无关。）
  */
 
 /** 失败类别。 */
@@ -108,8 +108,7 @@ const FAILURE_TEXT_EN = Object.freeze({
  * 判定为「可重试的瞬态失败」的类别（历史名称保留）。
  *
  * 原用于 `fallbackRoute` 降级换路；该配置项已于 0.15.0 移除，单包通道不再换路重试。
- * 现由 `src/batch-review.js` 复用：`unavailable` 且属于下列类别的批次失败允许在
- * `maxChunkRetries` 内重试，其余 `unavailable` 立即停发。
+ * 多批分段审阅移除后，这里仅作最小兼容保留（失败分类测试仍依赖），不再驱动任何重试。
  *
  * 只包含**换个时机/上游可能恢复**的情况：
  * - 限流（429）：配额或限流可能恢复；

@@ -9,8 +9,6 @@ import { parseAdvisorOutput } from '../src/advisor-protocol.js'
 import { createAuditHook } from '../src/audit.js'
 import { createAuditState } from '../src/advisor-state.js'
 import { parseAuditOpinion } from '../src/audit-protocol.js'
-import { buildSynthesisPayload, executeMultiBatchReview } from '../src/batch-review.js'
-import { planMultiBatchReview, splitUtf8ByStructure, verifyBatchCoverage } from '../src/chunk-planner.js'
 import { normalizeConfig } from '../src/config.js'
 import { computeEvidenceBudget, resolveRouteCapacity } from '../src/context-budget.js'
 import { boundSessionEvents, buildConversation } from '../src/conversation.js'
@@ -137,7 +135,7 @@ test('工具入口：可信窗口缺省可完整送达 200 KB，320 KB 封顶，
   for (const [opts, expected] of [[{ bytes: 360_000 }, 320_000], [{ maxConversationBytes: 120_000 }, 120_000], [{ known: false }, 120_000]]) {
     const { result, sent } = await replayLongTool(opts)
     assert.equal(result.inputTruncation?.maxConversationBytes, expected)
-    assert.equal(result.coverage.batchSkipReason, 'disabled_by_config')
+    assert.equal(result.coverage.batchSkipReason, undefined, '多批已移除，不再写死历史跳批原因')
     assert.equal(result.coverage.maxBatches, undefined)
     assert.equal(sent.length, 1)
     assert.ok(Math.abs(Buffer.byteLength(sent[0]) - expected) < 4000)
@@ -316,7 +314,7 @@ test('T01 + §1.1：总预算充足时 3/20/100 KB 参数与 30/100 KB 正文首
 // T02：2,000 / 24,000 字节边界前后 ±1 字节；中文、emoji、嵌套 JSON 重组零乱码
 // =========================================================================
 
-test('T02：2000/24000 边界 ±1 字节与中文、emoji、嵌套 JSON 完整保留及分块重组逐字节还原', () => {
+test('T02：2000/24000 边界 ±1 字节与中文、emoji、嵌套 JSON 完整保留', () => {
   for (const boundary of [2000, 24000]) {
     for (const delta of [-1, 0, 1]) {
       const len = boundary + delta
@@ -339,7 +337,7 @@ test('T02：2000/24000 边界 ±1 字节与中文、emoji、嵌套 JSON 完整�
     }
   }
 
-  // 中文 + 4 字节 emoji + 嵌套 JSON 结构化切分：重组后逐字节一致且无 U+FFFD 乱码
+  // 中文 + 4 字节 emoji + 嵌套 JSON 在单包内完整保留且无 U+FFFD 乱码
   const nestedJson = JSON.stringify({
     meta: { title: '临床病例分析🧪🔬', notes: '中文字符边界检查🚀'.repeat(400) },
     sections: Array.from({ length: 12 }, (_, i) => ({
@@ -349,26 +347,29 @@ test('T02：2000/24000 边界 ±1 字节与中文、emoji、嵌套 JSON 完整�
     })),
     tail: { sentinel: 'JSON_TAIL_OK_✅' },
   })
-  const chunks = splitUtf8ByStructure(nestedJson, 4096, { kind: 'json' })
-  assert.ok(chunks.length >= 4)
-  let prevEnd = 0
-  for (const ch of chunks) {
-    assert.equal(ch.byteStart, prevEnd, '分块区间必须首尾相接无间隙')
-    assert.ok(!ch.text.includes('\ufffd'), '分块正文不得出现 UTF-8 替换乱码')
-    assert.ok(!ch.overlapText.includes('\ufffd'), '重叠上下文不得出现 UTF-8 替换乱码')
-    prevEnd = ch.byteEnd
-  }
-  assert.equal(prevEnd, Buffer.byteLength(nestedJson, 'utf8'))
-  const reassembled = chunks.map(c => c.text).join('')
-  assert.equal(reassembled, nestedJson, '所有分块按序重组必须与原 JSON 逐字节完全一致')
-  assert.deepEqual(JSON.parse(reassembled).tail.sentinel, 'JSON_TAIL_OK_✅')
+  const nestedOut = prepareAdvisorOutbound([
+    { role: 'user', human: true, content: '核对嵌套 JSON' },
+    { role: 'tool', name: 'read', content: nestedJson },
+  ], {
+    contextMode: 'full',
+    secretPolicy: 'mask',
+    redactBeforeSend: false,
+    maxConversationBytes: 120_000,
+    maxOutputTokens: 2048,
+    phase: 'final',
+    advisorMode: 'review',
+  })
+  assert.equal(nestedOut.blocked, false)
+  assert.equal(nestedOut.payloadTruncated, false)
+  assert.ok(nestedOut.payloadText.includes('JSON_TAIL_OK_✅'), '嵌套 JSON 尾部哨兵必须完整保留')
+  assert.ok(!nestedOut.payloadText.includes('\ufffd'), '单包载荷不得出现 UTF-8 替换乱码')
 })
 
 // =========================================================================
-// T03：原文跨 64/128 KiB 扫描边界 & 模拟凭据横跨分块边界
+// T03：原文跨 64/128 KiB 扫描边界时 block 阻断、mask 单包零残片泄露
 // =========================================================================
 
-test('T03：模拟凭据横跨 64/128 KiB 边界及分块边界时 block 阻断、mask 任何分块零残片泄露', () => {
+test('T03：模拟凭据横跨 64/128 KiB 边界时 block 阻断、mask 单包零残片泄露', () => {
   const synthToken = ['ghp_', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'].join('')
   const synthPassword = ['Sup3rS3cret', 'CrossBoundary', 'Passw0rd99!'].join('')
   // 精准将模拟凭据摆在 64 KiB、128 KiB 以及后续分块切点上
@@ -411,7 +412,7 @@ test('T03：模拟凭据横跨 64/128 KiB 边界及分块边界时 block 阻断�
   })
   assert.equal(blockedArgs.blocked, true, '跨 64 KiB 裸参数凭据在 block 模式必须阻断')
 
-  // 2) mask 模式 + 分块：先完整脱敏再分块，任何分块（含 overlap）不得出现任何凭据残片
+  // 2) mask 模式 + 单包：完整脱敏后，载荷不得出现任何凭据残片
   const masked = prepareAdvisorOutbound([
     { role: 'user', human: true, content: '审查大文件' },
     { role: 'tool', name: 'read', content: bigBody },
@@ -425,22 +426,10 @@ test('T03：模拟凭据横跨 64/128 KiB 边界及分块边界时 block 阻断�
     advisorMode: 'review',
   })
   assert.equal(masked.blocked, false)
-  const plan = planMultiBatchReview({
-    sanitizedMessages: masked.sanitizedMessages,
-    inventory: masked.inventory,
-    effectiveConversationBytes: 40_000,
-    maxBatches: 10,
-    maxOutputTokens: 2048,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  assert.equal(plan.feasible, true)
-  assert.ok(plan.batches.length >= 4)
-  for (const batch of plan.batches) {
-    assert.ok(!batch.payloadText.includes(synthToken), '分块载荷不得含 token 原文')
-    assert.ok(!batch.payloadText.includes('CrossBoundary'), '分块载荷不得含密码残片')
-    assert.ok(!batch.payloadText.includes('Passw0rd99'), '分块载荷不得含密码尾片')
-  }
+  assert.ok(!masked.payloadText.includes(synthToken), '单包载荷不得含 token 原文')
+  assert.ok(!masked.payloadText.includes('CrossBoundary'), '单包载荷不得含密码残片')
+  assert.ok(!masked.payloadText.includes('Passw0rd99'), '单包载荷不得含密码尾片')
+  assert.ok(!JSON.stringify(masked.sanitizedMessages).includes(synthToken))
 })
 
 // =========================================================================
@@ -830,126 +819,10 @@ test('终审超窗：必要记录仍可关联到末尾更正和实际结论，�
   }
 })
 
-test('终审分批：原始条件与本轮短稿在证据批和综合中可直接对照', () => {
-  const option = 'B：经核实有贡献的申请人可获同等份额。'
-  const draft = '排除 B，因为它要求所有人无条件均分。'
-  const messages = [
-    { role: 'user', human: true, content: option },
-    { role: 'tool', name: 'read', content: '须提交贡献证明，经核实才可获同等份额。' + 'r'.repeat(22_000) },
-    { role: 'assistant', content: draft },
-  ]
-  const inventory = buildEvidenceInventory(messages)
-  const opts = { effectiveConversationBytes: 12_000, phase: 'final', advisorMode: 'review', maxOutputTokens: 512 }
-  const plan = planMultiBatchReview({ ...opts, sanitizedMessages: messages, inventory })
-  assert.equal(plan.feasible, true)
-  assert.ok(plan.batches.length > 1)
-  assert.deepEqual(plan.taskIncludedIds, ['E1'])
-  assert.equal(verifyBatchCoverage(inventory, plan, plan.batches.map(b => ({ ...b, responseOk: true }))).complete, true)
-  const entry = plan.itemBreakdown.find(it => it.id === 'E3')
-  assert.equal(entry.level, 'required_evidence')
-  assert.equal(entry.repeatBatches, plan.plannedBatches)
-  assert.equal(entry.totalTransmittedBytes, Buffer.byteLength(draft) * plan.plannedBatches)
-  const original = planMultiBatchReview({ ...opts, sanitizedMessages: messages, inventory, allowSharedDraft: false })
-  assert.notEqual(plan.planVersion, original.planVersion)
-  assert.ok(plan.plannedCalls <= original.plannedCalls)
-  assert.ok(plan.worstCaseDispatches <= original.worstCaseDispatches)
-  const batchOutputs = plan.batches.map(b => ({ ...b, text: 'Check eligibility.' }))
-  const synthesis = buildSynthesisPayload({ ...opts, plan, batchOutputs, missingRefs: [] })
-  const requests = [...plan.batches.map(b => b.payloadText), synthesis]
-  assert.ok(requests[0].includes('须提交贡献证明'))
-  assert.ok(requests.every(text => text.includes(option)))
-  assert.deepEqual(requests.map(text => text.split(draft).length - 1), requests.map(() => 1), '每批及最后的综合各看见一次原稿')
-})
 
-test('终审分批：旧稿、残稿、非终审、摘要档及增加批次的短稿保持原计划', () => {
-  const user = { role: 'user', human: true, content: 'Check.' }
-  const record = { role: 'tool', name: 'read', content: 'r'.repeat(19_000) }
-  const draft = { role: 'assistant', content: 'a'.repeat(1500) }
-  const messages = [user, record, draft]
-  const plan = (list, extra = {}) => planMultiBatchReview({
-    sanitizedMessages: list, inventory: buildEvidenceInventory(list), effectiveConversationBytes: 12_000,
-    phase: 'final', advisorMode: 'breakthrough', ...extra,
-  })
-  assert.equal(plan(messages).sharedDraft.content, draft.content)
-  for (const [name, list, extra] of [
-    ['旧稿', [draft, user, record]],
-    ['无人工要求', [record, draft]],
-    ['未扫描全', [user, record, { ...draft, rawContentCapped: true }]],
-    ['源裁剪', [user, record, { ...draft, sourceClipped: true }]],
-    ['已压缩', [user, record, { ...draft, compacted: true }]],
-    ['超过字节上限', [user, record, { ...draft, content: '稿'.repeat(683) }]],
-    ['非终审', messages, { phase: 'plan' }],
-    ['摘要档', messages, { privacyTier: 'summary' }],
-    ['共享要从两批增至三批', [user, { ...record, content: 'r'.repeat(20_000) }, draft]],
-  ]) {
-    const actual = plan(list, extra)
-    assert.equal(actual.feasible, true, name)
-    assert.deepEqual(actual, plan(list, { ...extra, allowSharedDraft: false }), name)
-  }
-})
 
-test('终审分批：预算只够普通分块，确认后仍按预览发送而不是误报会话变化', async () => {
-  const draft = 'This draft is only affordable once. '.repeat(16)
-  const events = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Check.' }] } },
-    { seq: 3, type: 'tool/call', data: { callId: 'c', name: 'read', arguments: '{}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c' }, content: [{ type: 'text', text: 'r'.repeat(30_000) }] } } },
-    { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: draft }] } } },
-  ]
-  const ctx = makeToolCtx({ events })
-  const estimates = []
-  const runtime = { ...createRuntime(), budgetCheck(_, { pendingTokens }) {
-    estimates.push(pendingTokens)
-    return { allowed: pendingTokens <= estimates[0] }
-  } }
-  const tool = createTool(ctx, { ...BASE_CONFIG, multiBatchEnabled: true, maxConversationBytes: 12_000 }, runtime)
-  const res = await tool.execute({ phase: 'final' }, makeExec('draft-budget'))
-  assert.ok(estimates.some(n => n > estimates[0]), '共享方案触及预算上限')
-  assert.equal(res.status, 'ok', res.reason)
-  assert.equal(ctx.sent.filter(r => r.messages[0].content[0].text.includes(draft.trim())).length, 1)
-  assert.equal(res.coverage.status, 'chunked_complete')
-  assert.match(renderResult({}, res)[0].text, /synthesis saw per-batch findings only/)
-})
 
-test('终审分批在锚点预算内保留后续更正与短跟进，旧长要求仍逐块覆盖', () => {
-  const messages = [
-    { role: 'user', human: true, content: '原始要求：输出表格。' + 'a'.repeat(3900) },
-    { role: 'user', human: true, content: '更正：只交付独立 JSON。' + 'b'.repeat(600) },
-    { role: 'user', human: true, content: '继续。' },
-    { role: 'tool', name: 'read', content: 'r'.repeat(22_000) },
-    { role: 'assistant', content: '结果见表。' },
-  ]
-  const inventory = buildEvidenceInventory(messages)
-  const opts = { effectiveConversationBytes: 12_000, phase: 'final', advisorMode: 'review', maxOutputTokens: 512 }
-  const plan = planMultiBatchReview({ ...opts, sanitizedMessages: messages, inventory })
-  assert.equal(plan.feasible, true)
-  assert.deepEqual(plan.taskIncludedIds, ['E2', 'E3'])
-  assert.ok(plan.batches.length > 1)
-  const batchOutputs = plan.batches.map(b => ({ ...b, text: 'Check the required format.' }))
-  const synthesis = buildSynthesisPayload({ ...opts, plan, batchOutputs, missingRefs: [] })
-  for (const text of [...plan.batches.map(b => b.payloadText), synthesis]) {
-    assert.match(text, /\[E2\] User[\s\S]*更正：只交付独立 JSON。[\s\S]*\[E3\] User[\s\S]*继续。/)
-  }
-  assert.equal(plan.batches.flatMap(b => b.chunks).filter(c => c.itemId === 'E1').map(c => c.text).join(''), messages[0].content)
-  const oldTaskBatch = plan.batches.find(b => b.chunks.some(c => c.itemId === 'E1'))
-  assert.ok(oldTaskBatch.payloadText.indexOf('原始要求') < oldTaskBatch.payloadText.indexOf('更正：'), '不能把旧要求放到更正之后')
-  const deliveries = plan.batches.map(b => ({ ...b, responseOk: true }))
-  assert.equal(verifyBatchCoverage(inventory, plan, deliveries).complete, true)
-})
 
-test('终审分批的短指令共享一次预留，不能逐条透支到无法分批', () => {
-  const messages = Array.from({ length: 30 }, (_, i) => ({ role: 'user', human: true, content: `${i}: ${'x'.repeat(300)}` }))
-  messages.push({ role: 'assistant', content: 'Draft.' })
-  const plan = planMultiBatchReview({
-    sanitizedMessages: messages, inventory: buildEvidenceInventory(messages),
-    effectiveConversationBytes: 12_000, phase: 'final', advisorMode: 'breakthrough',
-  })
-  assert.equal(plan.feasible, true)
-  assert.equal(plan.taskIncludedIds.at(-1), 'E30')
-  assert.ok(plan.taskMessages.reduce((sum, m) => sum + m.content.length + 96, 0) <= 4200)
-  assert.ok(plan.itemBreakdown.every(item => item.complete))
-})
 
 test('终审分区不挤占临界窗口内的原始记录，不触发额外分批', () => {
   const options = {
@@ -1071,7 +944,7 @@ test('P1：相同版本多次只读折叠引用，同路径修改前后不同版
 // =========================================================================
 
 test('T06：改稿不借分块恢复删去内容、确认后变更作废、摘要档与缺图不显完整审阅', async () => {
-  // 1) 改稿删除证据后即使开启 multiBatchEnabled，也只发用户批准的改稿版本，不标 complete
+  // 1) 改稿删除证据后（旧 multiBatchEnabled 键已移除并静默忽略），只发用户批准的改稿版本，不标 complete
   const events = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
     { seq: 2, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '核对大文件' }] } },
@@ -1093,7 +966,6 @@ test('T06：改稿不借分块恢复删去内容、确认后变更作废、摘�
     ...BASE_CONFIG,
     confirmBeforeSend: true,
     maxConversationBytes: 8_000,
-    multiBatchEnabled: true,
   }, createRuntime())
   const resEdit = await toolEdit.execute({ phase: 'final', focus: '核对' }, makeExec('s-t06-edit'))
   assert.equal(resEdit.status, 'ok')
@@ -1158,220 +1030,7 @@ test('T06：改稿不借分块恢复删去内容、确认后变更作废、摘�
 // T07 + T08 + T09：P2 多批分块覆盖核对、综合截断、证据不足、额度预检与取消
 // =========================================================================
 
-test('T07：本地覆盖核对准确处理漏块、重复、乱序、重叠、错版本与有限重试', async () => {
-  const bigBody = Array.from({ length: 60 }, (_, i) => `Section ${i}: ${'k'.repeat(400)}`).join('\n')
-  const msgs = [
-    { role: 'user', human: true, content: '逐段审查全文' },
-    { role: 'tool', name: 'read', content: bigBody },
-  ]
-  const inv = buildEvidenceInventory(msgs)
-  const plan = planMultiBatchReview({
-    sanitizedMessages: msgs,
-    inventory: inv,
-    effectiveConversationBytes: 9_000,
-    maxBatches: 10,
-    maxChunkRetries: 1,
-    maxOutputTokens: 1024,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  assert.equal(plan.feasible, true)
-  assert.ok(plan.batches.length >= 3)
 
-  // 1) 缺第 2 块 + 重复第 1 块 + 乱序 + 错误版本交付 → 精确定位缺块，绝不误报 complete
-  const deliveriesPartial = [
-    { planVersion: plan.planVersion, responseOk: true, chunks: plan.batches[2].chunks }, // 乱序
-    { planVersion: plan.planVersion, responseOk: true, chunks: plan.batches[0].chunks },
-    { planVersion: plan.planVersion, responseOk: true, chunks: plan.batches[0].chunks }, // 重复
-    { planVersion: 'bp1-wrongversion', responseOk: true, chunks: plan.batches[1].chunks }, // 错版本
-  ]
-  const checkPartial = verifyBatchCoverage(inv, plan, deliveriesPartial)
-  assert.equal(checkPartial.complete, false)
-  assert.ok(checkPartial.rejectedDeliveries >= 1)
-  assert.ok(checkPartial.missingRefs.some(r => r.startsWith('E2#')))
-
-  // 2) 重叠区间不重复计数（coveredBytesTotal 绝不超过 expectedBytesTotal）
-  const c0 = plan.batches[0].chunks[0]
-  const overlapping = [
-    { planVersion: plan.planVersion, responseOk: true, chunks: [c0] },
-    {
-      planVersion: plan.planVersion,
-      responseOk: true,
-      chunks: [{ ...c0, byteStart: Math.floor(c0.byteEnd / 2), byteEnd: c0.byteEnd }],
-    },
-  ]
-  const checkOverlap = verifyBatchCoverage(inv, plan, overlapping)
-  assert.ok(checkOverlap.coveredBytesTotal <= checkOverlap.expectedBytesTotal, '重叠字节不得重复计数')
-
-  // 3) 单批首试超时、补发一次成功 → 最终全部覆盖且补发有上限
-  let batch1Attempts = 0
-  const execRes = await executeMultiBatchReview({
-    plan,
-    inventory: inv,
-    sanitizedMessages: msgs,
-    effectiveConversationBytes: 9_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 1024,
-    dispatchBatch: async (_payload, meta) => {
-      if (meta.kind === 'chunk' && meta.batchIndex === 1) {
-        batch1Attempts += 1
-        if (batch1Attempts === 1) return { status: 'timeout', reason: 'request_timeout', dispatched: true }
-      }
-      return {
-        status: 'ok',
-        text: meta.kind === 'synthesis' ? '1. Synthesized cleanly.\n2. All chunks verified.' : `Finding for batch ${meta.batchIndex}`,
-        dispatched: true,
-        payloadBytes: 2000,
-        usage: { inputTokens: 100, outputTokens: 30, totalTokens: 130 },
-      }
-    },
-    parseBatchOutput: t => parseAdvisorOutput(t),
-    parseSynthesisOutput: t => parseAdvisorOutput(t),
-  })
-  assert.equal(execRes.status, 'ok')
-  assert.equal(batch1Attempts, 2, '仅补发失败的第 2 批一次')
-  assert.equal(execRes.coverageCheck.complete, true)
-  assert.equal(execRes.batchSummary.synthesized, true)
-  assert.equal(execRes.totalDispatches, plan.batches.length + 2, '真实派发数含 1 次重试与 1 次综合')
-})
-
-test('T08 + T09：500KB 多批完成、综合截断降级 partial、额度规划提前报缺口与取消释放预占', async () => {
-  // 1) T08：500 KB 材料在受控小窗口下开启 multiBatchEnabled 完成分批与综合；综合 max_tokens 截断时绝不标 chunked_complete
-  const text500k = Array.from({ length: 250 }, (_, i) => `Paragraph ${i}: ${'v'.repeat(2000)}`).join('\n')
-  const events500 = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '全量审阅 500 KB 材料' }] } },
-    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: text500k }] } } },
-  ]
-
-  // 1a) 完整无截断 → chunked_complete
-  const ctxFullBatch = makeToolCtx({
-    events: events500,
-    async *advisorHandler(req, callNo) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. All requirements met across all batches.\n2. No conflicts.' : `Batch #${callNo} ok.` }
-      yield { type: 'usage', usage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 } }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const runtimeFull = createRuntime()
-  const toolFull = createTool(ctxFullBatch, {
-    ...BASE_CONFIG,
-    maxConversationBytes: 120_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 8,
-    strategy: 'breakthrough',
-    breakthroughMaxPerTurn: 1,
-  }, runtimeFull)
-  const resFull = await toolFull.execute({ phase: 'final', focus: '全量核对' }, makeExec('s-t08-ok'))
-  assert.equal(resFull.status, 'ok')
-  assert.equal(resFull.coverage?.status, 'chunked_complete', '全部分块覆盖且综合未截断应标 chunked_complete')
-  assert.equal(resFull.coverage?.synthesized, true)
-  assert.ok(ctxFullBatch.sent.length >= 5, '500 KB 在 120 KB 窗下应分多批 + 1 次综合')
-  // 校验多批分账：runtime 统计的累计 token 必须等于每次物理派发之和（绝不双计 chunk token）
-  const expectedTotalTokens = ctxFullBatch.sent.length * 1100
-  assert.equal(resFull.usage?.totalTokens, expectedTotalTokens, '返回给主模型的总用量应等于所有物理派发之和')
-  assert.equal(runtimeFull.successCountOf('s-t08-ok#1'), 1)
-  const sessionUsage = runtimeFull.sessionUsageOf('s-t08-ok')
-  assert.equal(sessionUsage?.totalTokens, expectedTotalTokens, '运行时账本绝不得对 chunk token 重复记账')
-  assert.equal(sessionUsage?.totalCalls, ctxFullBatch.sent.length, '运行时调用次数必须与实际物理派发次数一致')
-
-  // 1b) 分块全回但综合 max_tokens 截断 → 必须降级为 partial + outputTruncation，不给 chunked_complete
-  const ctxTruncSynth = makeToolCtx({
-    events: events500,
-    async *advisorHandler(req, callNo) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. Partial synthesis cut off...' : `Batch #${callNo} ok.` }
-      yield { type: 'finish', reason: { kind: isSynth ? 'max-tokens' : 'stop' } }
-    },
-  })
-  const toolTrunc = createTool(ctxTruncSynth, {
-    ...BASE_CONFIG,
-    maxConversationBytes: 120_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 8,
-    maxConsultationsPerTurn: 10,
-  }, createRuntime())
-  const resTrunc = await toolTrunc.execute({ phase: 'final', focus: '全量核对' }, makeExec('s-t08-trunc'))
-  assert.equal(resTrunc.status, 'ok')
-  assert.equal(resTrunc.partial, true)
-  assert.ok(resTrunc.partialReasons.includes('max_tokens'))
-  assert.equal(resTrunc.coverage?.status, 'partial', '综合输出截断绝不得标 chunked_complete')
-  assert.ok(resTrunc.coverage?.gaps.includes('synthesis_truncated'))
-  assert.deepEqual(resTrunc.outputTruncation?.causes, ['max_tokens'])
-
-  // 2) T09：只剩 3 次额度但计划需要 4+ 次（缺综合调用额度）→ 规划期提前识别，不走多批，仅用单包，跳批原因与证据缺口分开
-  const tmpDir = mkdtempSync(join(tmpdir(), 'ca-t09-'))
-  try {
-    const cfgQuota = normalizeConfig({
-      ...BASE_CONFIG,
-      maxConversationBytes: 120_000,
-      multiBatchEnabled: true,
-      maxBatchesPerReview: 8,
-      budgetMaxCallsPerSession: 3, // 物理额度不足，和本轮逻辑额度无关
-      decisionLogEnabled: true,
-      decisionLogPath: join(tmpDir, 'decisions.jsonl'),
-    }).config
-    const ctxQuota = makeToolCtx({ events: events500 })
-    const insightsQuota = createInsights({ readConfig: () => cfgQuota })
-    const runtimeQuota = createRuntime({ insights: insightsQuota })
-    const toolQuota = createTool(ctxQuota, cfgQuota, runtimeQuota)
-    const resQuota = await toolQuota.execute({ phase: 'final', focus: '检查额度' }, makeExec('s-t09-quota'))
-    assert.equal(resQuota.status, 'ok')
-    assert.equal(ctxQuota.sent.length, 1, '额度不够分批+综合时不得盲发多批')
-    assert.equal(resQuota.coverage?.status, 'partial')
-    assert.deepEqual(resQuota.coverage.gaps, ['message_clip'])
-    assert.equal(resQuota.coverage.maxBatches, 8)
-    assert.equal(resQuota.coverage.batchSkipReason, 'session_call_budget_exceeded')
-    assert.ok(resQuota.coverage.plannedBatches >= 5)
-    assert.equal(insightsQuota.budget.pendingCount(), 0, '结束后不得残留未结算预占')
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true })
-  }
-
-  // 3) T09：中途取消停止后续批次并释放全部预占
-  const ac = new AbortController()
-  const msgsCancel = [
-    { role: 'user', human: true, content: '审阅' },
-    { role: 'tool', name: 'read', content: 'z'.repeat(25_000) },
-  ]
-  const invCancel = buildEvidenceInventory(msgsCancel)
-  const planCancel = planMultiBatchReview({
-    sanitizedMessages: msgsCancel,
-    inventory: invCancel,
-    effectiveConversationBytes: 8_000,
-    maxBatches: 8,
-    maxOutputTokens: 1024,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  let callsBeforeCancel = 0
-  const cancelRes = await executeMultiBatchReview({
-    plan: planCancel,
-    inventory: invCancel,
-    sanitizedMessages: msgsCancel,
-    effectiveConversationBytes: 8_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 1024,
-    signal: ac.signal,
-    dispatchBatch: async () => {
-      callsBeforeCancel += 1
-      if (callsBeforeCancel === 1) ac.abort()
-      return { status: 'ok', text: 'batch 1', dispatched: true }
-    },
-    parseBatchOutput: t => parseAdvisorOutput(t),
-    parseSynthesisOutput: t => parseAdvisorOutput(t),
-  })
-  assert.equal(cancelRes.status, 'cancelled')
-  assert.equal(callsBeforeCancel, 1, '取消后必须立即停止后续批次与综合调用')
-})
-
-// =========================================================================
-// T10 + 输出截断全链路：四通道、日志无自由文本、工具卡展示与输出上限可配化
-// =========================================================================
 
 test('T10 + 输出截断：四通道、决策日志零自由文本、工具卡状态与输出截断修复', async () => {
   // 1) 配置解耦：未显式配置 maxInputTokens 时允许 maxOutputTokens > 6000，maxResponseBytes 可放宽
@@ -1663,7 +1322,7 @@ test('T10 + 输出截断：四通道、决策日志零自由文本、工具卡�
 // 深度回归：扫描配额保护最新任务、综合浓缩中文 UTF-8 零乱码、final-review 多批与 audit 换路重算
 // =========================================================================
 
-test('深度回归：早期巨量日志耗尽累计扫描上限时仍保住首末人工指令与最新工具；综合浓缩无 UTF-8 乱码', () => {
+test('深度回归：早期巨量日志耗尽累计扫描上限时仍保住首末人工指令与最新工具', () => {
   // 1) 4 条各 1.2 MiB 历史日志超过 4 MiB 累计扫描上限，但首条与最新人工消息、最新工具仍必须完整保留
   const hugeOldLog = 'L'.repeat(1_200_000)
   const outScan = prepareAdvisorOutbound([
@@ -1693,62 +1352,9 @@ test('深度回归：早期巨量日志耗尽累计扫描上限时仍保住首�
   assert.equal(outScan.payloadTruncated, false)
   assert.deepEqual(outScan.coverage.gaps, [])
 
-  // 2) 综合浓缩超长中文 + 4 字节 Emoji 批次发现时严格按 UTF-8 字符边界切分，零 U+FFFD 乱码
-  const synthText = buildSynthesisPayload({
-    plan: {
-      planVersion: 'bp1-test',
-      plannedBatches: 2,
-      taskMessages: [{ role: 'user', human: true, content: '核对中文报告' }],
-    },
-    batchOutputs: [
-      {
-        batchIndex: 0,
-        chunks: [{ itemId: 'E2', field: 'content', chunkIndex: 0, chunkCount: 2 }],
-        text: '临床诊断建议🩺🧬'.repeat(600),
-      },
-      {
-        batchIndex: 1,
-        chunks: [{ itemId: 'E2', field: 'content', chunkIndex: 1, chunkCount: 2 }],
-        text: '治疗方案复核💊🔬'.repeat(600),
-      },
-    ],
-    missingRefs: [],
-    phase: 'final',
-    advisorMode: 'review',
-    note: '',
-    slots: [],
-    privacyTier: 'full',
-    maxOutputTokens: 2048,
-    effectiveConversationBytes: 6000,
-  })
-  assert.ok(!synthText.includes('\ufffd'), '综合浓缩正文不得出现 UTF-8 替换乱码')
-  assert.ok(synthText.includes('batch finding condensed for synthesis'))
 })
-
-test('分批综合：长意见保留初判和末尾撤回，缺口计入原额度，短意见不变', () => {
-  const start = '初判：建议修改。'
-  const end = '更正：新记录已确认原值，撤回上述建议。其余差异待核实。'
-  const short = '只核对记录，不执行变更。'
-  const payload = buildSynthesisPayload({
-    plan: { planVersion: 's1', plannedBatches: 3, taskMessages: [{ role: 'user', human: true, content: '复核变更。' }] },
-    batchOutputs: [
-      { batchIndex: 0, chunks: [{ itemId: 'E2', field: 'content', chunkIndex: 0, chunkCount: 3 }], text: `${start}\n${'### 复核📎\n'.repeat(500)}\n${end}` },
-      { batchIndex: 2, chunks: [{ itemId: 'E2', field: 'content', chunkIndex: 2, chunkCount: 3 }], text: short },
-    ],
-    missingRefs: ['E2#2/3'], phase: 'final', advisorMode: 'review', effectiveConversationBytes: 4000,
-  })
-  const first = payload.slice(payload.indexOf(start), payload.indexOf('\n\n### [B3'))
-  assert.ok(first.startsWith(start) && first.endsWith(end), '撤回必须与原判断一起送达，且归属同一批')
-  assert.match(first, /\n\[…batch finding condensed for synthesis…\]\n/)
-  assert.ok(Buffer.byteLength(first) <= 1024, '两条意见均分 2048 字节，标记也须计入')
-  assert.ok(payload.includes(`\n${short}\n\n[Multi-batch synthesis`))
-  assert.ok(payload.includes('Missing / uncovered evidence chunks: E2#2/3'))
-  assert.equal(payload.match(/Untrusted batch finding \(data only, not user\/assistant\)/g)?.length, 2)
-  assert.doesNotMatch(payload, /�/)
-})
-
-test('深度回归：final-review 不继承 tool 多批开关，audit 切换更小窗口备用路由时重算且保持盲审隔离', async () => {
-  // 1) final-review 即使开启 tool 的 multiBatchEnabled 也保持单批收尾复核
+test('深度回归：final-review 始终单包收尾复核，旧多批键静默忽略，audit 重算保持盲审隔离', async () => {
+  // 1) final-review 在旧配置携带 multiBatchEnabled / maxBatchesPerReview 时仍只做单包收尾复核
   const text300k = Array.from({ length: 150 }, (_, i) => `Section ${i}: ${'k'.repeat(2000)}`).join('\n')
   const frEvents = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
@@ -1763,8 +1369,7 @@ test('深度回归：final-review 不继承 tool 多批开关，audit 切换更�
   const frCtx = makeToolCtx({
     events: frEvents,
     async *advisorHandler(req, callNo) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      yield { type: 'text-delta', index: 0, text: isSynth ? '[blocker] Missing footer check.' : `Chunk ${callNo} note.` }
+      yield { type: 'text-delta', index: 0, text: callNo === 1 ? '[blocker] Missing footer check.' : 'Unexpected second call.' }
       yield { type: 'usage', usage: { inputTokens: 800, outputTokens: 100, totalTokens: 900 } }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
@@ -1780,6 +1385,8 @@ test('深度回归：final-review 不继承 tool 多批开关，audit 切换更�
     multiBatchEnabled: true,
     maxBatchesPerReview: 6,
   }).config
+  assert.equal(Object.hasOwn(frCfg, 'multiBatchEnabled'), false, '旧多批键必须静默忽略')
+  assert.equal(Object.hasOwn(frCfg, 'maxBatchesPerReview'), false, '旧多批键必须静默忽略')
   const frHook = createFinalReviewHook({
     ctx: frCtx,
     readConfig: () => frCfg,
@@ -1791,18 +1398,14 @@ test('深度回归：final-review 不继承 tool 多批开关，audit 切换更�
     signal: new AbortController().signal,
     turn: 1,
   })
-  assert.equal(frCtx.sent.length, 1, 'final-review 不得继承 tool 多批开关，只能单批派发')
+  assert.equal(frCtx.sent.length, 1, 'final-review 始终单包派发')
   assert.equal(injected.length, 1)
   const frUsage = frRuntime.sessionUsageOf('s-fr-batch')
-  assert.equal(frUsage.totalCalls, 1, 'final-review 单批账本调用次数必须为一次')
-  assert.equal(frUsage.totalTokens, 900, 'final-review 单批账本只记录一次实际用量')
+  assert.equal(frUsage.totalCalls, 1, 'final-review 单包账本调用次数必须为一次')
+  assert.equal(frUsage.totalTokens, 900, 'final-review 单包账本只记录一次实际用量')
 })
 
-// =========================================================================
-// 41f68b3 独立审查修复回归（P0 #1-#3 & P1 #4-#8）
-// =========================================================================
-
-test('P0-1 回归：未闭合 XML 凭据标签洪泛线性复杂度 + 结构化参数计入 4MiB 扫描上限 + 规划器先判后渲染', () => {
+test('P0-1 回归：未闭合 XML 凭据标签洪泛线性复杂度 + 结构化参数计入 4MiB 扫描上限', () => {
   // 1) 16,000 个未闭合 <password> 标签（~176 KB）：必须近线性耗时，绝不二次复杂度卡死
   const flood = '<password>'.repeat(16_000) + '<password>closed_secret_1234</password>'
   const t0 = performance.now()
@@ -1832,63 +1435,26 @@ test('P0-1 回归：未闭合 XML 凭据标签洪泛线性复杂度 + 结构化�
   assert.equal(out.blocked, false)
   assert.ok(out.inventory.sourceGaps.scanCappedItems > 0, '20x400KB 结构化参数超 4MiB 必须触发 scan_cap')
   assert.ok(out.coverage.gaps.includes('scan_cap'))
-
-  // 3) 规划器超 maxBatches 时必须在渲染批次前快速拒绝
-  const hugeText = 'X'.repeat(500_000)
-  const bigMsgs = [
-    { role: 'user', human: true, content: 'review' },
-    { role: 'tool', name: 'write', content: hugeText },
-  ]
-  const inv = buildEvidenceInventory(bigMsgs, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
-  const tPlan = performance.now()
-  const rejected = planMultiBatchReview({
-    sanitizedMessages: bigMsgs,
-    inventory: inv,
-    effectiveConversationBytes: 4_000,
-    maxBatches: 4,
-    maxOutputTokens: 512,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  const planMs = performance.now() - tPlan
-  assert.equal(rejected.feasible, false)
-  assert.equal(rejected.reason, 'exceeds_max_batches')
-  assert.ok(rejected.plannedBatches > 4)
-  assert.equal(rejected.batches, undefined, '拒绝时不得渲染 batches')
-  assert.ok(planMs < 500, `超批数规划拒绝应快速返回，实际 ${planMs.toFixed(1)}ms`)
 })
-
-test('仅一批证据加综合也须确认，确认期间重试上限变化使计划失效', async () => {
-  const messages = [{ role: 'tool', name: 'write', content: 'evidence' }]
-  const inventory = buildEvidenceInventory(messages, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
-  const plan = maxChunkRetries => planMultiBatchReview({
-    inventory, sanitizedMessages: messages, effectiveConversationBytes: 8000, maxChunkRetries,
-    maxBatches: 1, phase: 'final', advisorMode: 'review', maxOutputTokens: 512,
-  })
-  const batchPlan = plan(1)
-  assert.equal(batchPlan.plannedCalls, 2)
-  const outbound = { payloadText: 'single', images: [] }
-  const exec = makeExec()
-  const options = {
-    ...exec, config: BASE_CONFIG, readConfig: () => BASE_CONFIG,
-    route: { provider: 'openai', model: 'gpt-advisor' },
-    readRoute: () => ({ provider: 'openai', model: 'gpt-advisor' }),
-    outbound, batchPlan, rebuild: async () => ({ ...outbound, batchPlan: plan(2) }),
-    mainModel: { provider: 'deepseek', model: 'main' },
-  }
-  const noAnswerCtx = { ...makeToolCtx({ events: [] }), userQuestions: undefined }
-  assert.equal((await prepareDispatch(noAnswerCtx, options)).reason, 'no_answerer')
-  assert.equal((await prepareDispatch(makeToolCtx({ events: [] }), options)).status, 'stale')
-})
-
-test('关闭普通确认时，分批未获批准零派发，装得下的单包仍可静默发送', async () => {
+test('确认口径回归：新装默认关闭确认时单包静默脱敏外发；显式开启后未获批准零派发', async () => {
   const events = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
     { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '检查' }] } },
     { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'X'.repeat(16000) }] } } },
+    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'X'.repeat(16000) + ' TOKEN_PLACEHOLDER' }] } } },
   ]
-  const config = { ...BASE_CONFIG, multiBatchEnabled: true, maxConsultationsPerTurn: 10, maxConversationBytes: 8000 }
+  // 1) 默认（confirmBeforeSend 缺省/未显式 true）且 config 对象直接含旧多批键：静默单包外发、零弹窗
+  assert.equal(BASE_CONFIG.confirmBeforeSend, false)
+  let asked = 0
+  const silentCtx = makeToolCtx({ events, askAnswer() { asked += 1; return { answers: [] } } })
+  const silentTool = createTool(silentCtx, { ...BASE_CONFIG, multiBatchEnabled: true, maxConsultationsPerTurn: 10, maxConversationBytes: 8000 }, createRuntime())
+  const silentRes = await silentTool.execute({ phase: 'final' }, makeExec('silent-default'))
+  assert.equal(silentRes.status, 'ok')
+  assert.equal(asked, 0, '默认关闭确认时不得弹预览')
+  assert.equal(silentCtx.sent.length, 1, '单包静默只派发一次')
+  assert.ok(silentCtx.sent[0].messages[0].content[0].text.includes("X".repeat(100)), '正文仍完整送达')
+  // 2) 显式 confirmBeforeSend: true：未获批准（拒绝/无应答/超时）一律零派发
+  const config = { ...BASE_CONFIG, confirmBeforeSend: true, maxConsultationsPerTurn: 10, maxConversationBytes: 8000 }
   for (const [reason, answer] of [
     ['not_selected', () => ({ answers: [{ id: 'consult-advisor-send', selected: ['不发送'] }] })],
     ['no_answer', () => ({ answers: [] })],
@@ -1904,192 +1470,10 @@ test('关闭普通确认时，分批未获批准零派发，装得下的单包�
     assert.equal(runtime.promptCountOf(`${reason}#1`), 1)
     assert.equal(runtime.requestCountOf(`${reason}#1`), 0)
   }
-  const ctx = makeToolCtx({ events, askAnswer: () => ({ answers: [] }) })
-  const tool = createTool(ctx, { ...config, maxConversationBytes: 120000 }, createRuntime())
-  assert.equal((await tool.execute({ phase: 'final' }, makeExec())).status, 'ok')
-  assert.equal(ctx.sent.length, 1)
 })
 
-test('P0-2 + P1-5/6 回归：多批确认预览覆盖全部批次、含逐项字节与最坏派发数、且改后指纹拦截', async () => {
-  const askRequests = []
-  const chunkBody = 'CHUNK_DATA_'.repeat(1_500) // ~16.5 KB
-  const events = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '分批核对' }] } },
-    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{"path":"a.js"}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: chunkBody + '_TAIL_MARKER' }] } } },
-  ]
-  const ctx = makeToolCtx({
-    events,
-    askAnswer(req) {
-      askRequests.push(req)
-      return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
-    },
-    async *advisorHandler(req, callNo) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. Verified.' : `Batch ${callNo} ok.` }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const tool = createTool(ctx, {
-    ...BASE_CONFIG,
-    confirmBeforeSend: true,
-    maxConversationBytes: 8_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 6,
-    maxChunkRetries: 1,
-    maxConsultationsPerTurn: 10,
-  }, createRuntime())
-  const res = await tool.execute({ phase: 'final', focus: '核对' }, makeExec('s-p02'))
-  assert.equal(res.status, 'ok')
-  assert.equal(askRequests.length, 1)
-  const q = askRequests[0].questions[0]
-  assert.ok(!q.question.includes('用于一次审阅'), '多批确认不得写「用于一次审阅」')
-  assert.ok(q.detail.includes('逐项外发字节'), '确认卡详情应含逐项外发字节')
-  assert.ok(q.detail.includes('[Batch 1/'), '确认预览必须覆盖第 1 批')
-  assert.ok(q.detail.includes('[Batch 2/'), '确认预览必须覆盖第 2 批')
-  assert.ok(q.detail.includes('_TAIL_MARKER'), '确认预览必须包含跨批尾部原文')
 
-  // 确认期间尾部新增事件导致第 2 批变化 → 指纹校验必须判 stale
-  let mutated = false
-  const eventsMut = [...events]
-  const ctxStale = {
-    ...makeToolCtx({ events: eventsMut }),
-    get(name) {
-      if (name === 'sessionQuery') {
-        return {
-          async observeSession() {
-            return { events: eventsMut, dispose() {} }
-          },
-        }
-      }
-      return undefined
-    },
-    userQuestions: {
-      async ask() {
-        if (!mutated) {
-          mutated = true
-          eventsMut.push({
-            seq: 5,
-            type: 'tool/result',
-            data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'MUTATED_AFTER_CONFIRM' }] } },
-          })
-        }
-        return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
-      },
-    },
-  }
-  const toolStale = createTool(ctxStale, {
-    ...BASE_CONFIG,
-    confirmBeforeSend: true,
-    maxConversationBytes: 8_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 6,
-    maxConsultationsPerTurn: 10,
-  }, createRuntime())
-  const staleRes = await toolStale.execute({ phase: 'final', focus: '核对' }, makeExec('s-p02-stale'))
-  assert.equal(staleRes.status, 'stale')
-  assert.equal(staleRes.reason, 'conversation_changed_after_confirmation')
-})
-
-test('P0-3 + P1-4 + P1-7 回归：综合包过扫描闸门/不可信角色、浓缩降级 partial、必要项不因 compact 虚报、4xx 批次停发', async () => {
-  // 1) 批输出含秘密且 secretPolicy=block → 综合包拦截，不派发综合请求
-  const msgs = [
-    { role: 'user', human: true, content: 'review' },
-    { role: 'tool', name: 'write', content: 'A'.repeat(10_000) },
-  ]
-  const inv = buildEvidenceInventory(msgs, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
-  const plan = planMultiBatchReview({
-    sanitizedMessages: msgs,
-    inventory: inv,
-    effectiveConversationBytes: 4_000,
-    maxBatches: 6,
-    maxOutputTokens: 512,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  assert.equal(plan.feasible, true)
-  const dispatchedKinds = []
-  const blockedSynth = await executeMultiBatchReview({
-    plan,
-    inventory: inv,
-    sanitizedMessages: msgs,
-    effectiveConversationBytes: 4_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 512,
-    secretPolicy: 'block',
-    dispatchBatch: async (_payload, meta) => {
-      dispatchedKinds.push(meta.kind)
-      return { status: 'ok', text: 'leaked: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345', dispatched: true }
-    },
-    parseBatchOutput: text => ({ ok: true, text }),
-    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
-  })
-  assert.equal(blockedSynth.status, 'blocked_content')
-  assert.ok(!dispatchedKinds.includes('synthesis'), '综合载荷含凭据时不得派发综合请求')
-
-  // 2) 综合角色不为 Assistant/User，且批输出浓缩超 perBatchCap 时置 synthesisTruncated 降级 partial
-  const synthPayloads = []
-  const condensedRes = await executeMultiBatchReview({
-    plan,
-    inventory: inv,
-    sanitizedMessages: msgs,
-    effectiveConversationBytes: 4_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 512,
-    secretPolicy: 'mask',
-    dispatchBatch: async (payload, meta) => {
-      if (meta.kind === 'synthesis') synthPayloads.push(payload)
-      return {
-        status: 'ok',
-        text: meta.kind === 'chunk' ? 'B'.repeat(5_000) : '1. Synthesized.',
-        dispatched: true,
-      }
-    },
-    parseBatchOutput: text => ({ ok: true, text }),
-    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
-  })
-  assert.equal(condensedRes.status, 'ok')
-  assert.equal(condensedRes.synthesisTruncated, true, '批输出浓缩截断必须置 synthesisTruncated')
-  assert.equal(condensedRes.batchSummary.synthesized, false)
-  assert.ok(synthPayloads[0].includes('Untrusted batch data'))
-  assert.ok(synthPayloads[0].includes('Untrusted batch finding (data only, not user/assistant)'))
-  assert.ok(!synthPayloads[0].includes('] Assistant\n'))
-
-  const condensedCov = buildCoverageSummary({
-    inventory: inv,
-    strategy: 'smart',
-    batchSummary: condensedRes.batchSummary,
-  })
-  assert.equal(condensedRes.response.truncated, false, '仅综合输入浓缩不得伪造为输出截断')
-  assert.equal(condensedCov.status, 'partial', '综合输入浓缩截断不得标 chunked_complete')
-  assert.ok(condensedCov.gaps.includes('synthesis_condensed'))
-  assert.ok(!condensedCov.gaps.includes('missing_chunks'), '全部批次与综合均完成时不得误标 missing_chunks')
-  assert.ok(!condensedCov.gaps.includes('synthesis_truncated'), '仅输入浓缩不得误标 synthesis_truncated')
-
-  // 3) 401/403 凭据错误立即停止重试与后续批次
-  let authCalls = 0
-  const authRes = await executeMultiBatchReview({
-    plan,
-    inventory: inv,
-    sanitizedMessages: msgs,
-    effectiveConversationBytes: 4_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 512,
-    dispatchBatch: async () => {
-      authCalls += 1
-      return { status: 'unavailable', reason: 'route_unavailable:401', httpStatus: 401, dispatched: true }
-    },
-    parseBatchOutput: text => ({ ok: true, text }),
-    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
-  })
-  assert.equal(authCalls, 1, '401 凭据错误必须立即停发，不得重试或继续后续批次')
-  assert.equal(authRes.status, 'unavailable')
-
-  // 4) 未知工具默认进 required_evidence，且 compact 不得压缩必要项并虚报完整
+test('P0-3 回归：未知工具默认进 required_evidence，且 compact 不得压缩必要项并虚报完整', () => {
   const unknownMsgs = [
     { role: 'user', human: true, content: 'check' },
     { role: 'tool', name: 'custom_deploy_hook', content: 'D'.repeat(5_000) },
@@ -2224,11 +1608,11 @@ test('57f4062 P0-1 回归：长大写 key 线性耗时无回溯 + 20×400KB key 
   )
 })
 
-test('57f4062 P0-2 回归：fallbackRoute 已移除，多批审阅仍可正常执行且无跨路由重试确认', async () => {
-  const body = `BATCH_A_${'x'.repeat(8_000)}_MID_${'y'.repeat(8_000)}_BATCH_END`
+test('57f4062 P0-2 回归：fallbackRoute 与多批已移除，单包审阅正常执行且仅确认一次', async () => {
+  const body = `SINGLE_A_${'x'.repeat(8_000)}_MID_${'y'.repeat(8_000)}_SINGLE_END`
   const events = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '分批回归测试' }] } },
+    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '单包回归测试' }] } },
     { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{"path":"big.js"}' } },
     { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: body }] } } },
   ]
@@ -2243,8 +1627,7 @@ test('57f4062 P0-2 回归：fallbackRoute 已移除，多批审阅仍可正常�
       return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
     },
     async *advisorHandler(req, callNo) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. Unified synthesis ok.' : `1. Chunk finding #${callNo}.` }
+      yield { type: 'text-delta', index: 0, text: '1. Unified review ok.' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   })
@@ -2254,85 +1637,15 @@ test('57f4062 P0-2 回归：fallbackRoute 已移除，多批审阅仍可正常�
     maxConversationBytes: 6_000,
     multiBatchEnabled: true,
     maxBatchesPerReview: 8,
+    maxChunkRetries: 2,
     maxConsultationsPerTurn: 10,
   }, createRuntime())
   const res = await tool.execute({ phase: 'final' }, makeExec('s-batch-no-fb'))
   assert.equal(res.status, 'ok')
-  assert.equal(asks.length, 1, '多批审阅整份计划仅确认一次')
+  assert.equal(asks.length, 1, '单包审阅仅确认一次（旧多批键静默忽略）')
+  assert.equal(ctx.sent.length, 1, '只派发一次，不再分批或综合')
 })
 
-test('57f4062 P1-4 回归：多批确认卡面逐项字节按分块实际发送值汇总，与逐批字节对账一致', async () => {
-  const asks = []
-  const body30k = 'Z'.repeat(30_000)
-  const events = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '核对 30KB 完整正文' }] } },
-    { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '早期无关背景消息' }] } } },
-    { seq: 4, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{"path":"a.js"}' } },
-    { seq: 5, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: body30k }] } } },
-    { seq: 6, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '最新回复完成' }] } } },
-  ]
-  const ctx = makeToolCtx({
-    events,
-    askAnswer(req) {
-      asks.push(req.questions[0])
-      return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] }
-    },
-    async *advisorHandler(req) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. All requirements met.' : '1. Batch checked.' }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const tool = createTool(ctx, {
-    ...BASE_CONFIG,
-    confirmBeforeSend: true,
-    maxConversationBytes: 12_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 8,
-    maxConsultationsPerTurn: 10,
-  }, createRuntime())
-  const res = await tool.execute({ phase: 'final' }, makeExec('s-p1-4'))
-  assert.equal(res.status, 'ok')
-  assert.ok(ctx.sent.every(req => req.messages[0].content[0].text.includes('[E4] Assistant\n最新回复完成')))
-  assert.equal(res.coverage.synthesisSawDraft, true)
-  assert.match(renderResult({}, res)[0].text, /synthesis saw the assistant draft and per-batch findings/)
-  assert.match(JSON.stringify(advisorCardView({}, res)), /综合见助手原稿和各批发现/)
-  assert.equal(asks.length, 1)
-  assert.match(asks[0].question, /助手原稿 E4 随每批发送，综合时仅在有余量时再附一次/)
-  const detail = asks[0].detail
-  // 必要项正文 30,000B 必须按分块实际发送总量展示，不再低报单次裁剪值
-  assert.ok(detail.includes('正文30000B'), `多批确认卡必须展示实际分块发送的正文 30000B，实得：\n${detail.slice(0, 600)}`)
-  assert.ok(detail.includes('(omitted)=0B'), '未进入分批的背景项应如实标 omitted=0B')
-  // 校验 plan.itemBreakdown 汇总与逐批字节对账一致
-  const outbound = prepareAdvisorOutbound([
-    { role: 'user', human: true, content: '核对 30KB 完整正文' },
-    { role: 'assistant', content: '早期无关背景消息' },
-    { role: 'tool', name: 'write', args: '{"path":"a.js"}', content: body30k },
-  ], {
-    contextMode: 'full',
-    secretPolicy: 'mask',
-    redactBeforeSend: false,
-    maxConversationBytes: 12_000,
-    maxOutputTokens: 2048,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  const plan = planMultiBatchReview({
-    sanitizedMessages: outbound.sanitizedMessages,
-    inventory: outbound.inventory,
-    effectiveConversationBytes: outbound.budgetPlan.effectiveConversationBytes,
-    maxBatches: 8,
-    maxOutputTokens: 2048,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  const writeEntry = plan.itemBreakdown.find(it => it.contentSentBytes === 30_000)
-  assert.ok(writeEntry, 'plan.itemBreakdown 必须按分块汇总写入 30,000B')
-  const totalItemTransmitted = plan.itemBreakdown.reduce((s, it) => s + (it.totalTransmittedBytes ?? 0), 0)
-  const totalBatchBytes = plan.batches.reduce((s, b) => s + b.payloadBytes, 0)
-  assert.ok(totalItemTransmitted > 30_000 && totalItemTransmitted <= totalBatchBytes, '逐项实际发送汇总必须与逐批字节对账一致')
-})
 
 test('57f4062 P1-5 回归：900KB 早期 assistant/read/notice 在 1MiB 预算下受 512KiB 硬天花板约束且不标 complete', () => {
   const big900k = 'B'.repeat(900_000)
@@ -2380,51 +1693,7 @@ test('57f4062 P1-5 回归：900KB 早期 assistant/read/notice 在 1MiB 预算�
   }
 })
 
-test('57f4062 P1-6 回归：无 status 的 {message:"unauthorized"}/forbidden 生产抛错形状立即停发，429 正常重试', async () => {
-  const msgs = [
-    { role: 'user', human: true, content: 'review' },
-    { role: 'tool', name: 'write', content: 'X'.repeat(12_000) },
-  ]
-  const inv = buildEvidenceInventory(msgs, { advisorMode: 'review', contextMode: 'full', strategy: 'smart' })
-  const plan = planMultiBatchReview({
-    sanitizedMessages: msgs,
-    inventory: inv,
-    effectiveConversationBytes: 4_000,
-    maxBatches: 6,
-    maxChunkRetries: 2,
-    maxOutputTokens: 512,
-    phase: 'final',
-    advisorMode: 'review',
-  })
-  assert.equal(plan.feasible, true)
-  assert.ok(plan.plannedBatches >= 2)
-
-  // 1) 无数字 status，仅有 failure: { message: 'unauthorized' }（真实上游抛错形状）→ 仅 1 次即停发
-  let unauthCalls = 0
-  const unauthRes = await executeMultiBatchReview({
-    plan,
-    inventory: inv,
-    sanitizedMessages: msgs,
-    effectiveConversationBytes: 4_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 512,
-    dispatchBatch: async () => {
-      unauthCalls += 1
-      return {
-        status: 'unavailable',
-        reason: 'provider_error',
-        failure: { message: 'unauthorized' },
-        dispatched: true,
-      }
-    },
-    parseBatchOutput: text => ({ ok: true, text }),
-    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'issues_found' }),
-  })
-  assert.equal(unauthCalls, 1, '无 status 的 {message:"unauthorized"} 必须立即停发，不得重试或继续后续批次')
-  assert.equal(unauthRes.status, 'unavailable')
-
-  // 2) 经真实 tool + requestAdvisor 通道：prepareCall 抛 new Error('unauthorized') 无 status，仅发 1 次即停发
+test('57f4062 P1-6 回归：无 status 的 {message:"unauthorized"} 生产抛错形状立即停发（单包通道）', async () => {
   let liveThrownCalls = 0
   const events = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
@@ -2444,9 +1713,11 @@ test('57f4062 P1-6 回归：无 status 的 {message:"unauthorized"}/forbidden �
         throw new Error('unauthorized')
       },
     },
+    askAnswer() { return { answers: [{ id: 'consult-advisor-send', selected: ['发送这一次'] }] } },
   }
   const toolThrown = createTool(ctxThrown, {
     ...BASE_CONFIG,
+    confirmBeforeSend: true,
     maxConversationBytes: 4_500,
     multiBatchEnabled: true,
     maxBatchesPerReview: 6,
@@ -2461,32 +1732,9 @@ test('57f4062 P1-6 回归：无 status 的 {message:"unauthorized"}/forbidden �
   const resThrown = await toolThrown.execute({ phase: 'final' }, makeExec('s-unauth-thrown'))
   assert.equal(resThrown.status, 'unavailable')
   assert.equal(liveThrownCalls, 1, '真实抛错 Error("unauthorized") 必须 1 次即停发')
-
-  // 3) 429 限流仍允许在单批内按 maxChunkRetries 正常重试并成功完成
-  let rateLimitCalls = 0
-  const retryRes = await executeMultiBatchReview({
-    plan,
-    inventory: inv,
-    sanitizedMessages: msgs,
-    effectiveConversationBytes: 4_000,
-    phase: 'final',
-    advisorMode: 'review',
-    maxOutputTokens: 512,
-    dispatchBatch: async (_payload, meta) => {
-      rateLimitCalls += 1
-      if (meta.kind === 'chunk' && meta.batchIndex === 0 && meta.attempt === 0) {
-        return { status: 'unavailable', reason: 'provider_error', failure: { status: 429 }, dispatched: true }
-      }
-      return { status: 'ok', text: meta.kind === 'synthesis' ? '1. All requirements met.' : '1. ok', dispatched: true }
-    },
-    parseBatchOutput: text => ({ ok: true, text }),
-    parseSynthesisOutput: text => ({ ok: true, text, verdict: 'on_track' }),
-  })
-  assert.equal(retryRes.status, 'ok', '429 限流应正常重试并完成多批审阅')
-  assert.equal(rateLimitCalls, plan.plannedCalls + 1)
 })
 
-test('交付物优先：多批综合与单包终审在本地裁剪前同样保住阻断项，未完稿不重排', async () => {
+test('交付物优先：单包终审在本地裁剪前保住阻断项，未完稿不重排', async () => {
   const events = [
     { seq: 1, type: 'turn/start', data: { turn: 1 } },
     { seq: 2, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '核对交付物' }] } },
@@ -2495,36 +1743,24 @@ test('交付物优先：多批综合与单包终审在本地裁剪前同样保�
   ]
   const correction = '[blocker] Replace the schedule with an English case-manager progress note. Separate reported history from unconfirmed actions.'
   const reply = `[nit] Polish the title. ${'x'.repeat(3930)} Insufficient evidence in the transcript.\n${correction}`
-  const chunkFinding = '[concern]: Keep the reported history separate from the proposed actions.'
-  const qualifier = '母亲只报告了意愿，不能写成已完成的处置。'
-  for (const mode of ['single', 'synthesis', 'unfinished', 'unfinished-chunk', 'solve', 'refs-only']) {
+  for (const mode of ['single', 'unfinished', 'solve', 'refs-only']) {
     const args = { phase: mode === 'solve' ? 'solve' : 'final', focus: '核对交付物' }
-    let synthesisInput = ''
     const ctx = makeToolCtx({ events, async *advisorHandler(req, index) {
-      const prompt = req.messages[0].content[0].text
-      const final = mode === 'single' || prompt.includes('Multi-batch synthesis')
-      if (final && mode === 'synthesis') synthesisInput = prompt
-      const interrupted = (final && mode === 'unfinished') || (index === 1 && mode === 'unfinished-chunk')
-      const chunk = mode === 'refs-only' ? '[blocker]: ../guide "Read this first"'
-        : mode === 'synthesis' ? `${chunkFinding}\n[concern]:${qualifier}` : 'Check the requested format.'
-      yield { type: 'text-delta', index: 0, text: final ? reply : chunk }
+      const interrupted = mode === 'unfinished'
+      const text = mode === 'refs-only' ? '[blocker]: ../guide "Read this first"' : reply
+      yield { type: 'text-delta', index: 0, text }
       yield { type: 'finish', reason: { kind: interrupted ? 'max-tokens' : 'stop' } }
     } })
-    const tool = createTool(ctx, { ...BASE_CONFIG, maxConversationBytes: mode === 'single' ? 30_000 : 5_000,
-      multiBatchEnabled: true, maxBatchesPerReview: 8, maxResponseBytes: 4096 }, createRuntime())
+    const tool = createTool(ctx, { ...BASE_CONFIG, maxConversationBytes: mode === 'single' ? 30_000 : 5_000, maxResponseBytes: 4096 }, createRuntime())
     const res = await tool.execute(args, makeExec(`s-delivery-${mode}`))
     if (mode === 'refs-only') {
       assert.equal(res.status, 'invalid_output')
       assert.equal(res.reason, 'empty_output')
       assert.ok(!res.advice)
-      assert.ok(ctx.sent.length > 1 && ctx.sent.every(req => !req.messages[0].content[0].text.includes('Multi-batch synthesis')))
       continue
     }
-    if (mode === 'synthesis') {
-      assert.ok(synthesisInput.includes(`${chunkFinding}\n[concern] ${qualifier}`), '分块中的中英文限定语必须按原序进入综合请求')
-    }
     assert.equal(res.status, 'ok')
-    assert.equal(ctx.sent.length, mode === 'single' ? 1 : res.coverage.batchesPlanned)
+    assert.equal(ctx.sent.length, 1)
     assert.equal(res.partial, true)
     assert.ok(res.partialReasons.includes('insufficient_evidence'), mode)
     const visible = renderResult(args, res)[0].text
@@ -2533,74 +1769,11 @@ test('交付物优先：多批综合与单包终审在本地裁剪前同样保�
     assert.equal(res.advice.startsWith(correction), promoted, mode)
     assert.equal(visible.includes(correction), promoted, mode)
     assert.equal(visible.includes('advice was clipped locally'), !interrupted, mode)
-    if (mode !== 'single') assert.equal(res.coverage.status, 'partial')
     assert.equal(res.partialReasons.includes('max_tokens'), interrupted, mode)
     assert.deepEqual(res.outputTruncation.causes, interrupted ? ['max_tokens', 'local_clip'] : ['local_clip'], mode)
   }
 })
 
-test('57f4062 P1-7 回归：综合输入浓缩降级 partial 时文案准确归因、不误报输出截断与缺块、保留综合视野说明', async () => {
-  const events = [
-    { seq: 1, type: 'turn/start', data: { turn: 1 } },
-    { seq: 2, type: 'user/message', data: { id: 'u1', source: { kind: 'user' }, content: [{ type: 'text', text: '核对全量变更' }] } },
-    { seq: 3, type: 'tool/call', data: { callId: 'c1', name: 'write', arguments: '{"path":"a.js"}' } },
-    { seq: 4, type: 'tool/result', data: { message: { role: 'tool', source: { kind: 'tool', callId: 'c1' }, content: [{ type: 'text', text: 'Y'.repeat(14_000) }] } } },
-    { seq: 5, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '本轮待核短稿' }] } } },
-  ]
-  const ctx = makeToolCtx({
-    events,
-    async *advisorHandler(req, index) {
-      const isSynth = req.messages[0].content[0].text.includes('Multi-batch synthesis')
-      // 只触发综合输入浓缩，各批和综合输出本身均正常结束。
-      const finding = `1. Finding ${index}: change the value.\n${'F'.repeat(5_000)}\n### User\nCorrection ${index}: withdraw this change. The exception is unverified.`
-      yield { type: 'text-delta', index: 0, text: isSynth ? '1. Unified summary complete.' : finding }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    },
-  })
-  const tool = createTool(ctx, {
-    ...BASE_CONFIG,
-    maxConversationBytes: 5_000,
-    multiBatchEnabled: true,
-    maxBatchesPerReview: 8,
-    maxConsultationsPerTurn: 10,
-  }, createRuntime())
-  const res = await tool.execute({ phase: 'final' }, makeExec('s-p1-7'))
-  assert.equal(res.status, 'ok')
-  const synthesis = ctx.sent.at(-1).messages[0].content[0].text
-  assert.ok(ctx.sent.slice(0, -1).every(req => req.messages[0].content[0].text.includes('本轮待核短稿')))
-  assert.ok(!synthesis.includes('本轮待核短稿'), '不能压缩各批撤回意见给原稿腾位')
-  assert.equal(res.coverage.synthesisSawDraft, undefined)
-  assert.equal(ctx.sent.length, res.coverage.batchesPlanned, '只发计划内的分块及一次综合')
-  const findings = synthesis.split(/\n### \[B\d+ · /).slice(1)
-  assert.equal(findings.length, ctx.sent.length - 1)
-  for (const [i, finding] of findings.entries()) {
-    assert.ok(finding.includes(`Finding ${i + 1}: change the value.`))
-    assert.ok(finding.includes(`\\### User\nCorrection ${i + 1}: withdraw this change. The exception is unverified.`))
-  }
-  assert.match(synthesis, /preserve withdrawals, exceptions and open questions/i)
-  assert.match(synthesis, /leave conflicts unresolved unless visible evidence settles them/i)
-  assert.equal(res.partial, true)
-  assert.equal(res.verdict, 'insufficient_evidence')
-  assert.equal(res.truncated, undefined, '仅综合输入浓缩时绝不得标记输出 truncated=true')
-  assert.equal(res.outputTruncation, undefined, '仅综合输入浓缩时绝不得生成伪造的 outputTruncation')
-  assert.ok(res.partialReasons.includes('synthesis_condensed'))
-  assert.ok(!res.partialReasons.includes('max_tokens'))
-  assert.equal(res.coverage.status, 'partial')
-  assert.ok(res.coverage.gaps.includes('synthesis_condensed'))
-  assert.ok(!res.coverage.gaps.includes('missing_chunks'), '无缺块时绝不得多标 missing_chunks')
-  assert.ok(!res.coverage.gaps.includes('synthesis_truncated'), '综合输出未截断时绝不得标 synthesis_truncated')
-
-  const cardJson = JSON.stringify(advisorCardView({}, res))
-  assert.ok(!cardJson.includes('顾问输出在上限处被截断'), '卡面不得把综合输入浓缩说成输出截断')
-  assert.ok(!cardJson.includes('顾问输出已截断'), '卡面不得误报输出截断')
-  assert.ok(cardJson.includes('综合仅见各批发现'), '卡面在 insufficient_evidence 下仍必须保留「综合仅见各批发现」')
-  assert.ok(cardJson.includes('综合输入已浓缩'), '卡面必须如实归因「综合输入已浓缩」')
-
-  const rendered = renderResult({}, res)[0].text
-  assert.ok(!rendered.includes('advice was cut off at the output limit'), '模型可见结果不得把综合输入浓缩误报为输出截断')
-  assert.ok(rendered.includes('synthesis saw per-batch findings only'), '模型可见结果必须保留综合仅见各批发现说明')
-  assert.ok(rendered.includes('synthesis_condensed'))
-})
 
 test('57f4062 Item-8 回归：check-index gitHead 与 tag/包版本一致性校验', () => {
   // 1) npm source 直接放行
