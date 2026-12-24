@@ -27,9 +27,10 @@
         pilotPreset: ''
         # single-dispatch (default) or allow-unverified (escape hatch, no enforcement).
         routeContract: 'single-dispatch'
-        # Meaningful for antigravity: 'cli' pins agyTransport:'cli' per advisor call.
+        # Applies ONLY when provider is 'antigravity' (other providers do not use agy/CLI):
+        # 'cli' pins agyTransport:'cli' per advisor call.
         routeTransport: 'cli'
-        # Optional defense in depth for antigravity: pass agySandbox:true per call.
+        # Optional defense in depth (antigravity ONLY): pass agySandbox:true per call.
         routeSandbox: false
         # Omit maxInputTokens, maxOutputTokens, maxConversationBytes, and maxEvents so
         # built-in adaptive defaults apply: tool, explicit audit, and finalReview calls

@@ -26,6 +26,12 @@ import {
 
 const VALID_EFFORTS = new Set(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
 
+// DSH Go 面板暂为只读提示：文案直接给出当前对话可用的 /advisor 命令，避免手机端无处操作。
+const TOAST_TOGGLE_ENABLED = '顾问按对话自决：发送 /advisor on 或 /advisor off（桌面端也可用顾问胶囊）'
+const TOAST_STRATEGY = '协作模式按本对话自决：发送 /advisor session strategy <minimax|breakthrough|proactive>'
+const TOAST_FINAL_REVIEW = '收尾复核（finalReview）按对话自决：发送 /advisor session finalReview on 或 off'
+const TOAST_MODEL = '模型按当前对话自决：发送 /advisor <provider>/<model>（可用 /advisor models 查看）'
+
 /**
  * 注册 DSH Go 原生插槽。
  *
@@ -158,10 +164,10 @@ export function createDshGoHost(deps) {
             }
           },
           actions: {
-            'toggle-enabled': () => [{ type: 'toast', text: '顾问按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
-            'advisor-strategy': () => [{ type: 'toast', text: '协作模式在本对话的顾问胶囊中选择（默认会诊）' }],
+            'toggle-enabled': () => [{ type: 'toast', text: TOAST_TOGGLE_ENABLED }],
+            'advisor-strategy': () => [{ type: 'toast', text: TOAST_STRATEGY }],
             'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-model'),
-            'advisor-final-review': () => [{ type: 'toast', text: '收尾复核（finalReview）按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
+            'advisor-final-review': () => [{ type: 'toast', text: TOAST_FINAL_REVIEW }],
             'open-model-picker': () => ({ open: 'panel:advisor-model' }),
             'copy-stats': scope => {
               const config = readConfig()
@@ -213,11 +219,11 @@ export function createDshGoHost(deps) {
               pickerStep = config.provider === '' ? 'providers' : 'models'
               return { type: 'refresh' }
             },
-            'toggle-enabled': () => [{ type: 'toast', text: '顾问按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
-            'toggle-final-review': () => [{ type: 'toast', text: '收尾复核（finalReview）按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
+            'toggle-enabled': () => [{ type: 'toast', text: TOAST_TOGGLE_ENABLED }],
+            'toggle-final-review': () => [{ type: 'toast', text: TOAST_FINAL_REVIEW }],
             'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-stats'),
-            'advisor-provider': () => [{ type: 'toast', text: '请在桌面端当前对话的顾问胶囊中选择模型' }],
-            'advisor-model': () => [{ type: 'toast', text: '请在桌面端当前对话的顾问胶囊中选择模型' }],
+            'advisor-provider': () => [{ type: 'toast', text: TOAST_MODEL }],
+            'advisor-model': () => [{ type: 'toast', text: TOAST_MODEL }],
           },
         })
       })
