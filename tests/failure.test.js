@@ -14,7 +14,6 @@ import {
   httpStatusOf,
   isClientErrorFailure,
   isFallbackEligible,
-  normalizeFallbackRoute,
 } from '../src/failure.js'
 import { requestAdvisor } from '../src/advisor-client.js'
 import { buildResult, renderResult } from '../src/result.js'
@@ -73,13 +72,13 @@ test('失败文案：每一类都明说「本轮没有给出意见」（不误�
   assert.ok(failureText(FAILURE_KIND.RATE_LIMITED, 'en').includes('no advice was given'))
 })
 
-test('降级资格：只有限流 / 5xx / 路由不可用可以换路由重试', () => {
+test('可重试资格（历史名称保留）：只有限流 / 5xx / 路由不可用返回 true', () => {
   assert.equal(isFallbackEligible(FAILURE_KIND.RATE_LIMITED), true)
   assert.equal(isFallbackEligible(FAILURE_KIND.SERVER_ERROR), true)
   assert.equal(isFallbackEligible(FAILURE_KIND.ROUTE_UNAVAILABLE), true)
   assert.equal(isFallbackEligible(FAILURE_KIND.TIMEOUT), false)
   assert.equal(isFallbackEligible(FAILURE_KIND.UNPARSABLE_OUTPUT), false)
-  // 截断不可降级：同一份请求换个上游，还是会撞同一个长度上限。
+  // 截断不可重试：同一份请求重试，还是会撞同一个长度上限。
   assert.equal(isFallbackEligible(FAILURE_KIND.TRUNCATED_OUTPUT), false)
   assert.equal(isFallbackEligible(FAILURE_KIND.CANCELLED), false)
   assert.equal(isFallbackEligible(FAILURE_KIND.UNKNOWN), false)
@@ -131,17 +130,6 @@ test('顾问输出超长：已收集到的正文要保留（不能整段丢掉�
   assert.equal(response.status, 'ok')
   assert.equal(response.truncated, true)
   assert.ok(response.text.length > 0, '已收集到的正文必须保留')
-})
-
-test('降级路由归一化：只认 provider/model，写坏了就当没配', () => {
-  assert.deepEqual(normalizeFallbackRoute('a/b'), { provider: 'a', model: 'b' })
-  assert.deepEqual(normalizeFallbackRoute(' a / b '), { provider: 'a', model: 'b' })
-  assert.equal(normalizeFallbackRoute(''), undefined)
-  assert.equal(normalizeFallbackRoute('   '), undefined)
-  assert.equal(normalizeFallbackRoute('noslash'), undefined)
-  assert.equal(normalizeFallbackRoute('/b'), undefined)
-  assert.equal(normalizeFallbackRoute('a/'), undefined)
-  assert.equal(normalizeFallbackRoute(undefined), undefined)
 })
 
 // --- 顾问客户端：失败带类别 + 降级路由 ---

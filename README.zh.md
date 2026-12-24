@@ -146,7 +146,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 ### 受控多批工具复核
 
-多批证据复核只作用于主动 `tool` 通道。将 `multiBatchEnabled=true` 后，当单包预算装不下必要证据时，规划器才会拆分发送；`maxBatchesPerReview` 限制证据分块数为 1–16（默认 `6`），`maxChunkRetries` 限制每个失败证据分块的补发次数为 0–3（默认 `1`）。证据分块之后还会有一次综合调用，因此确认预览同时列出逻辑调用数与包含备用路由在内的最坏物理派发数。
+多批证据复核只作用于主动 `tool` 通道。将 `multiBatchEnabled=true` 后，当单包预算装不下必要证据时，规划器才会拆分发送；`maxBatchesPerReview` 限制证据分块数为 1–16（默认 `6`），`maxChunkRetries` 限制每个失败证据分块的补发次数为 0–3（默认 `1`）。证据分块之后还会有一次综合调用，因此确认预览同时列出逻辑调用数与最坏物理派发数（按 `batchCount * (1 + maxChunkRetries) + 1` 计算；`fallbackRoute` 已于 0.15.0 移除，不再因备用路由放大）。
 
 只要形成可行的多批计划，即使 `confirmBeforeSend=false` 也必须先对整份计划确认一次。确认绑定精确的分块正文与边界、`planVersion`、计划调用与重试/最坏派发上限、图片与截断标志，并由守卫校验路由与设置指纹；内容、分块边界、批次数、路由或相关设置变化都会使原批准失效。明确拒绝、未回答、超时或宿主没有确认入口时，结果会以可见终态结束且零派发。普通单包工具调用仍遵循原确认开关。自动收尾复核与 proactive 不继承此开关，始终单包并沿用既有裁剪/覆盖率报告；任一分块失败或综合输出被截断时，覆盖率保持 partial，完整覆盖基线不推进。
 
@@ -217,7 +217,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 |---|---|---|
 | `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱、长编号 |
 | `secretPolicy` | `mask` | 命中高置信凭据时打码；`block` 则整次拦截 |
-| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次常规外发前都要确认预览；关闭后普通单包外发静默进行（含已配置备用路由时的整包重试），设置页在启用决策点与隐私区都显示当前模式。无论此开关如何，**显式独立复核（`/advisor audit`）与可行的多批工具计划都强制确认**：前者逐次展示整包预览，后者对整份计划确认一次；改配置或升级后以实际 profile 为准 |
+| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次常规外发前都要确认预览；关闭后普通单包外发静默进行（`fallbackRoute` 已于 0.15.0 移除，不再有备用路由整包重试），设置页在启用决策点与隐私区都显示当前模式。无论此开关如何，**显式独立复核（`/advisor audit`）与可行的多批工具计划都强制确认**：前者逐次展示整包预览，后者对整份计划确认一次；改配置或升级后以实际 profile 为准 |
 | `maxConversationBytes` | `120000`（`tool`、`audit` 与 `finalReview` 可自适应） | 省略且窗口可验证时（经 `resolveModelInfo` / 目录 / `modelContextWindow`），`tool`、显式 `audit` 与 `finalReview` 最高扩至 `320000` 字节；`proactive` 与未知窗口沿用 `120000`；显式配置（含 `120000`）始终作为上限。系统策略、附注、槽位与图片块另计。 |
 
 细节见 [安全策略](docs/SECURITY.zh.md)（[English](.github/SECURITY.md)）。
@@ -244,7 +244,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `pilotPreset` | 否（patch） | 试点 preset；空串表示不筛选 |
 | `maxConversationBytes` / `maxOutputTokens` / `maxEvents` / `maxFocusCodePoints` | 否（patch） | 转录字节预算（默认 `120000`，省略且窗口可验证时 `tool`、显式 `audit` 与 `finalReview` 最高扩至 `320000`，`proactive` 与未知窗口沿用 `120000`，显式配置含 `120000` 始终作为上限） / 输出控制：**未显式配置 `maxOutputTokens` 时插件不下发 `maxTokens`、不做声明上限上探、不做硬顶回退**；`maxTokens` 未定义时预算预占按 `ceil(输入字节/3)+4096` 保守输出预留计算（不是下发上限，不按 0），结束后按真实 usage 结算；宿主 `prepareCall` 可能填入模型默认 `maxTokens`，插件把宿主实际生效值 `hostMaxTokens` 与 `hostMaxTokensSource` 写入诊断、决策日志与 last dispatch（含 proactive 截断），因此界面与文档不宣称“无上限”。**显式配置 `maxOutputTokens` 时原样下发并记录来源；显式值可能低于模型默认或导致思考过程占满额度而截断，由用户自行承担，插件不再动态上探或代改。** 本地正文上限 `maxResponseBytes` 默认 `32768` 保持不变 / 本地事件窗口上限（默认 `4000`） / `focus` 提问码点上限（默认 `2048`，范围 `256–8192`，超限显式拒发并回报精确码点数与超出量；**隐私提示**：`focus` 在 `privacyTier=summary` 下同样会外发，调大上限会放大自由文本外发面，最小化场景建议保持默认） |
 | `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security`。**实际来源**：安装补丁不写死 `contextMode`；工具通道与收尾复核按 `args.context` → 显式配置的 `contextMode` → `breakthrough` 策略下 `compact` → 否则 `full`；定时巡检在未显式配置时固定 `compact` |
-| `confirmBeforeSend` | 是 | 常规单包通道逐次确认预览（关闭时设置页展示静默外发与备用路由整包重发提示）。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。**tool 多批计划即使该开关为 `false` 也必须先做一次整计划确认**；预览覆盖每个证据分块、综合调用、重试/备用路由上限与最坏物理派发次数。自动收尾复核 / proactive 不继承 tool 分批，始终单包。**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
+| `confirmBeforeSend` | 是 | 常规单包通道逐次确认预览（关闭时设置页展示静默外发提示）。**实际来源**：代码归一化默认 `true`，安装补丁（`cordis.patch.yml`）写入 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。**tool 多批计划即使该开关为 `false` 也必须先做一次整计划确认**；预览覆盖每个证据分块、综合调用、重试上限与最坏物理派发次数（`fallbackRoute` 已于 0.15.0 移除）。自动收尾复核 / proactive 不继承 tool 分批，始终单包。**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
 | `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 是（高级选项） | 会话内 / 每日的顾问 token 上限，`0` 或留空 = 不限（只在单个 DSH 进程内协调；已真实派发的已知 token 计入）；Web 设置页放在「高级选项」 |

@@ -25,8 +25,11 @@
  * ------------------------------
  * #9 的 `gates.fallback` 指的是「顾问没按严重度格式输出 → 保守整段打回主模型」，
  * 那是**成功**路径上的门限判定（见 `src/review.js` 的 `gateReviewFindings`）。
- * 本模块只描述**失败**路径，两者不共用字段、不共用判定路径：本模块的降级路由
- * （`fallbackRoute` 配置项）是「换一条路由重试」，与 `gates.fallback` 无关。
+ * 本模块只描述**失败**路径，两者不共用字段、不共用判定路径。
+ * （历史：本模块曾为 `fallbackRoute` 降级路由提供「换一条路由重试」的判定；
+ * `fallbackRoute` 配置项与降级换路已于 0.15.0 移除。`isFallbackEligible` /
+ * `FALLBACK_ELIGIBLE_KINDS` 仍保留，供 `src/batch-review.js` 判断多批审阅中
+ * 哪些 `unavailable` 失败属于可重试的瞬态错误类，与 `gates.fallback` 无关。）
  */
 
 /** 失败类别。 */
@@ -102,17 +105,21 @@ const FAILURE_TEXT_EN = Object.freeze({
 })
 
 /**
- * 判定为「可以换一条路由重试」的类别。
+ * 判定为「可重试的瞬态失败」的类别（历史名称保留）。
  *
- * 只包含**这次失败换个上游可能就好了**的情况：
- * - 限流（429）：换账号/换厂商即可；
- * - 5xx：换厂商即可；
- * - 路由不可用：原路由这次没起来，换一条可能能起来。
+ * 原用于 `fallbackRoute` 降级换路；该配置项已于 0.15.0 移除，单包通道不再换路重试。
+ * 现由 `src/batch-review.js` 复用：`unavailable` 且属于下列类别的批次失败允许在
+ * `maxChunkRetries` 内重试，其余 `unavailable` 立即停发。
+ *
+ * 只包含**换个时机/上游可能恢复**的情况：
+ * - 限流（429）：配额或限流可能恢复；
+ * - 5xx：上游服务暂时错误；
+ * - 路由不可用：原路由这次没起来。
  *
  * 明确排除：
  * - 超时：同一个上游再试一次大概率还是超时，而且会把用户的等待时间翻倍；
- * - 输出无法解析：换路由也解决不了「模型没按格式输出」；
- * - 输出被截断：同一份请求换个上游重试，还是会撞同一个长度上限——白等一倍时间；
+ * - 输出无法解析：重试也解决不了「模型没按格式输出」；
+ * - 输出被截断：同一份请求重试，还是会撞同一个长度上限——白等一倍时间；
  * - 被取消：那是用户的意思，绝不重试。
  */
 export const FALLBACK_ELIGIBLE_KINDS = Object.freeze([
@@ -339,26 +346,10 @@ export function failureCode(kind) {
 }
 
 /**
- * 判断某类失败是否值得换一条路由重试。
+ * 判断某类失败是否属于可重试的瞬态类别。
  * @param {string} kind 失败类别。
- * @returns {boolean} 是否可降级重试。
+ * @returns {boolean} 是否可重试（多批审阅的批次补发使用）。
  */
 export function isFallbackEligible(kind) {
   return FALLBACK_ELIGIBLE_KINDS.includes(kind)
-}
-
-/**
- * 归一化一条降级路由配置（`provider/model`）。
- * @param {unknown} value 原始值。
- * @returns {{provider: string, model: string}|undefined} 路由；未配置时 undefined。
- */
-export function normalizeFallbackRoute(value) {
-  const raw = typeof value === 'string' ? value.trim() : ''
-  if (raw === '') return undefined
-  const slash = raw.indexOf('/')
-  if (slash <= 0 || slash >= raw.length - 1) return undefined
-  const provider = raw.slice(0, slash).trim()
-  const model = raw.slice(slash + 1).trim()
-  if (provider === '' || model === '') return undefined
-  return { provider, model }
 }
