@@ -15,7 +15,7 @@
  * `status` / `reason` / `code` / `route` / `durationMs` / `usage` 一律照旧。
  */
 
-import { COMPACTED_EVIDENCE_NOTE, FINAL_ADOPTION_CHECK, FINAL_DELIVERY_CHECK } from './policy.js'
+import { BREAKTHROUGH_ADOPTION_GUARD, COMPACTED_EVIDENCE_NOTE, FINAL_ADOPTION_CHECK, FINAL_DELIVERY_CHECK } from './policy.js'
 import { FAILURE_KIND, failureText } from './failure.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } from './advisor-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
@@ -338,6 +338,10 @@ export function buildResult(status, extra = {}) {
     }
     const coverage = sanitizeCoverage(extra.coverage)
     if (coverage !== undefined) result.coverage = coverage
+    if (extra.strategy === 'breakthrough' || extra.strategy === 'minimax' || extra.strategy === 'proactive') {
+      result.strategy = extra.strategy
+    }
+    if (extra.finalOutcome === 'no_concerns') result.finalOutcome = 'no_concerns'
   } else {
     result.reason = extra.reason ?? REASONS[status]
     if (typeof extra.code === 'string' && extra.code.length > 0) result.code = extra.code
@@ -380,6 +384,8 @@ export const OUTPUT_SCHEMA = {
     failureText: { type: 'string' },
     verdict: { type: 'string', enum: ['on_track', 'issues_found', 'insufficient_evidence'] },
     advice: { type: 'string' },
+    strategy: { type: 'string', enum: ['minimax', 'breakthrough', 'proactive'] },
+    finalOutcome: { type: 'string', enum: ['no_concerns'] },
     partial: { type: 'boolean' },
     partialReasons: { type: 'array', items: { type: 'string', enum: [...PARTIAL_REASONS] } },
     truncated: { type: 'boolean' },
@@ -503,8 +509,13 @@ export function renderResult(args, value) {
       .filter(Boolean).join(' · ')
     const coverageLine = formatCoverageHeader(value.coverage) + formatCoverageDetails(value)
     const noConcerns = isFinalNoConcerns(args, value)
+      || (args?.phase !== 'final' && value.finalOutcome === 'no_concerns' && value.advice === ''
+        && value.partial !== true && value.truncated !== true && !hasInputTruncation(value))
     const noticeOnly = noConcerns || (value.partial === true && !value.advice.trim())
     const finalAdvice = args?.phase === 'final' && value.advice.trim() !== ''
+    // O1：breakthrough 非 final 的建议正文附带防退化采纳护栏；minimax 与 final 渲染不变。
+    const breakthroughAdvice = args?.phase !== 'final' && value.strategy === 'breakthrough'
+      && value.advice.trim() !== '' && !noticeOnly
     const header = [
       `[${noticeOnly ? 'advisor-status' : 'advisor'}${meta ? ` — ${meta}` : ''}]`,
       noConcerns ? 'NO_CONCERNS' : noticeOnly ? 'Incomplete review; no conclusion.'
@@ -514,6 +525,7 @@ export function renderResult(args, value) {
       ...(!noticeOnly && value.coverage?.status === 'compacted' ? [COMPACTED_EVIDENCE_NOTE] : []),
       ...(noticeOnly && value.partial && selfCheck ? [selfCheck] : []),
       ...(finalAdvice ? [FINAL_ADOPTION_CHECK] : []),
+      ...(breakthroughAdvice ? [BREAKTHROUGH_ADOPTION_GUARD] : []),
     ].join('\n')
     const causes = Array.isArray(value.outputTruncation?.causes) ? value.outputTruncation.causes : []
     const localClipOnly = causes.length === 1 && causes[0] === 'local_clip'

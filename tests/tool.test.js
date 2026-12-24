@@ -418,6 +418,7 @@ test('对话中的图片块会随请求一并传给顾问模型', async () => {
   assert.equal(sentContent.length, 2)
   assert.equal(sentContent[0].type, 'text')
   assert.deepEqual(sentContent[1], imgBlock)
+  assert.match(sentContent[0].text, /\[Images attached:/, '有图送达时 user 尾部追加看图规则')
 })
 
 test('默认路径优先用 sessionQuery.observeSession 读取跨轮全量对话并释放租约', async () => {
@@ -651,6 +652,131 @@ test('上游失败不消耗成功额度，允许重试直至 attempt 上限后�
   assert.equal(third.status, 'ok')
   const fourth = await tool.execute({ phase: 'final' }, exec())
   assert.equal(fourth.status, 'turn_limit')
+})
+
+
+// --- O1：breakthrough 非 final 工具通道静默门、严重度过滤与采纳护栏 ---
+const BT = { ...CONFIG, strategy: 'breakthrough', confirmBeforeSend: false }
+
+test('O1 breakthrough 非 final：完整 NO_CONCERNS 静默 noticeOnly（verdict on_track / advice 空 / finalOutcome no_concerns）', async () => {
+  const ctx = makeCtx({ advisorOutput: 'NO_CONCERNS' })
+  const tool = createTool(ctx, BT, createRuntime())
+  const result = await tool.execute({ phase: 'solve', focus: '检查这个推导是否成立' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(result.verdict, 'on_track')
+  assert.equal(result.advice, '')
+  assert.equal(result.finalOutcome, 'no_concerns')
+  assert.equal(result.strategy, 'breakthrough')
+  assert.equal(result.partial, undefined)
+  const text = tool.output.render({ phase: 'solve' }, result)[0].text
+  assert.match(text, /^\[advisor-status/)
+  assert.match(text, /\nNO_CONCERNS/)
+  assert.doesNotMatch(text, /untrusted advisor suggestion/)
+  assert.doesNotMatch(text, /Acting on this advice/)
+  for (const key of Object.keys(result)) {
+    assert.ok(Object.hasOwn(OUTPUT_SCHEMA.properties, key), `OUTPUT_SCHEMA 缺少字段 ${key}`)
+  }
+})
+
+test('O1 breakthrough 非 final：partial 的 NO_CONCERNS 保留原有残缺警告与未背书语义', async () => {
+  const ctx = makeCtx({})
+  ctx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      ctx.calls.streamed += 1
+      yield { type: 'text-delta', index: 0, text: 'NO_CONCERNS' }
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    },
+  })
+  const tool = createTool(ctx, BT, createRuntime())
+  const result = await tool.execute({ phase: 'solve', focus: '检查推导' }, exec())
+  assert.equal(result.status, 'ok')
+  assert.equal(result.partial, true)
+  assert.ok(result.partialReasons.includes('max_tokens'))
+  assert.equal(result.verdict, 'insufficient_evidence')
+  assert.equal(result.advice, '')
+  assert.equal(result.finalOutcome, undefined)
+  const text = tool.output.render({ phase: 'solve' }, result)[0].text
+  assert.match(text, /\[Partial review: max_tokens/)
+  assert.match(text, /Incomplete review; no conclusion/)
+
+  // 残缺输出里的 [nit] 也不得被静默吞掉：保留 partial 警告与未写完正文。
+  const nitCtx = makeCtx({})
+  nitCtx.llm.prepareCall = async config => ({
+    config: { ...config },
+    async *stream() {
+      nitCtx.calls.streamed += 1
+      yield { type: 'text-delta', index: 0, text: '[nit] Tidy the heading.' }
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    },
+  })
+  const nitTool = createTool(nitCtx, BT, createRuntime())
+  const nitPartial = await nitTool.execute({ phase: 'solve', focus: '检查推导' }, exec())
+  assert.equal(nitPartial.status, 'ok')
+  assert.equal(nitPartial.partial, true)
+  assert.equal(nitPartial.advice, '[nit] Tidy the heading.', '残缺输出不得按全 nit 静默')
+  assert.equal(nitPartial.finalOutcome, undefined)
+  assert.equal(nitPartial.verdict, 'insufficient_evidence')
+  const nitText = nitTool.output.render({ phase: 'solve' }, nitPartial)[0].text
+  assert.match(nitText, /\[Partial review: max_tokens/)
+  assert.match(nitText, /Tidy the heading/)
+})
+
+test('O1 breakthrough 非 final：全 [nit] 静默丢弃；[blocker]+[nit] 只交付 blocker 行', async () => {
+  const nits = makeCtx({ advisorOutput: '[nit] Tidy the heading.\n[nit] Rename the variable.' })
+  const nitTool = createTool(nits, BT, createRuntime())
+  const nitResult = await nitTool.execute({ phase: 'solve', focus: '检查推导' }, exec())
+  assert.equal(nitResult.status, 'ok')
+  assert.equal(nitResult.advice, '')
+  assert.equal(nitResult.verdict, 'on_track')
+  assert.equal(nitResult.finalOutcome, 'no_concerns')
+  const nitText = nitTool.output.render({ phase: 'solve' }, nitResult)[0].text
+  assert.match(nitText, /^\[advisor-status/)
+  assert.match(nitText, /NO_CONCERNS/)
+  assert.doesNotMatch(nitText, /Tidy the heading/)
+
+  const mixed = makeCtx({ advisorOutput: '[blocker] Fix the off-by-one in merge.\n[nit] Rename the variable.\n[concern] Check the empty input.' })
+  const mixTool = createTool(mixed, BT, createRuntime())
+  const mixResult = await mixTool.execute({ phase: 'solve', focus: '检查推导' }, exec())
+  assert.equal(mixResult.status, 'ok')
+  assert.equal(mixResult.verdict, 'issues_found')
+  assert.equal(mixResult.advice, '[blocker] Fix the off-by-one in merge.\n[concern] Check the empty input.')
+  assert.doesNotMatch(mixResult.advice, /\[nit\]/)
+  assert.doesNotMatch(mixResult.advice, /Rename the variable/)
+  const mixText = mixTool.output.render({ phase: 'solve' }, mixResult)[0].text
+  assert.match(mixText, /Fix the off-by-one/)
+  assert.match(mixText, /Acting on this advice/)
+  assert.match(mixText, /ignore \[nit\]/)
+  assert.doesNotMatch(mixText, /Rename the variable/)
+})
+
+test('O1 breakthrough 非 final：自由散文原样保留并附防退化采纳护栏；minimax 行为不变', async () => {
+  const ctx = makeCtx({ advisorOutput: ADVICE })
+  const btTool = createTool(ctx, BT, createRuntime())
+  const btResult = await btTool.execute({ phase: 'solve', focus: '检查推导' }, exec())
+  assert.equal(btResult.status, 'ok')
+  assert.equal(btResult.advice, ADVICE, '自由散文/公式/代码块必须原样保留')
+  assert.equal(btResult.strategy, 'breakthrough')
+  const btText = btTool.output.render({ phase: 'solve' }, btResult)[0].text
+  assert.match(btText, /Acting on this advice/)
+  assert.match(btText, /keep the draft's other valid points, safety warnings, follow-up questions and key calculations/i)
+  assert.match(btText, /Do not add redundant changes just to match literal process wording/i)
+  assert.match(btText, /rebut a \[blocker\], state the firsthand evidence/i)
+
+  const mini = makeCtx({ advisorOutput: 'NO_CONCERNS' })
+  const miniTool = createTool(mini, { ...CONFIG, strategy: 'minimax', confirmBeforeSend: false }, createRuntime())
+  const miniResult = await miniTool.execute({ phase: 'plan' }, exec())
+  assert.equal(miniResult.status, 'ok')
+  assert.equal(miniResult.advice, 'NO_CONCERNS', 'minimax 非 final 的 NO_CONCERNS 行为不变')
+  assert.equal(miniResult.finalOutcome, undefined)
+  assert.equal(miniResult.strategy, undefined)
+
+  const miniNit = makeCtx({ advisorOutput: '[nit] Tidy the heading.' })
+  const miniNitTool = createTool(miniNit, { ...CONFIG, strategy: 'minimax', confirmBeforeSend: false }, createRuntime())
+  const miniNitResult = await miniNitTool.execute({ phase: 'plan' }, exec())
+  assert.equal(miniNitResult.advice, '[nit] Tidy the heading.', 'minimax 不做严重度过滤')
+  const miniNitText = miniNitTool.output.render({ phase: 'plan' }, miniNitResult)[0].text
+  assert.doesNotMatch(miniNitText, /Acting on this advice/)
 })
 
 test('minimax 模式下 plan/stuck/pivot 在 user 尾部追加阶段口径，且 system prompt 逐字不变', async () => {

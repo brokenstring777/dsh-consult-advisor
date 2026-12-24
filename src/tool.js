@@ -23,7 +23,7 @@ import { toolCard } from './dsh-go/card.js'
 import { advisorCardView } from './dsh-go/views.js'
 import { buildCoverageSummary } from './evidence-inventory.js'
 import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
-import { clipFinalFindings, isFindingLabel, isNoConcerns } from './review.js'
+import { clipFinalFindings, gateReviewFindings, isFindingLabel, isNoConcerns, parseReviewFindings } from './review.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { readAgentModelSelection } from './tool-visibility.js'
 import { CONFIRM_LABEL } from './consent.js'
@@ -1005,7 +1005,31 @@ export function createTool(
           maxResponseBytes: config.maxResponseBytes,
         })
         const partial = partialReasons.length > 0
-        const noticeOnly = (partial || phase === 'final') && isNoConcerns(parsed.text)
+        // O1：breakthrough 非 final 工具通道的静默门与严重度过滤（minimax / audit 不变）。
+        // 仅在完整输出上生效：上游截断或残缺（partial）时保留原有警告与未写完正文。
+        const responseComplete = response.truncated !== true && response.incompleteOutput !== true
+          && (response.generationIntegrity === undefined || response.generationIntegrity === 'complete')
+          && (response.collectionIntegrity === undefined || response.collectionIntegrity === 'complete')
+          && parsed.truncated !== true
+        const breakthroughTool = config.strategy === 'breakthrough' && phase !== 'final'
+        let noticeOnly = (partial || phase === 'final') && isNoConcerns(parsed.text)
+        let deliveredAdvice = parsed.text
+        let severityGate
+        if (breakthroughTool && !partial && responseComplete) {
+          if (isNoConcerns(parsed.text)) {
+            noticeOnly = true
+          } else {
+            const parsedFindings = parseReviewFindings(parsed.text, { maxBodyBytes: config.maxResponseBytes })
+            const gate = gateReviewFindings(parsedFindings)
+            if (gate.gate === 'severity') {
+              severityGate = { ...gate.counts, dropped: gate.dropped, gate: gate.gate, injected: gate.inject }
+              if (gate.inject) deliveredAdvice = gate.advice
+              else noticeOnly = true
+            } else if (gate.gate === 'silent') {
+              noticeOnly = true
+            }
+          }
+        }
         const outputDiagnostics = buildOutputDiagnostics({
           provider: effectiveProvider,
           response,
@@ -1016,8 +1040,9 @@ export function createTool(
           maxResponseBytes: config.maxResponseBytes,
           hostVisibility: noticeOnly ? 'not_delivered' : 'unknown',
         })
-        const verdict = partial ? 'insufficient_evidence' : noticeOnly ? 'on_track' : parsed.verdict
-        const advice = noticeOnly ? '' : parsed.text
+        const verdict = partial ? 'insufficient_evidence' : noticeOnly ? 'on_track'
+          : (deliveredAdvice !== parsed.text ? 'issues_found' : parsed.verdict)
+        const advice = noticeOnly ? '' : deliveredAdvice
         // 完整静默也算成功覆盖，但没有解决卡住问题的建议；残缺结果不推进覆盖。
         runtime.noteSuccess?.(turnKey)
         if (!partial) {
@@ -1049,6 +1074,7 @@ export function createTool(
           proactive: false,
           channel: 'tool',
           ...(noticeOnly && !partial ? { finalOutcome: 'no_concerns' } : {}),
+          ...(severityGate === undefined ? {} : { severity: severityGate }),
           advice: noticeOnly ? undefined : advice,
           ...callMeta,
         })
@@ -1077,6 +1103,8 @@ export function createTool(
             ? { inputTruncation: effectiveReq.inputTruncation }
             : {}),
           ...(finalCoverage !== undefined ? { coverage: finalCoverage } : {}),
+          ...(config.strategy === 'breakthrough' ? { strategy: 'breakthrough' } : {}),
+          ...(breakthroughTool && noticeOnly && !partial ? { finalOutcome: 'no_concerns' } : {}),
           route: effectiveRoute,
           durationMs,
           ...sanitizedUsage === undefined ? {} : { usage: sanitizedUsage },

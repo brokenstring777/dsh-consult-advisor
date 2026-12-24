@@ -2,6 +2,9 @@ import './helpers/tmp-home.js'
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { apply } from '../index.js'
 import { createAdvisorState } from '../src/advisor-state.js'
@@ -702,42 +705,82 @@ test('删除全局硬刹车：全局 enabled=false 不拦截，本对话显式�
   } finally { h.dispose() }
 })
 
-test('finalReview 不随本对话开启静默派发；显式开启本对话 finalReview 后收尾复核正常生效', async () => {
-  const h = makePluginHarness({
-    enabled: true, provider: 'remote', model: 'global-m', strategy: 'proactive',
-    finalReview: true, finalReviewProactiveFallback: true,
-    confirmBeforeSend: false, decisionLogEnabled: false,
-  })
-  await new Promise(r => setImmediate(r))
-  try {
-    const { session, agent } = h.makeSession('s-no-fr')
-    await h.runAdvisorCommand(agent, ' remote/pinned-m')
-    await h.runAdvisorCommand(agent, ' on')
-    for (const ev of [
-      { type: 'turn/start', data: { turn: 1 } },
-      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] } },
-      { type: 'tool/call', data: { callId: 'c1', name: 'edit_file', input: '{}' } },
-      { type: 'tool/result', data: { callId: 'c1', name: 'edit_file', result: { ok: true } } },
-      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } },
-    ]) h.pushSessionEvent(session, ev)
-    await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
-    assert.equal(h.sent.length, 0, '全局 finalReview=true 不得静默生效，回合收尾零派发')
-    const status = await h.runAdvisorCommand(agent, ' status')
-    assert.match(status.text, /finalReview=off/)
-    assert.doesNotMatch(status.text, /fallback=/)
+const shortTurnEvents = () => [
+  { type: 'turn/start', data: { turn: 1 } },
+  { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] } },
+  { type: 'tool/call', data: { callId: 'c1', name: 'edit_file', input: '{}' } },
+  { type: 'tool/result', data: { callId: 'c1', name: 'edit_file', result: { ok: true } } },
+  { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'Done.' }] } } },
+]
 
-    // 显式开启本对话 finalReview → 回合收尾触发收尾复核。
-    const onFr = await h.runAdvisorCommand(agent, ' session finalReview on')
-    assert.equal(onFr.kind, 'success')
-    assert.match(onFr.text, /finalReview=on \(session\)/)
-    await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
-    assert.equal(h.sent.length, 1, '本对话显式开启 finalReview 后收尾复核应派发')
+test('finalReview 不随本对话开启静默派发：breakthrough/minimax 不受全局 finalReview/fallback 影响；显式开启本对话 finalReview 后收尾复核正常生效', async () => {
+  for (const strategy of ['breakthrough', 'minimax']) {
+    const h = makePluginHarness({
+      enabled: true, provider: 'remote', model: 'global-m', strategy,
+      finalReview: true, finalReviewProactiveFallback: true,
+      confirmBeforeSend: false, decisionLogEnabled: false,
+    })
+    await new Promise(r => setImmediate(r))
+    try {
+      const { session, agent } = h.makeSession(`s-no-fr-${strategy}`)
+      await h.runAdvisorCommand(agent, ' remote/pinned-m')
+      await h.runAdvisorCommand(agent, ' on')
+      for (const ev of shortTurnEvents()) h.pushSessionEvent(session, ev)
+      await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
+      assert.equal(h.sent.length, 0, `${strategy}: 全局 finalReview=true / finalReviewProactiveFallback=true 不得静默生效，回合收尾零派发`)
+      const status = await h.runAdvisorCommand(agent, ' status')
+      assert.match(status.text, /finalReview=off/)
+      assert.doesNotMatch(status.text, /fallback=/, `${strategy}: 非 proactive 模式不得显示早停兜底`)
 
-    // clear 回到关闭态（不继承全局旧值）。
-    const clearFr = await h.runAdvisorCommand(agent, ' session finalReview clear')
-    assert.equal(clearFr.kind, 'success')
-    assert.match(clearFr.text, /finalReview=off \(default\)/)
-  } finally { h.dispose() }
+      // 显式开启本对话 finalReview → 回合收尾触发收尾复核。
+      const onFr = await h.runAdvisorCommand(agent, ' session finalReview on')
+      assert.equal(onFr.kind, 'success')
+      assert.match(onFr.text, /finalReview=on \(session\)/)
+      await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
+      assert.equal(h.sent.length, 1, `${strategy}: 本对话显式开启 finalReview 后收尾复核应派发`)
+
+      // clear 回到关闭态（不继承全局旧值）。
+      const clearFr = await h.runAdvisorCommand(agent, ' session finalReview clear')
+      assert.equal(clearFr.kind, 'success')
+      assert.match(clearFr.text, /finalReview=off \(default\)/)
+    } finally { h.dispose() }
+  }
+})
+
+test('proactive 显式模式恢复短回合补审兜底：全局 fallback=true 且本对话未开 finalReview 时收尾补审 1 次（proactive_fallback）；显式 false 时 0 派发', async () => {
+  for (const fallback of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), 'advisor-scope-fallback-'))
+    const logPath = join(dir, 'decisions.jsonl')
+    const h = makePluginHarness({
+      enabled: true, provider: 'remote', model: 'global-m', strategy: 'proactive',
+      finalReview: false, finalReviewProactiveFallback: fallback,
+      confirmBeforeSend: false, decisionLogEnabled: true, decisionLogPath: logPath,
+    })
+    await new Promise(r => setImmediate(r))
+    try {
+      const { session, agent } = h.makeSession(`s-proactive-fallback-${fallback}`)
+      await h.runAdvisorCommand(agent, ' remote/pinned-m')
+      await h.runAdvisorCommand(agent, ' on')
+      for (const ev of shortTurnEvents()) h.pushSessionEvent(session, ev)
+      const status = await h.runAdvisorCommand(agent, ' status')
+      assert.match(status.text, /finalReview=off/)
+      if (fallback) assert.match(status.text, /finalReview=off\+early-stop-fallback/)
+      else assert.doesNotMatch(status.text, /early-stop-fallback/)
+      await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
+      if (fallback) {
+        assert.equal(h.sent.length, 1, 'proactive 显式模式 + fallback=true：短回合收尾应补审 1 次')
+        const records = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        const finalReview = records.find(record => record.channel === 'finalReview')
+        assert.ok(finalReview, '决策日志应记录收尾复核')
+        assert.equal(finalReview.trigger, 'proactive_fallback', '全局 finalReview 未开，触发器应为 proactive_fallback')
+      } else {
+        assert.equal(h.sent.length, 0, 'proactive 显式模式 + fallback=false：短回合收尾零派发')
+      }
+    } finally {
+      h.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
 })
 
 test('盲审入口回归：开启顾问后 /advisor audit 登记成功并在收尾接管（压过 finalReview）', async () => {

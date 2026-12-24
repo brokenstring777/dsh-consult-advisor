@@ -1,5 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { createFinalReviewHook, buildFinalReviewMessage } from '../src/final-review.js'
 import { createInsights } from '../src/insights.js'
@@ -854,4 +857,109 @@ test('final-review 截断诊断：显式 8192 原样下发并透出来源与宿�
   assert.match(noticeText, /如不需要可移除显式 maxOutputTokens/)
   assert.match(noticeText, /宿主 prepareCall 实际生效 maxTokens=8192（request_explicit）/)
   assert.match(FINAL_EVIDENCE_CHECK, /wrapper instruction conflicts with a deliverable type\/format explicitly required in the material/i)
+})
+
+// --- O8：纯文本长答回合的收尾复核（不新增配置键） ---
+function makeLoggedFinalReview(reply, configOverride = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-o8-'))
+  const logPath = join(dir, 'decisions.jsonl')
+  const insights = createInsights({
+    readConfig: () => ({ decisionLogEnabled: true, decisionLogPath: logPath }),
+    now: () => 1_700_000_000_000,
+  })
+  const ctx = makeCtx(reply)
+  const runtime = createRuntime({ insights })
+  const session = { id: `s-o8-${Math.random().toString(16).slice(2)}`, header: { delegationDepth: 0, isSeeded: false } }
+  const agent = makeAgent(session)
+  const hook = createFinalReviewHook({
+    ctx,
+    readConfig: () => ({ ...CONFIG, finalReview: true, finalReviewProactiveFallback: false, ...configOverride }),
+    routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+    runtime,
+  })
+  const records = (kind, channel) => readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(record => record.kind === kind && (channel === undefined || record.channel === channel))
+  const cleanup = () => rmSync(dir, { recursive: true, force: true })
+  return { ctx, runtime, session, agent, hook, records, cleanup }
+}
+
+test('O8：纯文本短回复（<200 码点）即使本对话显式 finalReview=true 仍按 no_work 跳过', async () => {
+  for (const reply of ['好的，收到。', 'a'.repeat(199)]) {
+    const env = makeLoggedFinalReview(reply)
+    try {
+      env.runtime.recordSessionEvent(env.session, userMessage('写一段说明'), 100)
+      env.runtime.recordSessionEvent(env.session, assistantMessage(reply), 100)
+      const work = env.runtime.reviewWorkState(env.session)
+      assert.equal(work.hasTextOnlyReply, false, '不足 200 码点不算纯文本长答')
+      await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+      assert.equal(env.ctx.calls.length, 0, '短回复不得派发顾问')
+      assert.equal(env.runtime.statsOf(env.session.id)?.finalReviewCalls ?? 0, 0)
+      env.runtime.flushTurnSummary(env.session, { strategy: 'breakthrough' })
+      const turn = env.records('turn').at(-1)
+      assert.equal(turn?.skipReason, 'no_work', '短回复仍记 no_work 跳过')
+    } finally { env.cleanup() }
+  }
+})
+
+test('O8：纯文本长答（>=200 码点）+ 本对话显式 finalReview=true 正常触发 1 次收尾复核（answer 口径 / activity 计量），同版不重审', async () => {
+  const reply = '这是纯文本长答的分析正文。'.repeat(30)
+  const env = makeLoggedFinalReview('Check the citation in section 2.')
+  try {
+    env.runtime.recordSessionEvent(env.session, userMessage('请分析这份方案并给出建议'), 100)
+    env.runtime.recordSessionEvent(env.session, assistantMessage(reply), 100)
+    const work = env.runtime.reviewWorkState(env.session)
+    assert.equal(work.hasWork, false, '纯文本回合没有工具工作量')
+    assert.equal(work.hasTextOnlyReply, true)
+    assert.equal(work.textOnlyReviewed, false)
+
+    await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+    assert.equal(env.ctx.calls.length, 2, '应发起一次顾问请求')
+    const payload = env.ctx.calls[1].request.messages[0].content[0].text
+    assert.ok(payload.includes(REVIEW_NOTE_ANSWER), '纯文本回合走回答口径')
+    assert.ok(!payload.includes(REVIEW_NOTE_FINAL), '不得走产物交付口径')
+    assert.equal(env.agent.injected.length, 1, '有建议应正常交回主模型')
+    assert.ok(env.agent.injected[0].content[0].text.includes('Check the citation'))
+
+    const records = env.records('decision', 'finalReview')
+    assert.equal(records.length, 1)
+    assert.equal(records[0].trigger, 'final')
+    assert.equal(records[0].workUnit, 'activity', '纯文本回合不伪造工具数')
+    assert.equal(records[0].workDelta, 1)
+    assert.equal(records[0].outcome, 'advice')
+    assert.equal(env.runtime.statsOf(env.session.id).finalReviewCalls, 1)
+
+    // 审阅成功后 noteReviewAttempted 写好 replyHash + humanGeneration：同版再次收尾不重审。
+    const after = env.runtime.reviewWorkState(env.session)
+    assert.equal(after.textOnlyReviewed, true)
+    await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+    assert.equal(env.ctx.calls.length, 2, '同版纯文本答复不得重复二审')
+    assert.equal(env.runtime.statsOf(env.session.id).finalReviewCalls, 1)
+  } finally { env.cleanup() }
+})
+
+test('O8：纯文本长答 NO_CONCERNS 静默；finalReview=false 或仅 proactiveFallback 不触发', async () => {
+  const reply = 'Pure text analysis. '.repeat(20)
+  const silent = makeLoggedFinalReview('NO_CONCERNS')
+  try {
+    silent.runtime.recordSessionEvent(silent.session, userMessage('请分析这份方案'), 100)
+    silent.runtime.recordSessionEvent(silent.session, assistantMessage(reply), 100)
+    await silent.hook({ agent: silent.agent, turn: 1, signal: new AbortController().signal })
+    assert.equal(silent.ctx.calls.length, 2, 'NO_CONCERNS 仍应派发一次')
+    assert.equal(silent.agent.injected.length, 0, 'NO_CONCERNS 静默，不交回主模型')
+    assert.equal(silent.runtime.statsOf(silent.session.id).finalReviewNoConcerns, 1)
+    assert.equal(silent.records('decision', 'finalReview')[0].outcome, 'no_concerns')
+  } finally { silent.cleanup() }
+
+  for (const [label, override] of [
+    ['本对话未开 finalReview', { finalReview: false, finalReviewProactiveFallback: false }],
+    ['仅 proactiveFallback（strategy=proactive）', { strategy: 'proactive', finalReview: false, finalReviewProactiveFallback: true }],
+  ]) {
+    const env = makeLoggedFinalReview('Check X.', override)
+    try {
+      env.runtime.recordSessionEvent(env.session, userMessage('请分析这份方案'), 100)
+      env.runtime.recordSessionEvent(env.session, assistantMessage(reply), 100)
+      await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
+      assert.equal(env.ctx.calls.length, 0, `${label}：纯文本长答不得触发收尾复核`)
+    } finally { env.cleanup() }
+  }
 })

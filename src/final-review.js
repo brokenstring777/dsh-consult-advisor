@@ -335,35 +335,41 @@ export function createFinalReviewHook(deps) {
 
     // 值不值得审：模型这一轮真干了活（不是只答了一句话），且顾问还没看过这批活（含候选答版本与可见范围匹配）。
     const work = runtime.reviewWorkState(agent.session, { scope: config.privacyTier })
-    if (!work.hasWork) {
+    // O8：纯文本长答回合（0 次工具调用、收尾回复 >= 200 码点）仅在本对话显式开启
+    // finalReview 时放行；不含仅靠 proactiveFallback 的短问候，且同版只审一次。
+    const textOnlyReview = config.finalReview === true && done === 0
+      && work.hasTextOnlyReply === true && work.textOnlyReviewed !== true && work.advisorSawAllWork !== true
+    if (!work.hasWork && !textOnlyReview) {
       runtime.noteTurnSkipReason?.(agent.session, 'no_work')
       return
     }
-    if (work.sinceReview <= 0) {
-      runtime.noteTurnSkipReason?.(agent.session, 'covered')
-      return
-    }
-    // 二审重武装条件：一审之后若只是只读查证（没有显式产物变更），不再触发二审。
-    if (done > 0 && (work.mutationsSinceReview ?? 0) <= 0) {
-      runtime.noteTurnSkipReason?.(agent.session, 'covered')
-      void writeDiag('final-review:skipped-readonly-followup', {
-        sessionId,
-        turn,
-        done,
-        sinceReview: work.sinceReview,
-      })
-      return
-    }
-    // 模型自己问过顾问且此后没再干新活、未改答复且可见范围不更窄 → 同版去重跳过。
-    if (work.advisorSawAllWork) {
-      runtime.noteTurnSkipReason?.(agent.session, 'covered')
-      return
-    }
-    // proactive 兜底只补「巡检没覆盖过」的那一批活：同一批工作不审两遍。
-    if (proactiveFallback && config.finalReview !== true) {
-      if ((runtime.proactiveReviewCountSinceUser?.(agent.session) ?? 0) > 0) {
+    if (!textOnlyReview) {
+      if (work.sinceReview <= 0) {
         runtime.noteTurnSkipReason?.(agent.session, 'covered')
         return
+      }
+      // 二审重武装条件：一审之后若只是只读查证（没有显式产物变更），不再触发二审。
+      if (done > 0 && (work.mutationsSinceReview ?? 0) <= 0) {
+        runtime.noteTurnSkipReason?.(agent.session, 'covered')
+        void writeDiag('final-review:skipped-readonly-followup', {
+          sessionId,
+          turn,
+          done,
+          sinceReview: work.sinceReview,
+        })
+        return
+      }
+      // 模型自己问过顾问且此后没再干新活、未改答复且可见范围不更窄 → 同版去重跳过。
+      if (work.advisorSawAllWork) {
+        runtime.noteTurnSkipReason?.(agent.session, 'covered')
+        return
+      }
+      // proactive 兜底只补「巡检没覆盖过」的那一批活：同一批工作不审两遍。
+      if (proactiveFallback && config.finalReview !== true) {
+        if ((runtime.proactiveReviewCountSinceUser?.(agent.session) ?? 0) > 0) {
+          runtime.noteTurnSkipReason?.(agent.session, 'covered')
+          return
+        }
       }
     }
 
@@ -374,7 +380,8 @@ export function createFinalReviewHook(deps) {
     // - `'final'`（有写操作 / 未知工具 / 声称改动产物）：走 `REVIEW_NOTE_FINAL` 产物交付口径。
     // 若为同轮二审（`done > 0`），再追加 `REVIEW_NOTE_FOLLOWUP` 收紧为只审新增产物改动与未闭环硬伤。
     const summary = runtime.turnWorkSummary?.(agent.session)
-    const delivery = classifyTurnDelivery(summary?.tools ?? [], summary?.reply ?? '')
+    // 纯文本回合无工具调用，固定按回答口径审阅。
+    const delivery = textOnlyReview ? 'answer' : classifyTurnDelivery(summary?.tools ?? [], summary?.reply ?? '')
     let note = delivery === 'answer' ? REVIEW_NOTE_ANSWER : REVIEW_NOTE_FINAL
     if (delivery === 'interim') {
       const interimMode = config.finalReviewInterimMode ?? 'skip'
@@ -442,7 +449,7 @@ export function createFinalReviewHook(deps) {
       if (config.requireOwnerSource && conversation.userMessages.length === 0) return
 
       const trigger = proactiveFallback && config.finalReview !== true ? 'proactive_fallback' : 'final'
-      const workDelta = Math.max(0, work.sinceReview ?? 0)
+      const workDelta = textOnlyReview ? 1 : Math.max(0, work.sinceReview ?? 0)
       const contextMode = config.contextModeExplicit
         ? config.contextMode
         : config.strategy === 'breakthrough' ? 'compact' : config.contextMode
@@ -454,7 +461,7 @@ export function createFinalReviewHook(deps) {
         phase: 'review',
         trigger,
         contextMode,
-        workUnit: 'tools',
+        workUnit: textOnlyReview ? 'activity' : 'tools',
         workDelta,
         ...versionNow === undefined ? {} : {
           humanGeneration: versionNow.humanGeneration,

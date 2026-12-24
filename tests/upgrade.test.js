@@ -9,7 +9,7 @@ import { requestAdvisor } from '../src/advisor-client.js'
 import { parseAdvisorOutput } from '../src/advisor-protocol.js'
 import { normalizeConfig, isSameModel, matchesMainModel } from '../src/config.js'
 import { buildConversation } from '../src/conversation.js'
-import { advisorBrevityHint, buildAdvisorPolicy, mainModelSection } from '../src/policy.js'
+import { IMAGE_REVIEW_RULE, NO_IMAGE_REVIEW_RULE, advisorBrevityHint, buildAdvisorPolicy, mainModelSection } from '../src/policy.js'
 import { PROACTIVE_SOURCE_KIND, buildProactiveNoticeMessage, createProactivePreStep } from '../src/proactive.js'
 import { PROBE_ROUTE_PATH, STATS_ROUTE_PATH, probeAdvisorRoute, registerProbeRoute, registerStatsRoute } from '../src/probe.js'
 import { createRuntime } from '../src/runtime.js'
@@ -82,7 +82,7 @@ test('跨厂商多模态降级：不支持图片的顾问模型自动剥离图�
     provider: 'custom-text-only',
     model: 'text-pro',
     maxTokens: 512,
-    payloadText: 'Please check this slide.',
+    payloadText: `Please check this slide.\n\n${IMAGE_REVIEW_RULE}`,
     images: [{ type: 'image', mimeType: 'image/png', data: 'abc' }],
     signal: new AbortController().signal,
   })
@@ -92,6 +92,11 @@ test('跨厂商多模态降级：不支持图片的顾问模型自动剥离图�
   assert.equal(calls[0].messages[0].content.length, 2)
   assert.equal(calls[1].messages[0].content.length, 1)
   assert.ok(calls[1].messages[0].content[0].text.includes('1 image(s)'))
+  assert.ok(calls[0].messages[0].content[0].text.includes(IMAGE_REVIEW_RULE), '首发带图规则')
+  const retryText = calls[1].messages[0].content[0].text
+  assert.ok(retryText.includes(NO_IMAGE_REVIEW_RULE), '去图重试必须追加无图规则')
+  assert.ok(!retryText.includes(IMAGE_REVIEW_RULE), '去图重试不得残留看图规则')
+  assert.ok(retryText.includes('Please check this slide.'), '原正文保留')
 })
 
 test('probeAdvisorRoute 连通测活：未配置、成功、上游错误', async () => {
