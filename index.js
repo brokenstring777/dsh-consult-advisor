@@ -189,7 +189,7 @@ export function apply(ctx, rawConfig) {
   // 这段时间里禁止 hydrate 用旧投影回写内存，否则会吞掉刚写入的 enabled/strategy/route
   // 或把 reset 掉的旧覆盖复活；提交后的 session/event 会正常回灌并校正。
   const commandWriteInFlight = new Set()
-  const hydrateSessionFromProjection = session => {
+  const hydrateSessionFromProjection = (session, { notify = true } = {}) => {
     if (sessionProjectionHandle === null || !session || typeof session !== 'object') return
     const sessionId = session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
@@ -204,7 +204,7 @@ export function apply(ctx, rawConfig) {
         }
         const beforeRev = advisorState.revisionOf(sessionId)
         advisorState.replace(sessionId, restored)
-        if (advisorState.revisionOf(sessionId) !== beforeRev) notifyDshGoChanged()
+        if (notify && advisorState.revisionOf(sessionId) !== beforeRev) notifyDshGoChanged()
       }
     } catch {
       // 投影不可读时保持内存覆盖；旧宿主或不支持投影的会话仍可本次运行使用。
@@ -687,7 +687,7 @@ export function apply(ctx, rawConfig) {
     if (typeof sessionId === 'string' && sessionId !== '') {
       try {
         const agent = ctx.agents?.get?.(sessionId)
-        if (agent?.session) hydrateSessionFromProjection(agent.session)
+        if (agent?.session) hydrateSessionFromProjection(agent.session, { notify: false })
       } catch {
         // 读不到 agent 时仍返回内存中的当前对话覆盖，避免面板状态整块消失。
       }

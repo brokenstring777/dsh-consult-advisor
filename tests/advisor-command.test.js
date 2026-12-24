@@ -177,6 +177,60 @@ test('单条原子开启：未记住策略时默认 breakthrough，无思考深�
   })
 })
 
+test('单条原子开启：旧 reasoningEffort=none 归一为 off 写入内存与快照', async () => {
+  for (const input of [' on', ' session on']) {
+    const { command, state, sessionWrites } = harness({
+      enabled: false,
+      provider: 'p',
+      model: 'm',
+      reasoningEffort: 'none',
+    })
+    const result = await command.handler({ ...session('s1'), rawInput: input })
+    assert.equal(result.kind, 'success')
+    assert.equal(sessionWrites.length, 1)
+    assert.equal(sessionWrites[0].patch.reasoningEffort, 'off')
+    assert.equal(state.get('s1').reasoningEffort, 'off')
+    assert.deepEqual(parseSessionScopeSnapshot(result.text), {
+      provider: 'p',
+      model: 'm',
+      strategy: 'breakthrough',
+      reasoningEffort: 'off',
+    })
+  }
+})
+
+test('单条原子开启：非法 reasoningEffort=ultra 被省略，不抛错且内存与快照一致', async () => {
+  for (const input of [' on', ' session on']) {
+    const { command, state, sessionWrites } = harness({
+      enabled: false,
+      provider: 'p',
+      model: 'm',
+      reasoningEffort: 'ultra',
+    })
+    const result = await command.handler({ ...session('s1'), rawInput: input })
+    assert.equal(result.kind, 'success')
+    assert.equal(sessionWrites.length, 1)
+    assert.equal(Object.hasOwn(sessionWrites[0].patch, 'reasoningEffort'), false)
+    assert.equal(Object.hasOwn(state.get('s1'), 'reasoningEffort'), false)
+    const snapshot = parseSessionScopeSnapshot(result.text)
+    assert.deepEqual(snapshot, { provider: 'p', model: 'm', strategy: 'breakthrough' })
+    assert.equal(Object.hasOwn(snapshot, 'reasoningEffort'), false)
+  }
+})
+
+test('单条原子开启：旧 provider/model 含空白导致快照无法编码时，writeSession 之后也不抛未捕获异常', async () => {
+  const { command, sessionWrites } = harness({
+    enabled: false,
+    provider: 'bad provider',
+    model: 'm',
+  })
+  const result = await command.handler({ ...session('s1'), rawInput: ' session on' })
+  assert.equal(result.kind, 'success')
+  assert.equal(sessionWrites.length, 1)
+  assert.equal(parseSessionScopeSnapshot(result.text), undefined)
+  assert.ok(result.text.includes(SESSION_SCOPE_MIGRATION_MARKER))
+})
+
 test('/advisor status 只读，不改任何状态', async () => {
   const { command, state, global, writes } = harness()
   state.set('s1', { provider: 'p', model: 'm' })

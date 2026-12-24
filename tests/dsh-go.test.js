@@ -1070,7 +1070,7 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
 
     await assertSessionCommand('stats/advisor-strategy', statsPanel, 'advisor-strategy', { value: { value: 'breakthrough' } }, 'session strategy breakthrough')
     await assertSessionCommand('stats/toggle-enabled', statsPanel, 'toggle-enabled', undefined, 'session on')
-    await assertSessionCommand('model/toggle-enabled', modelPanel, 'toggle-enabled', { value: false }, 'session on')
+    await assertSessionCommand('model/toggle-enabled', modelPanel, 'toggle-enabled', { value: false }, 'session off')
     await assertSessionCommand('model/toggle-final-review', modelPanel, 'toggle-final-review', { value: false }, 'session finalReview off')
     await assertSessionCommand('stats/advisor-final-review', statsPanel, 'advisor-final-review', { value: { value: 'off' } }, 'session finalReview off')
 
@@ -1416,6 +1416,32 @@ test('DSH Go 无 sessionId 安全降级：所有会话级动作只返回短 toas
     assert.equal(h.writeCalls.length, 0)
   } finally {
     h.dispose()
+  }
+})
+
+test('DSH Go toggle-enabled：双面板均尊重目标布尔值，不把 false 反向发成 session on', async () => {
+  for (const enabled of [false, true]) {
+    const h = makeDshGoHostHarness({ session: { ...DSH_GO_SESSION, enabled } })
+    try {
+      for (const panelId of ['advisor-stats', 'advisor-model']) {
+        const cases = [
+          [{ value: false }, 'session off'],
+          [{ value: true }, 'session on'],
+          [undefined, enabled ? 'session off' : 'session on'],
+        ]
+        for (const [event, expectedArgs] of cases) {
+          const res = await h.panels.get(panelId).actions['toggle-enabled']({ sessionId: 'sess' }, event)
+          assert.deepEqual(res[0], { type: 'command', name: 'advisor', args: expectedArgs },
+            `enabled=${enabled} ${panelId} event=${JSON.stringify(event)} 应发 ${expectedArgs}`)
+          assert.ok(Array.isArray(res) && res.length <= 4)
+          const toast = res.find(effect => effect.type === 'toast')
+          assert.ok(toast && toast.text.length <= 40)
+        }
+      }
+      assert.equal(h.writeCalls.length, 0)
+    } finally {
+      h.dispose()
+    }
   }
 })
 

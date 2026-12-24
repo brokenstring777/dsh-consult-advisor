@@ -188,8 +188,10 @@ export function createDshGoHost(deps) {
     return handler(config)
   }
 
-  const toggleEnabled = (scope, panelId) => sessionAction(scope, config => {
-    if (config.enabled === true) return commandEffects('session off', TOAST_DISABLED, panelId)
+  const toggleEnabled = (scope, event, panelId) => sessionAction(scope, config => {
+    const requested = pickToggleValue(event)
+    const next = typeof requested === 'boolean' ? requested : config.enabled !== true
+    if (next === false) return commandEffects('session off', TOAST_DISABLED, panelId)
     if (typeof config.provider !== 'string' || config.provider === '' || typeof config.model !== 'string' || config.model === '') {
       return toastOnly(TOAST_NEED_MODEL)
     }
@@ -274,7 +276,7 @@ export function createDshGoHost(deps) {
             }
           },
           actions: {
-            'toggle-enabled': scope => toggleEnabled(scope, 'advisor-stats'),
+            'toggle-enabled': (scope, event) => toggleEnabled(scope, event, 'advisor-stats'),
             'advisor-strategy': (scope, event) => setStrategy(scope, event, 'advisor-stats'),
             'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-stats'),
             'advisor-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-stats'),
@@ -329,18 +331,21 @@ export function createDshGoHost(deps) {
               pickerStep = config.provider === '' ? 'providers' : 'models'
               return { type: 'refresh' }
             },
-            'toggle-enabled': scope => toggleEnabled(scope, 'advisor-model'),
+            'toggle-enabled': (scope, event) => toggleEnabled(scope, event, 'advisor-model'),
             'toggle-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-model'),
             'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-model'),
-            'advisor-provider': (scope, event) => sessionAction(scope, config => {
-              const providerId = pickScalar(event)
-              if (typeof providerId !== 'string' || providerId === '' || /\s/.test(providerId)) return toastOnly(TOAST_PROVIDER_INVALID)
-              const modelId = resolveModelForProvider(catalogSnapshot, providerId, config.model)
-              if (modelId === '') return toastOnly(TOAST_PROVIDER_EMPTY)
-              if (/\s/.test(modelId)) return toastOnly(TOAST_PROVIDER_EMPTY)
-              pickerStep = 'models'
-              return commandEffects(`session model ${providerId}/${modelId}`, TOAST_PROVIDER_CHANGED, 'advisor-model')
-            }),
+            'advisor-provider': async (scope, event) => {
+              if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
+              return sessionAction(scope, config => {
+                const providerId = pickScalar(event)
+                if (typeof providerId !== 'string' || providerId === '' || /\s/.test(providerId)) return toastOnly(TOAST_PROVIDER_INVALID)
+                const modelId = resolveModelForProvider(catalogSnapshot, providerId, config.model)
+                if (modelId === '') return toastOnly(TOAST_PROVIDER_EMPTY)
+                if (/\s/.test(modelId)) return toastOnly(TOAST_PROVIDER_EMPTY)
+                pickerStep = 'models'
+                return commandEffects(`session model ${providerId}/${modelId}`, TOAST_PROVIDER_CHANGED, 'advisor-model')
+              })
+            },
             'advisor-model': (scope, event) => sessionAction(scope, config => {
               const modelId = pickScalar(event)
               const providerId = config.provider

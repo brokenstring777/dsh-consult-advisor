@@ -22,6 +22,7 @@ import {
   resolveEffectiveReasoningEffort,
   resolveRouteCapacity,
 } from './context-budget.js'
+import { REASONING_EFFORT_LEVELS } from './config.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
 import {
   buildSessionScopeSnapshotMarker,
@@ -35,6 +36,21 @@ export const COMMAND_NAME = 'advisor'
 
 /** 命令描述。 */
 const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, list the models this host supports, or pick one for this session.'
+
+function normalizeLockedReasoningEffort(value) {
+  if (typeof value !== 'string') return undefined
+  const lower = value.trim().toLowerCase()
+  const normalized = lower === 'none' ? 'off' : lower
+  return REASONING_EFFORT_LEVELS.includes(normalized) ? normalized : undefined
+}
+
+function encodeSessionScopeSnapshot(snapshot) {
+  try {
+    return buildSessionScopeSnapshotMarker(snapshot)
+  } catch {
+    return ''
+  }
+}
 
 /**
  * 解析 `/advisor` 的参数。
@@ -418,6 +434,7 @@ export function createAdvisorCommand(io) {
       const reasoningEffortForSession = sessionHasEffort
         ? session.reasoningEffort
         : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : '')
+      const lockedEffort = normalizeLockedReasoningEffort(reasoningEffortForSession)
       const sessionHasFinalReview = typeof session.finalReview === 'boolean'
       const finalReviewForSession = sessionHasFinalReview ? session.finalReview : false
       const routePinned = sessionHasRoute
@@ -546,7 +563,7 @@ export function createAdvisorCommand(io) {
             provider: activeProvider,
             model: activeModel,
             strategy: strategyForSession,
-            ...(reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+            ...(lockedEffort !== undefined ? { reasoningEffort: lockedEffort } : {}),
           }
           : undefined
         const patch = spec.kind === 'enabled'
@@ -606,10 +623,11 @@ export function createAdvisorCommand(io) {
           && typeof next.enabled !== 'boolean' && typeof next.strategy !== 'string'
           && typeof next.reasoningEffort !== 'string' && typeof next.finalReview !== 'boolean'
         const statusText = renderAdvisorStatus(updated, nextIsDefault)
+        const snapshotMarker = lockedSnapshot !== undefined ? encodeSessionScopeSnapshot(lockedSnapshot) : ''
         return {
           kind: 'success',
           text: lockedSnapshot !== undefined
-            ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}\n${buildSessionScopeSnapshotMarker(lockedSnapshot)}`
+            ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`
             : statusText,
         }
       }
@@ -667,12 +685,13 @@ export function createAdvisorCommand(io) {
           provider: activeProvider,
           model: activeModel,
           strategy: strategyForSession,
-          ...(reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+          ...(lockedEffort !== undefined ? { reasoningEffort: lockedEffort } : {}),
         }
         const next = io.writeSession(sessionId, {
           enabled: true,
           ...lockedSnapshot,
         })
+        const snapshotMarker = encodeSessionScopeSnapshot(lockedSnapshot)
         return {
           kind: 'success',
           text: renderAdvisorStatus({
@@ -688,7 +707,7 @@ export function createAdvisorCommand(io) {
               route: typeof next.provider === 'string' && next.provider !== '' && typeof next.model === 'string' && next.model !== '' ? 'session' : sessionSources.route,
               reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
             },
-          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}\n${buildSessionScopeSnapshotMarker(lockedSnapshot)}`,
+          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`,
         }
       }
       if (parsed.action === 'off') {
