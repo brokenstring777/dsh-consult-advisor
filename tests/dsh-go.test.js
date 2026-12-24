@@ -1043,24 +1043,24 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     assert.equal(state.model, 'qoder_pro', '必须真正把 model 落盘写入')
     assert.ok(mutateCalls.length >= 1)
 
-    // 全局默认顾问入口已删除：DSH Go 面板的开关/策略/模型/finalReview 动作只提示去本对话胶囊，不再写全局。
+    // 全局默认顾问入口已删除：DSH Go 面板的开关/策略/模型/finalReview 动作只提示本对话可用的 /advisor 命令，不再写全局。
     const statsPanel = panels.get('advisor-stats')
     const modelPanel = panels.get('advisor-model')
     const stRes = await statsPanel.actions['advisor-strategy']({ sessionId: 's1' }, { value: { value: 'breakthrough' } })
     assert.equal(state.strategy, 'minimax', '协作模式不再写全局')
-    assert.ok(Array.isArray(stRes) && stRes.some(e => e.type === 'toast' && e.text.includes('本对话')))
+    assert.ok(Array.isArray(stRes) && stRes.some(e => e.type === 'toast' && e.text.includes('本对话') && e.text.includes('/advisor session strategy <minimax|breakthrough|proactive>')))
     const toggleStats = await statsPanel.actions['toggle-enabled']({ sessionId: 's1' })
     assert.equal(state.enabled, true, '全局开关不再被 DSH Go 写入')
-    assert.ok(Array.isArray(toggleStats) && toggleStats.some(e => e.type === 'toast' && e.text.includes('按对话')))
+    assert.ok(Array.isArray(toggleStats) && toggleStats.some(e => e.type === 'toast' && e.text.includes('按对话') && e.text.includes('/advisor on') && e.text.includes('/advisor off')))
     const toggleModel = await modelPanel.actions['toggle-enabled']({ sessionId: 's1' }, { value: false })
     assert.equal(state.enabled, true)
-    assert.ok(Array.isArray(toggleModel) && toggleModel.some(e => e.type === 'toast' && e.text.includes('按对话')))
+    assert.ok(Array.isArray(toggleModel) && toggleModel.some(e => e.type === 'toast' && e.text.includes('按对话') && e.text.includes('/advisor on') && e.text.includes('/advisor off')))
     const frRes = await modelPanel.actions['toggle-final-review']({ sessionId: 's1' }, { value: false })
     assert.equal(state.finalReview, true, 'finalReview 不再写全局')
-    assert.ok(Array.isArray(frRes) && frRes.some(e => e.type === 'toast' && e.text.includes('finalReview')))
+    assert.ok(Array.isArray(frRes) && frRes.some(e => e.type === 'toast' && e.text.includes('finalReview') && e.text.includes('/advisor session finalReview on')))
     const frStats = await statsPanel.actions['advisor-final-review']({ sessionId: 's1' }, { value: { value: 'off' } })
     assert.equal(state.finalReview, true)
-    assert.ok(Array.isArray(frStats) && frStats.some(e => e.type === 'toast' && e.text.includes('finalReview')))
+    assert.ok(Array.isArray(frStats) && frStats.some(e => e.type === 'toast' && e.text.includes('finalReview') && e.text.includes('/advisor session finalReview on')))
 
     // 推理强度仍是全局非触发配置，可写入。
     const efRes = await statsPanel.actions['advisor-effort']({ sessionId: 's1' }, { value: { value: 'high' } })
@@ -1073,10 +1073,10 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     const beforeProvider = { ...state }
     const provRes = await modelPanel.actions['advisor-provider']({ sessionId: 's1' }, { args: { value: 'antigravity' } })
     assert.equal(state.provider, beforeProvider.provider, '全局模型选择不再写配置')
-    assert.ok(Array.isArray(provRes) && provRes.some(e => e.type === 'toast' && e.text.includes('当前对话')))
+    assert.ok(Array.isArray(provRes) && provRes.some(e => e.type === 'toast' && e.text.includes('当前对话') && e.text.includes('/advisor <provider>/<model>') && e.text.includes('/advisor models')))
     const modRes = await modelPanel.actions['advisor-model']({ sessionId: 's1' }, { args: { value: 'gemini-4-neon' } })
     assert.equal(state.model, beforeProvider.model)
-    assert.ok(Array.isArray(modRes) && modRes.some(e => e.type === 'toast' && e.text.includes('当前对话')))
+    assert.ok(Array.isArray(modRes) && modRes.some(e => e.type === 'toast' && e.text.includes('当前对话') && e.text.includes('/advisor <provider>/<model>') && e.text.includes('/advisor models')))
 
     // package.json 清单里的输入框胶囊直接打开全屏 page 形态的 advisor-model 而不是统计面板。
     const { readFileSync } = await import('node:fs')
