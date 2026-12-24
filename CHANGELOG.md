@@ -2,6 +2,29 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
+## 0.15.1 (2026-12-24)
+
+### 行为与配置
+- 原子开启：单条命令即可锁定本对话的顾问模型、策略与思考深度，重启后不漂移。
+- 统一 `confirmBeforeSend`：新装默认与代码默认均为 `false`，常规单包默认静默脱敏外发；`/advisor audit` 仍强制确认。
+- 移除多批分段审阅（`multiBatch`）及 9 个废弃/退役配置键（`multiBatchEnabled`、`maxBatchesPerReview`、`maxChunkRetries`、`refineEnabled`、`refineThreshold`、`maxRefinements`、`maxInputTokens`、`auditDepth`、`auditTemplate`）；`DEFAULTS` 由 70 个减至 61 个键，旧配置静默忽略、不报错。
+
+### 界面与 DSH Go 手机端
+- DSH Go `advisor-model` 与 `advisor-stats` 面板接入当前对话真实生效态，直接下发会话级 `/advisor` 命令。
+- 手机端主屏补齐「协作模式」切换与完整思考深度档位（含 `off` / `max`，优先按模型声明的子集）。
+- 主模型与顾问同路由开启时，桌面端胶囊外层状态点转黄并提示，手机端双面板同步显示告警。
+- 修复 `client-src/i18n.js` 中 `capsuleLabel`，清理 220 对废弃词条（`client.js` 体积缩减约 17.7%）。
+
+### 兼容与护栏
+- 恢复 `proactive` 显式模式下的短回合收尾补审兜底，补齐 MiniMax Code 看图/无图提示词规则。
+- `breakthrough` 非 `final` 工具通道接入 O1 静默门、严重度过滤与防退化采纳护栏。
+- O8 纯文本长答回合（含仅调用 `todo_write` 的纯文本回合）支持显式开启 `finalReview` 后的收尾复核。
+- `parseRouteText` 拒绝字面 `<provider>/<model>` 尖括号占位。
+
+### 文档与打包
+- 同步 `README.zh.md`、`README.md`、`docs/DESIGN.zh.md`、`docs/CONFIG-TIERS.zh.md`、`locale/*.json` 与安全策略文档。
+- `package.json` 的 `files` 补入 `docs/DETAIL.md` 与 `docs/DETAIL.zh.md`。
+
 ## 0.15.0 (2026-12-24)
 
 ### 行为变化
