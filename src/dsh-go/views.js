@@ -13,6 +13,9 @@
 import { normalizeUsage } from '../usage.js'
 import { hasInputTruncation, isFinalNoConcerns, reviewLimits } from '../result.js'
 
+/** 主模型与顾问同路由时，两个手机端面板共用的告警文案。 */
+export const SAME_MODEL_WARNING_TEXT = '与主模型相同，本对话已自动跳过，请换其他顾问模型'
+
 function inputTruncationText(info) {
   const causes = Array.isArray(info?.causes) ? info.causes : []
   const count = n => Number.isSafeInteger(n) && n > 0 ? `（${n} 条）` : ''
@@ -386,6 +389,9 @@ export function advisorPanelView(config, stats, globalStats) {
     title: '顾问控制与统计',
     children: [
       { type: 'keyValue', items },
+      ...(config.enabled === true && config.sameModelAsMain === true
+        ? [{ type: 'text', text: SAME_MODEL_WARNING_TEXT, tone: 'warn' }]
+        : []),
       {
         type: 'actions',
         items: [
@@ -437,7 +443,7 @@ export function advisorPanelView(config, stats, globalStats) {
       {
         type: 'options',
         id: 'advisor-final-review',
-        selected: config.finalReview === false ? 'off' : 'on',
+        selected: config.finalReview === true ? 'on' : 'off',
         options: [
           { label: '开启', description: '回合收尾时由运行时请顾问复核一次（初答可能已显示），有建议就让主模型补充或改写回复', value: 'on' },
           { label: '关闭', description: '只在主模型自己主动询问时才会请顾问', value: 'off' },
@@ -445,7 +451,7 @@ export function advisorPanelView(config, stats, globalStats) {
       },
       {
         type: 'text',
-        text: '开关、协作模式与收尾复核按当前对话生效，请发送 /advisor 命令或在桌面端胶囊设置；推理强度写入全局配置；统计仅含聚合数字。',
+        text: '开关、模型、协作模式、思考深度与收尾复核均按当前对话生效，可直接在手机端点选，也可发送 /advisor 命令。统计仅含聚合数字。',
         tone: 'muted',
       },
     ],
@@ -464,8 +470,13 @@ export function advisorPanelData(config, stats, globalStats) {
   const g = globalStats ?? {}
   return {
     enabled: config.enabled,
+    provider: config.provider ?? '',
+    model: config.model ?? '',
     strategy: config.strategy,
     reasoningEffort: config.reasoningEffort ?? '',
+    finalReview: config.finalReview === true,
+    sameModelAsMain: config.sameModelAsMain === true,
+    hasSession: config.hasSession !== false,
     route: config.provider === '' || config.model === '' ? '' : `${config.provider}/${config.model}`,
     totalCalls: s.totalCalls ?? 0,
     okCalls: s.okCalls ?? 0,
@@ -557,7 +568,7 @@ function clipListItems(items, selectedIndex) {
 export function advisorModelPickerView(config, groups, options = {}) {
   const list = Array.isArray(groups) ? groups : []
   const step = options?.step === 'providers' || options?.step === 'models' ? options.step : 'home'
-  const finalReviewOn = config.finalReview !== false
+  const finalReviewOn = config.finalReview === true
   const effortValue = typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
     ? config.reasoningEffort
     : '__default__'
@@ -738,6 +749,21 @@ export function advisorModelPickerView(config, groups, options = {}) {
     },
   ]
 
+  if (config.enabled === true && config.sameModelAsMain === true) {
+    children.push({
+      type: 'stack',
+      style: { card: 'surface', padding: 'S' },
+      children: [
+        {
+          type: 'text',
+          text: SAME_MODEL_WARNING_TEXT,
+          tone: 'warn',
+          style: { size: 'caption' },
+        },
+      ],
+    })
+  }
+
   if (validGroups.length === 0) {
     children.push({
       type: 'stack',
@@ -795,7 +821,7 @@ export function advisorModelPickerView(config, groups, options = {}) {
 
   children.push({
     type: 'text',
-    text: '更多设置与统计请前往网页版「设置 → 顾问」',
+    text: '以上设置直接作用于当前对话，无需前往网页版；完整统计请打开「顾问统计」面板。',
     tone: 'muted',
     style: { size: 'caption' },
   })
@@ -831,12 +857,14 @@ export function resolveModelForProvider(groups, provider, currentModel) {
 export function advisorModelPickerData(config) {
   return {
     enabled: config.enabled === true,
-    finalReview: config.finalReview !== false,
+    finalReview: config.finalReview === true,
     reasoningEffort: typeof config.reasoningEffort === 'string' && config.reasoningEffort.length > 0
       ? config.reasoningEffort
       : '__default__',
+    strategy: config.strategy ?? '',
     provider: config.provider ?? '',
     model: config.model ?? '',
+    sameModelAsMain: config.sameModelAsMain === true,
+    hasSession: config.hasSession !== false,
   }
 }
-

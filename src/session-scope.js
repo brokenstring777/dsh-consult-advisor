@@ -13,9 +13,70 @@ export const SESSION_SCOPE_PROJECTION_KEY = 'consultAdvisorSession'
 export const SESSION_SCOPE_VERSION = 3
 /** 新版本一次性开启命令在 command/done 中留下的持久化迁移标记（HTML 注释，Markdown 渲染不可见）。 */
 export const SESSION_SCOPE_MIGRATION_MARKER = '<!--consult-advisor:session-scope-v3-->'
+/** 单条原子开启命令在成功文本末尾留下的会话快照前缀（HTML 注释，Markdown 渲染不可见）。 */
+export const SESSION_SCOPE_SNAPSHOT_PREFIX = '<!--consult-advisor:session-snapshot:'
+const SESSION_SCOPE_SNAPSHOT_SUFFIX = '-->'
+const SESSION_SCOPE_SNAPSHOT_KEYS = Object.freeze(['provider', 'model', 'strategy', 'reasoningEffort'])
+const SESSION_SCOPE_SNAPSHOT_VALUE = /^[^\s\u0000-\u001f\u007f]+$/u
 
 const SCOPE_KEYS = Object.freeze(['enabled', 'strategy', 'provider', 'model', 'reasoningEffort', 'finalReview'])
 const EMPTY_STATE = Object.freeze({ enabled: null, strategy: null, provider: null, model: null, reasoningEffort: null, finalReview: null, rev: 0, pending: null, migrated: 0 })
+
+function normalizeSessionScopeSnapshot(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  for (const key of Object.keys(value)) {
+    if (!SESSION_SCOPE_SNAPSHOT_KEYS.includes(key)) return undefined
+  }
+  if (!Object.hasOwn(value, 'provider') || !Object.hasOwn(value, 'model') || !Object.hasOwn(value, 'strategy')) return undefined
+  for (const key of ['provider', 'model']) {
+    if (typeof value[key] !== 'string' || value[key].length === 0 || value[key].length > 256 || !SESSION_SCOPE_SNAPSHOT_VALUE.test(value[key])) return undefined
+  }
+  if (!STRATEGIES.includes(value.strategy)) return undefined
+  if (Object.hasOwn(value, 'reasoningEffort')
+    && (typeof value.reasoningEffort !== 'string' || !REASONING_EFFORT_LEVELS.includes(value.reasoningEffort))) return undefined
+  const snapshot = { provider: value.provider, model: value.model, strategy: value.strategy }
+  if (Object.hasOwn(value, 'reasoningEffort')) snapshot.reasoningEffort = value.reasoningEffort
+  return snapshot
+}
+
+/**
+ * 把本次开启锁定的会话快照编码为不可见的 HTML 注释标记。
+ * 只允许白名单字段；JSON 中尖括号与 & 转义，避免提前结束注释或引入 HTML。
+ * @param {{provider: string, model: string, strategy: string, reasoningEffort?: string}} snapshot 会话快照。
+ * @returns {string} 标记文本。
+ */
+export function buildSessionScopeSnapshotMarker(snapshot) {
+  const normalized = normalizeSessionScopeSnapshot(snapshot)
+  if (normalized === undefined) throw new TypeError('invalid advisor session scope snapshot')
+  const payload = JSON.stringify(normalized)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+  return `${SESSION_SCOPE_SNAPSHOT_PREFIX}${payload}${SESSION_SCOPE_SNAPSHOT_SUFFIX}`
+}
+
+/**
+ * 从命令成功文本里读取会话快照；无标记或字段非法时返回 undefined，绝不抛出。
+ * @param {unknown} text 命令成功文本。
+ * @returns {{provider: string, model: string, strategy: string, reasoningEffort?: string}|undefined} 快照。
+ */
+export function parseSessionScopeSnapshot(text) {
+  if (typeof text !== 'string') return undefined
+  const start = text.indexOf(SESSION_SCOPE_SNAPSHOT_PREFIX)
+  if (start < 0) return undefined
+  const from = start + SESSION_SCOPE_SNAPSHOT_PREFIX.length
+  const end = text.indexOf(SESSION_SCOPE_SNAPSHOT_SUFFIX, from)
+  if (end < 0) return undefined
+  const payload = text.slice(from, end)
+  if (payload === '' || payload.length > 1024 || /\s/.test(payload)) return undefined
+  let raw
+  try {
+    raw = JSON.parse(payload)
+  } catch {
+    return undefined
+  }
+  return normalizeSessionScopeSnapshot(raw)
+}
 
 function freshState() {
   return { ...EMPTY_STATE }
@@ -178,7 +239,17 @@ export function foldSessionScopeEvent(state, event) {
     if (event.data?.kind !== 'success') {
       return { ...scopeFields(current), pending: null, migrated: current && current.migrated === 3 ? 3 : 0 }
     }
-    const next = applyPatch(current, pending.patch ?? {})
+    const patch = { ...(pending.patch ?? {}) }
+    if (patch.enabled === true && typeof event.data?.text === 'string') {
+      const snapshot = parseSessionScopeSnapshot(event.data.text)
+      if (snapshot !== undefined) {
+        patch.provider = snapshot.provider
+        patch.model = snapshot.model
+        patch.strategy = snapshot.strategy
+        patch.reasoningEffort = Object.hasOwn(snapshot, 'reasoningEffort') ? snapshot.reasoningEffort : null
+      }
+    }
+    const next = applyPatch(current, patch)
     if (typeof event.data?.text === 'string' && event.data.text.includes(SESSION_SCOPE_MIGRATION_MARKER)) {
       next.migrated = 3
     }

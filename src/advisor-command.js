@@ -22,14 +22,35 @@ import {
   resolveEffectiveReasoningEffort,
   resolveRouteCapacity,
 } from './context-budget.js'
+import { REASONING_EFFORT_LEVELS } from './config.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
-import { parseRouteText, parseSessionScopeCommand, SESSION_SCOPE_MIGRATION_MARKER } from './session-scope.js'
+import {
+  buildSessionScopeSnapshotMarker,
+  parseRouteText,
+  parseSessionScopeCommand,
+  SESSION_SCOPE_MIGRATION_MARKER,
+} from './session-scope.js'
 
 /** 命令名（不含斜杠）。 */
 export const COMMAND_NAME = 'advisor'
 
 /** 命令描述。 */
 const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, list the models this host supports, or pick one for this session.'
+
+function normalizeLockedReasoningEffort(value) {
+  if (typeof value !== 'string') return undefined
+  const lower = value.trim().toLowerCase()
+  const normalized = lower === 'none' ? 'off' : lower
+  return REASONING_EFFORT_LEVELS.includes(normalized) ? normalized : undefined
+}
+
+function encodeSessionScopeSnapshot(snapshot) {
+  try {
+    return buildSessionScopeSnapshotMarker(snapshot)
+  } catch {
+    return ''
+  }
+}
 
 /**
  * 解析 `/advisor` 的参数。
@@ -413,6 +434,7 @@ export function createAdvisorCommand(io) {
       const reasoningEffortForSession = sessionHasEffort
         ? session.reasoningEffort
         : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : '')
+      const lockedEffort = normalizeLockedReasoningEffort(reasoningEffortForSession)
       const sessionHasFinalReview = typeof session.finalReview === 'boolean'
       const finalReviewForSession = sessionHasFinalReview ? session.finalReview : false
       const routePinned = sessionHasRoute
@@ -536,13 +558,18 @@ export function createAdvisorCommand(io) {
             }
           }
         }
-        const patch = spec.kind === 'enabled'
+        const lockedSnapshot = spec.kind === 'enabled' && spec.value === true
           ? {
-            enabled: spec.value,
-            ...(spec.value === true && !sessionHasRoute ? { provider: activeProvider, model: activeModel } : {}),
-            ...(spec.value === true && !sessionHasStrategy && globalHasStrategy ? { strategy: strategyForSession } : {}),
-            ...(spec.value === true && !sessionHasEffort && reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+            provider: activeProvider,
+            model: activeModel,
+            strategy: strategyForSession,
+            ...(lockedEffort !== undefined ? { reasoningEffort: lockedEffort } : {}),
           }
+          : undefined
+        const patch = spec.kind === 'enabled'
+          ? (spec.value === true
+            ? { enabled: true, ...lockedSnapshot }
+            : { enabled: false })
           : spec.kind === 'strategy' ? { strategy: spec.value }
             : spec.kind === 'reasoningEffort' ? { reasoningEffort: spec.value === null ? undefined : spec.value }
               : spec.kind === 'finalReview' ? { finalReview: spec.value === null ? undefined : spec.value }
@@ -596,9 +623,12 @@ export function createAdvisorCommand(io) {
           && typeof next.enabled !== 'boolean' && typeof next.strategy !== 'string'
           && typeof next.reasoningEffort !== 'string' && typeof next.finalReview !== 'boolean'
         const statusText = renderAdvisorStatus(updated, nextIsDefault)
+        const snapshotMarker = lockedSnapshot !== undefined ? encodeSessionScopeSnapshot(lockedSnapshot) : ''
         return {
           kind: 'success',
-          text: spec.kind === 'enabled' && spec.value === true ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}` : statusText,
+          text: lockedSnapshot !== undefined
+            ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`
+            : statusText,
         }
       }
       if (parsed.action === 'test') {
@@ -651,12 +681,17 @@ export function createAdvisorCommand(io) {
             text: 'Advisor: choose an advisor model in this conversation first (`/advisor <provider>/<model>` or the chat capsule). `/advisor on` did not enable anything.',
           }
         }
+        const lockedSnapshot = {
+          provider: activeProvider,
+          model: activeModel,
+          strategy: strategyForSession,
+          ...(lockedEffort !== undefined ? { reasoningEffort: lockedEffort } : {}),
+        }
         const next = io.writeSession(sessionId, {
           enabled: true,
-          ...(!sessionHasRoute ? { provider: activeProvider, model: activeModel } : {}),
-          ...(!sessionHasStrategy && globalHasStrategy ? { strategy: strategyForSession } : {}),
-          ...(!sessionHasEffort && reasoningEffortForSession !== '' ? { reasoningEffort: reasoningEffortForSession } : {}),
+          ...lockedSnapshot,
         })
+        const snapshotMarker = encodeSessionScopeSnapshot(lockedSnapshot)
         return {
           kind: 'success',
           text: renderAdvisorStatus({
@@ -672,7 +707,7 @@ export function createAdvisorCommand(io) {
               route: typeof next.provider === 'string' && next.provider !== '' && typeof next.model === 'string' && next.model !== '' ? 'session' : sessionSources.route,
               reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
             },
-          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}`,
+          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`,
         }
       }
       if (parsed.action === 'off') {

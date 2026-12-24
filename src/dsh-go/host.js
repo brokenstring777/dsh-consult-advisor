@@ -8,10 +8,12 @@
  *   那个回调永远不执行）。
  * - 每个回调有 3 秒窗口；连续 5 次违规整个插件降级成网页版。所以回调里必须自己兜住异常。
  * - 面板 `emit` 的数据要**每次给全量**，限 4 Hz、限 32 KiB。
+ * - `toast` 硬上限 40 字符，单次 `effectsPerInvoke` 上限 4。
  *
  * 隐私边界：这里只推聚合数字，不推会话正文。
  */
 
+import { REASONING_EFFORT_LEVELS, STRATEGIES, isSameModel } from '../config.js'
 import { joinRoute } from './choice-fields.js'
 import { readModelCatalog } from './model-catalog.js'
 import {
@@ -24,23 +26,37 @@ import {
   shortProviderName,
 } from './views.js'
 
-const VALID_EFFORTS = new Set(['', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+const VALID_EFFORTS = new Set(['', ...REASONING_EFFORT_LEVELS])
 
-// DSH Go 面板暂为只读提示：文案直接给出当前对话可用的 /advisor 命令，避免手机端无处操作。
-const TOAST_TOGGLE_ENABLED = '顾问按对话自决：发送 /advisor on 或 /advisor off（桌面端也可用顾问胶囊）'
-const TOAST_STRATEGY = '协作模式按本对话自决：发送 /advisor session strategy <minimax|breakthrough|proactive>'
-const TOAST_FINAL_REVIEW = '收尾复核（finalReview）按对话自决：发送 /advisor session finalReview on 或 /advisor session finalReview off'
-const TOAST_MODEL = '模型按当前对话自决：发送 /advisor <provider>/<model>（可用 /advisor models 查看）'
+const TOAST_NO_SESSION = '请在具体对话内打开顾问面板操作'
+const TOAST_NEED_MODEL = '请先选择本对话顾问模型'
+const TOAST_ENABLED = '已开启本对话顾问'
+const TOAST_DISABLED = '已关闭本对话顾问'
+const TOAST_STRATEGY_CHANGED = '已切换协作模式'
+const TOAST_STRATEGY_INVALID = '无效的协作模式'
+const TOAST_EFFORT_CHANGED = '已更新思考深度'
+const TOAST_EFFORT_CLEARED = '已清除思考深度'
+const TOAST_EFFORT_INVALID = '无效的思考深度'
+const TOAST_FINAL_ON = '已开启收尾复核'
+const TOAST_FINAL_OFF = '已关闭收尾复核'
+const TOAST_MODEL_CHANGED = '已选择顾问模型'
+const TOAST_PROVIDER_CHANGED = '已切换顾问服务'
+const TOAST_PROVIDER_EMPTY = '该服务暂无可用模型'
+const TOAST_PROVIDER_INVALID = '请选择顾问服务'
+const TOAST_MODEL_INVALID = '请选择顾问模型'
+const TOAST_COPIED = '已复制统计'
 
 /**
  * 注册 DSH Go 原生插槽。
  *
  * @param {object} deps 依赖。
- * @param {() => object} deps.readConfig 现读配置（返回归一化配置）。
+ * @param {() => object} [deps.readConfig] 兼容旧调用：现读全局归一化配置（仅作无会话读取回退）。
+ * @param {(sessionId: string|undefined) => object} [deps.readSessionConfig] 按对话读取真实生效配置；无 sessionId 时返回 hasSession:false 的只读视图。
+ * @param {(sessionId: string) => {provider?: string, model?: string}|undefined} [deps.readMainModel] 读取该对话当前主模型。
  * @param {(sessionId: string|undefined) => object|undefined} deps.readStats 读会话统计快照。
  * @param {() => object} deps.readGlobalStats 读全局统计快照。
  * @param {(scope: object) => string} deps.buildStatsText 生成可复制的统计文本。
- * @param {(patch: object) => Promise<boolean>} deps.writeGlobal 写全局配置（volatile 字段）。
+ * @param {(patch: object) => Promise<boolean>} [deps.writeGlobal] 兼容旧调用保留；本宿主面板不再写全局配置。
  * @param {() => Promise<Array<object>>} deps.readCatalog 读宿主模型目录。
  * @returns {{register: (ctx: object) => () => void, notifyConfigChanged: () => void}} 注册器与即时刷新通知器。
  */
@@ -57,8 +73,24 @@ function pickScalar(event) {
   return undefined
 }
 
+/** 读取开关事件里的布尔值（DSH Go toggle 可能直接给 boolean，也可能给 on/off 字符串）。 */
+function pickToggleValue(event) {
+  const raw = pickScalar(event)
+  if (typeof raw === 'string') {
+    const lower = raw.toLowerCase()
+    if (lower === 'on' || lower === 'enable' || lower === 'true') return true
+    if (lower === 'off' || lower === 'disable' || lower === 'false') return false
+  }
+  const value = event?.value
+  if (typeof value === 'boolean') return value
+  if (value && typeof value === 'object' && typeof value.value === 'boolean') return value.value
+  if (value && typeof value === 'object' && Array.isArray(value.values) && typeof value.values[0] === 'boolean') return value.values[0]
+  if (typeof event?.args?.value === 'boolean') return event.args.value
+  return undefined
+}
+
 export function createDshGoHost(deps) {
-  const { readConfig, readStats, readGlobalStats, buildStatsText, writeGlobal, readCatalog } = deps
+  const { readConfig, readSessionConfig, readMainModel, readStats, readGlobalStats, buildStatsText, readCatalog } = deps
   const modelDataPushers = new Set()
   let activeDshGo = null
 
@@ -96,24 +128,104 @@ export function createDshGoHost(deps) {
     }
   }
 
-  /** 切换思考深度并同步刷新双面板。 */
-  const setReasoningEffort = async (event, extraRefreshId) => {
-    const raw = pickScalar(event)
-    if (typeof raw !== 'string') return undefined
-    const next = raw === '__default__' || raw === '' ? '' : raw
-    if (!VALID_EFFORTS.has(next)) return undefined
-    const ok = await writeGlobal({ reasoningEffort: next })
-    notifyConfigChanged()
-    const effects = [{ type: 'refresh' }]
-    if (typeof extraRefreshId === 'string' && extraRefreshId !== '') {
-      effects.push({ type: 'refresh', id: extraRefreshId })
+  /** 当前面板作用域是否绑定到具体对话。 */
+  const sessionIdOf = scope => (typeof scope?.sessionId === 'string' && scope.sessionId !== '' ? scope.sessionId : '')
+
+  /**
+   * 按面板作用域读取真实生效态；无 sessionId 时只返回安全的只读视图。
+   * @param {object|undefined} scope 面板作用域。
+   * @returns {object} 带 hasSession / sameModelAsMain 的配置视图。
+   */
+  const readSessionState = scope => {
+    const sessionId = sessionIdOf(scope)
+    let base
+    try {
+      if (typeof readSessionConfig === 'function') base = readSessionConfig(sessionId === '' ? undefined : sessionId)
+      else if (typeof readConfig === 'function') base = readConfig()
+    } catch {
+      base = undefined
     }
-    effects.push({
-      type: 'toast',
-      text: ok ? `思考深度：${next || '默认'}` : '保存失败，请重试',
-    })
-    return effects
+    const config = base !== null && typeof base === 'object' ? { ...base } : {}
+    const hasSession = sessionId !== '' && config.hasSession !== false
+    if (!hasSession) {
+      config.enabled = false
+      config.finalReview = false
+      config.sameModelAsMain = false
+      config.hasSession = false
+      return config
+    }
+    config.hasSession = true
+    config.enabled = config.enabled === true
+    config.finalReview = config.finalReview === true
+    let main
+    if (typeof readMainModel === 'function') {
+      try {
+        main = readMainModel(sessionId)
+      } catch {
+        main = undefined
+      }
+    }
+    config.sameModelAsMain = isSameModel(main, config)
+    return config
   }
+
+  const toastOnly = text => [{ type: 'toast', text }]
+
+  /** 会话级命令效果：command + 当前面板 refresh + 关联面板 refresh + 短 toast，共 4 项。 */
+  const commandEffects = (args, toast, panelId) => {
+    const related = panelId === 'advisor-stats' ? 'advisor-model' : 'advisor-stats'
+    return [
+      { type: 'command', name: 'advisor', args },
+      { type: 'refresh' },
+      { type: 'refresh', id: related },
+      { type: 'toast', text: toast },
+    ]
+  }
+
+  const sessionAction = (scope, handler) => {
+    const config = readSessionState(scope)
+    if (!config.hasSession) return toastOnly(TOAST_NO_SESSION)
+    return handler(config)
+  }
+
+  const toggleEnabled = (scope, event, panelId) => sessionAction(scope, config => {
+    const requested = pickToggleValue(event)
+    const next = typeof requested === 'boolean' ? requested : config.enabled !== true
+    if (next === false) return commandEffects('session off', TOAST_DISABLED, panelId)
+    if (typeof config.provider !== 'string' || config.provider === '' || typeof config.model !== 'string' || config.model === '') {
+      return toastOnly(TOAST_NEED_MODEL)
+    }
+    return commandEffects('session on', TOAST_ENABLED, panelId)
+  })
+
+  const setStrategy = (scope, event, panelId) => sessionAction(scope, () => {
+    const value = pickScalar(event)
+    if (!STRATEGIES.includes(value)) return toastOnly(TOAST_STRATEGY_INVALID)
+    return commandEffects(`session strategy ${value}`, TOAST_STRATEGY_CHANGED, panelId)
+  })
+
+  const setReasoningEffort = (scope, event, panelId) => sessionAction(scope, () => {
+    const raw = pickScalar(event)
+    if (typeof raw !== 'string') return toastOnly(TOAST_EFFORT_INVALID)
+    const next = raw === '__default__' || raw === '' || raw === 'default' || raw === 'clear' ? 'clear' : raw
+    const level = next === 'clear' ? '' : next
+    if (!VALID_EFFORTS.has(level)) return toastOnly(TOAST_EFFORT_INVALID)
+    return commandEffects(
+      `session reasoningEffort ${next}`,
+      next === 'clear' ? TOAST_EFFORT_CLEARED : TOAST_EFFORT_CHANGED,
+      panelId,
+    )
+  })
+
+  const setFinalReview = (scope, event, panelId) => sessionAction(scope, config => {
+    const requested = pickToggleValue(event)
+    const next = typeof requested === 'boolean' ? requested : config.finalReview !== true
+    return commandEffects(
+      `session finalReview ${next ? 'on' : 'off'}`,
+      next ? TOAST_FINAL_ON : TOAST_FINAL_OFF,
+      panelId,
+    )
+  })
 
   const register = function register(ctx) {
     const dshGo = ctx.dshGo
@@ -148,13 +260,13 @@ export function createDshGoHost(deps) {
       guard('panel', () => {
         dshGo.panel('advisor-stats', {
           view: scope => {
-            const config = readConfig()
+            const config = readSessionState(scope)
             const stats = readStats(scope?.sessionId)
             const global = readGlobalStats()
             return advisorPanelView(config, stats, global)
           },
           data: (scope, emit) => {
-            const config = readConfig()
+            const config = readSessionState(scope)
             const stats = readStats(scope?.sessionId)
             const global = readGlobalStats()
             try {
@@ -164,17 +276,17 @@ export function createDshGoHost(deps) {
             }
           },
           actions: {
-            'toggle-enabled': () => [{ type: 'toast', text: TOAST_TOGGLE_ENABLED }],
-            'advisor-strategy': () => [{ type: 'toast', text: TOAST_STRATEGY }],
-            'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-model'),
-            'advisor-final-review': () => [{ type: 'toast', text: TOAST_FINAL_REVIEW }],
+            'toggle-enabled': (scope, event) => toggleEnabled(scope, event, 'advisor-stats'),
+            'advisor-strategy': (scope, event) => setStrategy(scope, event, 'advisor-stats'),
+            'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-stats'),
+            'advisor-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-stats'),
             'open-model-picker': () => ({ open: 'panel:advisor-model' }),
             'copy-stats': scope => {
-              const config = readConfig()
+              const config = readSessionState(scope)
               const stats = readStats(scope?.sessionId)
               const global = readGlobalStats()
               const text = buildStatsText({ config, stats, global })
-              return { copy: text, toast: '已复制统计' }
+              return { copy: text, toast: TOAST_COPIED }
             },
           },
         })
@@ -186,14 +298,14 @@ export function createDshGoHost(deps) {
       guard('panel:model-picker', () => {
         let pickerStep = 'home'
         dshGo.panel('advisor-model', {
-          view: async () => {
+          view: async scope => {
             if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
-            return advisorModelPickerView(readConfig(), catalogSnapshot, { step: pickerStep })
+            return advisorModelPickerView(readSessionState(scope), catalogSnapshot, { step: pickerStep })
           },
-          data: (_scope, emit) => {
+          data: (scope, emit) => {
             const push = () => {
               try {
-                emit(advisorModelPickerData(readConfig()))
+                emit(advisorModelPickerData(readSessionState(scope)))
               } catch (error) {
                 console.warn('[consult-advisor] dsh-go model panel emit failed:', error)
               }
@@ -214,16 +326,34 @@ export function createDshGoHost(deps) {
               pickerStep = 'providers'
               return { type: 'refresh' }
             },
-            'open-models': () => {
-              const config = readConfig()
+            'open-models': scope => {
+              const config = readSessionState(scope)
               pickerStep = config.provider === '' ? 'providers' : 'models'
               return { type: 'refresh' }
             },
-            'toggle-enabled': () => [{ type: 'toast', text: TOAST_TOGGLE_ENABLED }],
-            'toggle-final-review': () => [{ type: 'toast', text: TOAST_FINAL_REVIEW }],
-            'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-stats'),
-            'advisor-provider': () => [{ type: 'toast', text: TOAST_MODEL }],
-            'advisor-model': () => [{ type: 'toast', text: TOAST_MODEL }],
+            'toggle-enabled': (scope, event) => toggleEnabled(scope, event, 'advisor-model'),
+            'toggle-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-model'),
+            'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-model'),
+            'advisor-provider': async (scope, event) => {
+              if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
+              return sessionAction(scope, config => {
+                const providerId = pickScalar(event)
+                if (typeof providerId !== 'string' || providerId === '' || /\s/.test(providerId)) return toastOnly(TOAST_PROVIDER_INVALID)
+                const modelId = resolveModelForProvider(catalogSnapshot, providerId, config.model)
+                if (modelId === '') return toastOnly(TOAST_PROVIDER_EMPTY)
+                if (/\s/.test(modelId)) return toastOnly(TOAST_PROVIDER_EMPTY)
+                pickerStep = 'models'
+                return commandEffects(`session model ${providerId}/${modelId}`, TOAST_PROVIDER_CHANGED, 'advisor-model')
+              })
+            },
+            'advisor-model': (scope, event) => sessionAction(scope, config => {
+              const modelId = pickScalar(event)
+              const providerId = config.provider
+              if (typeof providerId !== 'string' || providerId === '' || /\s/.test(providerId)) return toastOnly(TOAST_MODEL_INVALID)
+              if (typeof modelId !== 'string' || modelId === '' || /\s/.test(modelId)) return toastOnly(TOAST_MODEL_INVALID)
+              pickerStep = 'home'
+              return commandEffects(`session model ${providerId}/${modelId}`, TOAST_MODEL_CHANGED, 'advisor-model')
+            }),
           },
         })
       })

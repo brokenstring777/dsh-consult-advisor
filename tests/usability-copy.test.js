@@ -99,8 +99,8 @@ function createFormControl(initial) {
   }
 }
 
-function baseServices(ctx, registrations, control) {
-  ctx.provide('locale', { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} })
+function baseServices(ctx, registrations, control, locale = 'zh-CN') {
+  ctx.provide('locale', { getSnapshot: () => ({ active: locale }), subscribe: () => () => {} })
   ctx.provide('configForms', { get: () => control.form })
   ctx.provide('slots', {
     inject: (_name, cb) => cb(),
@@ -117,7 +117,7 @@ async function mountCapsule(initial, catalogImpl, options = {}) {
   const ctx = createCordisLikeCtx()
   const registrations = []
   const control = createFormControl({ ...BASE_SETTINGS, ...initial })
-  baseServices(ctx, registrations, control)
+  baseServices(ctx, registrations, control, options.locale || 'zh-CN')
   const modelsNamespace = { catalog: catalogImpl || (async () => ({ ok: true, value: { groups: CATALOG_GROUPS } })) }
   ctx.provide('remote', { models: modelsNamespace })
   ctx.provide('remote.models', modelsNamespace)
@@ -256,7 +256,37 @@ test('胶囊单页默认态：预填记住的模型/策略但默认关闭（不�
   } finally { s.close() }
 })
 
-test('胶囊单页已配置态：同主模型即时警示；开关/策略文案无全局继承误导', async () => {
+test('胶囊单页已配置态：异构模型开启为 on 绿点；开关/策略文案无全局继承误导', async () => {
+  const s = await mountCapsule(
+    { enabled: false, provider: 'p', model: 'm', strategy: 'proactive' },
+    null,
+    {
+      mainProjection: { next: { provider: 'q', model: 'n' } },
+      sessionProjection: { enabled: true, strategy: 'minimax', provider: 'p', model: 'm', rev: 2 },
+    },
+  )
+  try {
+    const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+    assert.equal(trigger.props['data-state'], 'on', '全局 enabled=false 不拦截本对话显式开启，异构模型为正常 on')
+    assert.equal(trigger.props['data-dot-state'], 'on', '异构模型开启态为绿点')
+    assert.equal(trigger.props['data-same-model'], 'false', '异构模型不得误标同模型')
+    assert.equal(trigger.props['data-strategy'], 'minimax')
+    assert.equal(collectText(trigger).join('').trim(), '', '纯图标胶囊不显示文字')
+    assert.match(trigger.props.title, /Model M/)
+    assert.match(trigger.props.title, /已开启/)
+    assert.match(trigger.props.title, /节点把关/)
+    assert.match(trigger.props.title, /思考深度：默认/)
+    trigger.props.onClick()
+    s.tree = s.harness.rerender()
+    const pop = findNodes(s.tree, n => n.props?.['data-pane'] !== undefined && n.props?.className?.includes?.('ca-pop'))[0]
+    assert.equal(findNodes(pop, n => n.props?.['data-same-model-warning'] === 'true').length, 0, '异构模型不显示同模型警示')
+    const text = collectText(pop).join(' ')
+    assert.ok(!text.includes('全局'))
+    assert.ok(!text.includes('继承'))
+  } finally { s.close() }
+})
+
+test('胶囊单页已配置态：同主模型开启时外层 warn 告警 + 弹窗即时警示（中英文）', async () => {
   const s = await mountCapsule(
     { enabled: false, provider: 'p', model: 'm', strategy: 'proactive' },
     null,
@@ -267,10 +297,13 @@ test('胶囊单页已配置态：同主模型即时警示；开关/策略文案�
   )
   try {
     const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
-    assert.equal(trigger.props['data-state'], 'on', '全局 enabled=false 不拦截本对话显式开启')
-    assert.equal(trigger.props['data-dot-state'], 'on', '开启态为绿点')
+    assert.equal(trigger.props['data-state'], 'warn', '同主模型开启时外层切到告警态')
+    assert.equal(trigger.props['data-dot-state'], 'warn', '同主模型开启时外层圆点切到告警色')
+    assert.equal(trigger.props['data-same-model'], 'true', '同主模型必须标记 data-same-model=true')
     assert.equal(trigger.props['data-strategy'], 'minimax')
     assert.equal(collectText(trigger).join('').trim(), '', '纯图标胶囊不显示文字')
+    assert.match(trigger.props.title, /与主模型相同，已跳过，请更换顾问模型/)
+    assert.match(trigger.props['aria-label'], /与主模型相同，已跳过，请更换顾问模型/)
     assert.match(trigger.props.title, /Model M/)
     assert.match(trigger.props.title, /节点把关/)
     assert.match(trigger.props.title, /思考深度：默认/)
@@ -283,5 +316,24 @@ test('胶囊单页已配置态：同主模型即时警示；开关/策略文案�
     const text = collectText(pop).join(' ')
     assert.ok(!text.includes('全局'))
     assert.ok(!text.includes('继承'))
+  } finally { s.close() }
+})
+
+test('胶囊同主模型英文提示：外层 title / aria-label 与外层状态同步告警', async () => {
+  const s = await mountCapsule(
+    { enabled: false, provider: 'p', model: 'm', strategy: 'proactive' },
+    null,
+    {
+      locale: 'en-US',
+      mainProjection: { next: { provider: 'p', model: 'm' } },
+      sessionProjection: { enabled: true, strategy: 'minimax', provider: 'p', model: 'm', rev: 2 },
+    },
+  )
+  try {
+    const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+    assert.equal(trigger.props['data-state'], 'warn')
+    assert.equal(trigger.props['data-dot-state'], 'warn')
+    assert.match(trigger.props.title, /Same as main model — skipped; choose another advisor model/)
+    assert.match(trigger.props['aria-label'], /Same as main model — skipped; choose another advisor model/)
   } finally { s.close() }
 })

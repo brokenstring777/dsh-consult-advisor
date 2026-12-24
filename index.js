@@ -43,7 +43,7 @@ import { createPromptLifecycle } from './src/prompt-lifecycle.js'
 import { registerReviewActionRoute } from './src/review-action.js'
 import { createRuntime } from './src/runtime.js'
 import { createTool } from './src/tool.js'
-import { mountToolVisibility } from './src/tool-visibility.js'
+import { mountToolVisibility, readAgentModelSelection } from './src/tool-visibility.js'
 
 /** 插件名。 */
 export const name = 'consult-advisor'
@@ -180,6 +180,7 @@ export function apply(ctx, rawConfig) {
   // 会话级作用域：enabled/strategy/provider/model 稀疏覆盖；缺省字段继承全局。
   const advisorState = createAdvisorState()
   let sessionProjectionHandle = null
+  let notifyDshGoChanged = () => {}
   // 迁移期间采用 fail-closed：每次 hydrate 都检查。只要投影给出 enabled=true 却缺少新版持久化
   // 迁移标记，且本进程未显式开启过该对话，就一律拦截，避免首次 hydrate 恰好是关闭态时旧
   // enabled=true 在后续折叠中被静默放行。只有本对话显式 enabled:true 重新开启才解除。
@@ -188,7 +189,7 @@ export function apply(ctx, rawConfig) {
   // 这段时间里禁止 hydrate 用旧投影回写内存，否则会吞掉刚写入的 enabled/strategy/route
   // 或把 reset 掉的旧覆盖复活；提交后的 session/event 会正常回灌并校正。
   const commandWriteInFlight = new Set()
-  const hydrateSessionFromProjection = session => {
+  const hydrateSessionFromProjection = (session, { notify = true } = {}) => {
     if (sessionProjectionHandle === null || !session || typeof session !== 'object') return
     const sessionId = session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
@@ -201,7 +202,9 @@ export function apply(ctx, rawConfig) {
         if (restored.enabled === true && !policyMigrated && !explicitlyEnabledSessions.has(sessionId)) {
           delete restored.enabled
         }
+        const beforeRev = advisorState.revisionOf(sessionId)
         advisorState.replace(sessionId, restored)
+        if (notify && advisorState.revisionOf(sessionId) !== beforeRev) notifyDshGoChanged()
       }
     } catch {
       // 投影不可读时保持内存覆盖；旧宿主或不支持投影的会话仍可本次运行使用。
@@ -593,6 +596,7 @@ export function apply(ctx, rawConfig) {
           const next = advisorState.set(sessionId, patch)
           syncPrompt()
           toolVisibility.refreshSession(sessionId)
+          notifyDshGoChanged()
           return next
         } finally {
           commandWriteInFlight.delete(sessionId)
@@ -605,6 +609,7 @@ export function apply(ctx, rawConfig) {
           const next = advisorState.reset(sessionId)
           syncPrompt()
           toolVisibility.refreshSession(sessionId)
+          notifyDshGoChanged()
           return next
         } finally {
           commandWriteInFlight.delete(sessionId)
@@ -678,8 +683,31 @@ export function apply(ctx, rawConfig) {
   // DSH Go 原生插槽（状态条 + 输入框胶囊 + 顾问控制/统计面板 + 顾问模型选择面板）。
   // 必须用 ctx.inject(['dshGo'], …)：dshGo 只在装了 dsh-go 桥接的主机上存在，
   // 写进插件顶层 inject 会让没桥接的主机上整个插件起不来。
+  const readSessionConfig = sessionId => {
+    if (typeof sessionId === 'string' && sessionId !== '') {
+      try {
+        const agent = ctx.agents?.get?.(sessionId)
+        if (agent?.session) hydrateSessionFromProjection(agent.session, { notify: false })
+      } catch {
+        // 读不到 agent 时仍返回内存中的当前对话覆盖，避免面板状态整块消失。
+      }
+      return { ...effectiveConfig(sessionId), hasSession: true }
+    }
+    return { ...effectiveConfig(undefined), enabled: false, finalReview: false, hasSession: false }
+  }
+  const readMainModel = sessionId => {
+    if (typeof sessionId !== 'string' || sessionId === '') return undefined
+    try {
+      const agent = ctx.agents?.get?.(sessionId)
+      return readAgentModelSelection(agent)
+    } catch {
+      return undefined
+    }
+  }
   const dshGoHost = createDshGoHost({
     readConfig: () => current().config,
+    readSessionConfig,
+    readMainModel,
     readStats: sessionId => runtime.statsOf(sessionId),
     readGlobalStats: () => runtime.globalStats(),
     buildStatsText,
@@ -700,7 +728,7 @@ export function apply(ctx, rawConfig) {
     })
   }
 
-  const notifyDshGoChanged = () => {
+  notifyDshGoChanged = () => {
     try {
       dshGoHost.notifyConfigChanged?.()
     } catch {

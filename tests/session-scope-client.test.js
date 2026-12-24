@@ -65,7 +65,7 @@ async function openPanel(env) {
   return { tree, trigger, pop }
 }
 
-test('新对话预填回归：记住上次模型/思考深度/协作模式，默认关闭；点开关先固化本对话再开启，改选择只发本对话命令且不写全局表单', async () => {
+test('新对话预填回归：记住上次模型/思考深度/协作模式，默认关闭；点开关只发一条原子 session on，改选择只发本对话命令且不写全局表单', async () => {
   const env = setupCapsuleTest({
     globalValue: { enabled: true, provider: 'antigravity', model: 'gemini-4-hydrogen', strategy: 'proactive', reasoningEffort: 'high', confirmBeforeSend: false },
     projection: { enabled: null, strategy: null, provider: null, model: null, reasoningEffort: null, rev: 0 },
@@ -92,18 +92,13 @@ test('新对话预填回归：记住上次模型/思考深度/协作模式，默
     assert.ok(!popText.includes('跟随全局'))
     assert.ok(!popText.includes('继承'))
 
-    // 预填态点开关：顺序固化本对话模型/思考深度/协作模式，再发 /advisor session on，绝不写全局表单。
+    // 预填态点开关：只发一条原子 /advisor session on（由命令一次性锁定模型/思考深度/协作模式），绝不写全局表单。
     const toggle = findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-enabled')[0]
     assert.equal(toggle.props['aria-checked'], false)
     assert.equal(toggle.props.disabled, false, '有预填模型时开关立即可点')
     toggle.props.onClick()
     await flush()
-    assert.deepEqual(env.commandCalls.map(c => c.line), [
-      '/advisor session model antigravity/gemini-4-hydrogen',
-      '/advisor session reasoningEffort high',
-      '/advisor session strategy proactive',
-      '/advisor session on',
-    ])
+    assert.deepEqual(env.commandCalls.map(c => c.line), ['/advisor session on'])
     assert.equal(env.formMutates.length, 0, '胶囊不得写全局表单')
 
     // 下钻选策略 → 只发 session strategy；打开选模型子页高亮预填模型；改选只发 session model。
@@ -188,7 +183,7 @@ test('单页已配置态：本对话模型/策略可见；全局关不拦截显�
   }
 })
 
-test('单页关闭态已选模型：点开关固化预填策略并发 /advisor session on；不出现 inherit/恢复默认按钮', async () => {
+test('单页关闭态已选模型：点开关只发一条原子 /advisor session on；不出现 inherit/恢复默认按钮', async () => {
   const env = setupCapsuleTest({
     globalValue: { enabled: true, provider: 'antigravity', model: 'gemini-4-hydrogen', strategy: 'proactive', confirmBeforeSend: false },
     projection: { enabled: false, strategy: null, provider: 'antigravity', model: 'gemini-4-neon', rev: 2 },
@@ -203,10 +198,7 @@ test('单页关闭态已选模型：点开关固化预填策略并发 /advisor s
     assert.ok(!collectText(pop).join(' ').includes('inherit'))
     findNodes(pop, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-enabled')[0].props.onClick()
     await flush()
-    assert.deepEqual(env.commandCalls.map(c => c.line), [
-      '/advisor session strategy proactive',
-      '/advisor session on',
-    ])
+    assert.deepEqual(env.commandCalls.map(c => c.line), ['/advisor session on'])
     assert.equal(env.formMutates.length, 0)
   } finally {
     env.harness.unmount()
