@@ -22,9 +22,9 @@
    - `src/advisor-protocol.js` 的 `ON_TRACK_PATTERNS` / `INSUFFICIENT_PATTERNS` 补齐中文常见表述，并加入转折风险保护（如“整体正常，但是存在并发竞态”仍归为 `issues_found`）。
 5. **轻量运行统计（命令 + UI 双端）**
    - `src/runtime.js` 新增按 `sessionId` 与全局双维度聚合的纯元数据统计（上限 500 会话防泄漏），`tool.js` 与 `proactive.js` 自动记账；
-   - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），`/advisor status` 展示本会话统计（旧设置页统计卡片已随顾问设置页一并删除）。
+   - `src/probe.js` 注册只读端点 `GET /plugins/consult-advisor/stats`（同源/CSRF 校验），`/advisor status` 展示本会话统计（旧设置页统计卡片已删除；0.15.0 恢复的设置页仅保留四项全局高级配置，不再展示统计）。
 6. **前端零依赖模块化拆分（`client-src/` + `scripts/build-client.mjs`）**
-   - 将原 1500 行单文件 `client.js` 拆分为 7 个职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `composer-capsule` / `review-row` / `entry`）；顾问设置页已删除，不再注册 `settings.section`，由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
+   - 将原 1500 行单文件 `client.js` 拆分为职责清晰的源码模块（`i18n` / `styles` / `catalog` / `browser` / `settings-section` / `composer-capsule` / `review-row` / `entry`，共 8 个）；0.15.0 将设置页精简为四项全局高级配置并恢复 `settings.section` 注册（对话级配置走胶囊），由零依赖构建脚本确定性生成 `client.js`，并在 `npm run check` 与单测中校验源码与产物逐字节一致。
 
 ---
 
@@ -32,7 +32,7 @@
 
 1. **`pilotPreset: 'standard'` 挡住了其他 preset**：现已改为空串（不筛选 preset）。
 2. **三条入口缺二且 `/advisor` 静默失效**：`commands` 已写入 `inject`，并补齐 `client.js` 设置页与模型菜单入口。
-3. **缺少可写活配置**：已导出 `Config`（23 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`confirmBeforeSend`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。
+3. **缺少可写活配置**：已导出 `Config`（23 个 `.volatile()` 字段：`enabled`、`route`、`provider`、`model`、`reasoningEffort`、`strategy`、`reviewEverySteps`、`scope`、`finalReview`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`mainModels`、`decisionLogEnabled`、`privacyTier`、`outboundImagesEnabled`、`maxOutboundImages`、`maxOutboundImageBytes`、`redactBeforeSend`、`secretPolicy`、`confirmBeforeSend`、`fallbackRoute`、`budgetMaxCallsPerSession`、`budgetMaxCallsPerDay`），修改即时生效、无需重启。（历史记录：其中 `fallbackRoute` 已于 0.15.0 移除。）
 
 ---
 
@@ -57,7 +57,7 @@
 | 模块 | 职责 |
 |---|---|
 | `index.js` | 激活、工具/命令/提示词/定时巡检/测活路由注册与监听清理 |
-| `client-src/*` + `scripts/build-client.mjs` | 浏览器侧 7 个源码模块（文案/样式/目录/模型浏览器/胶囊单页/审阅行/入口）与零依赖打包脚本；不注册设置页 |
+| `client-src/*` + `scripts/build-client.mjs` | 浏览器侧 8 个源码模块（文案/样式/目录/模型浏览器/设置页/胶囊单页/审阅行/入口）与零依赖打包脚本；`settings.section` 仅注册四项全局高级配置（0.15.0） |
 | `client.js` | 生成产物：DSH 浏览器侧 lazy-CJS bundle（切勿手改，改 `client-src/` 后跑 `npm run build:client`） |
 | `src/config.js` / `src/live.js` | 配置归一化、volatile 引用读取、preset/原生顶层/主模型白名单/防自问校验 |
 | `src/conversation.js` | 事件流 → 对话上下文（含 `tool/call` 参数）、`compact` 压缩与超窗裁剪 |
@@ -75,7 +75,7 @@
 | `src/turn-guard.js` | 多通道共用的取消与版本守卫（派发前、写覆盖前、提交前三个复核点） |
 | `src/probe.js` / `src/http-route.js` / `src/review-action.js` | 连通性探活、`POST /test`、`GET /stats` 与 `POST /review-action`（含来源/CSRF 校验与限流） |
 | `src/advisor-protocol.js` | 散文建议解析（单外层围栏剥离、O(1) 字节截断、中英文 verdict 归类） |
-| `src/advisor-client.js` / `src/failure.js` | 独立路由单次派发、有界消费、失败类别收敛与降级路由/多模态降级重试 |
+| `src/advisor-client.js` / `src/failure.js` | 独立路由单次派发、有界消费、失败类别收敛与多模态降级重试（降级路由 `fallbackRoute` 已于 0.15.0 移除） |
 | `src/advisor-state.js` | 会话级模型覆盖表（`/advisor provider/model`）与 audit 登记状态机（标记 / 认领 / 交付 / 撤销） |
 | `src/advisor-command.js` | `/advisor` 斜杠命令（含 `test`、`audit` 与会话级轻量统计展示） |
 | `src/route-observer.js` | `antigravity` 单次派发 / 零原生工具契约观测 |
@@ -137,7 +137,7 @@
 
 - **失败兜底、审阅行动作、隐私档位与截断可见性（2026-12-12 已落地，0.9.0，407/407 单测绿）**：
   - **失败类别收敛**（`src/failure.js`）：所有失败收敛成 8 个可判定类别（`rate_limited` / `server_error` / `timeout` / `route_unavailable` / `unparsable_output` / `truncated_output` / `cancelled` / `unknown`），每类配一句「本轮没有给出意见」的可见文案。**认不出来的失败也有提示，绝不静默**——过去收尾审阅通道失败时用户看不到任何东西，会误以为「顾问认为没问题」。
-  - **降级路由**（`fallbackRoute`）：只在限流 / 5xx / 路由不可用时换一条**用户显式配置**的路由重试一次；4xx（429 除外）、无明确状态码的通用错误、超时、输出无法解析、被取消一律不换；可观测路由（antigravity）不换，否则会绕过单次派发契约。换路是第二次外发（且接收方变为备用路由服务商），发送同一份已脱敏载荷：`confirmBeforeSend: true` 时本次外发已先经确认卡，`confirmBeforeSend: false`（静默模式）下会自动整包重试而不再弹确认。与 #9 的 `gates.fallback`（未按格式输出→保守打回）不共用字段与判定路径。
+  - **降级路由**（`fallbackRoute`，**0.15.0 已移除**；以下为 0.9.0–0.14.x 历史行为）：曾在限流 / 5xx / 路由不可用时换一条**用户显式配置**的路由重试一次；4xx（429 除外）、无明确状态码的通用错误、超时、输出无法解析、被取消一律不换；可观测路由（antigravity）不换，否则会绕过单次派发契约。换路是第二次外发（且接收方变为备用路由服务商），发送同一份已脱敏载荷：`confirmBeforeSend: true` 时本次外发已先经确认卡，`confirmBeforeSend: false`（静默模式）下会自动整包重试而不再弹确认。与 #9 的 `gates.fallback`（未按格式输出→保守打回）不共用字段与判定路径。0.15.0 起单包通道失败仅派发一次、如实报告失败分类，不再换路。
   - **审阅行动作**（`src/review-action.js`）：`POST /plugins/consult-advisor/review-action` 只接受 `ignore`，把用户的明确表态写进决策日志（新增 `kind:'ignore'` 记录，与采纳推断写的 `response` 记录互不覆盖，汇总时显式忽略优先）。端点只写元数据，建议正文一个字节都不进盘。
   - **隐私档位与图片闸门**（`privacyTier` / `outboundImagesEnabled` / `maxOutboundImages` / `maxOutboundImageBytes`）：`summary` 档在扫描与脱敏**之前**就丢掉工具结果、工具参数与运行时通知（图片也一并丢，因为承诺是「只发对话文字」）；`full` 档的图片过三道闸门（总开关 → 张数 → 单图体积），被丢的图只是不发，正文里的 `[image]` 占位仍在。
   - **focus 上限显式化**（`src/tool.js`）：删掉 `.slice(0, 500)` 的静默截断。上限改为去首尾空白后 2048 个 Unicode 码点，工具描述与参数描述同步明示；超限直接 `not_applicable` + `focus_too_long`，不发送、不计次、不回显原文。
@@ -213,7 +213,7 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 
 ## 会话自决（当前版本，替代下方 0.13.0 的全局继承口径）
 
-当前版本按 seq3849/3935 的减量决定执行：**每个对话自决**。新对话默认关闭、无模型、默认策略 `breakthrough`；胶囊单页只含本对话模型/开关/策略，无全局 Tab、无 inherit；顾问设置页、说明区与 `settings.section` 注册全部删除，配置只走胶囊。裸 `/advisor` 只报本对话状态；`/advisor on|off` 只作用于本对话（`on` 须已选模型），不写全局 `enabled`。删除了全局硬刹车：有效启用只看本对话配置+开关；旧会话 fail-closed 迁移，须重新开启才派发。`finalReview` / `fallbackRoute` 本轮不新增本对话字段或开关，全局值不静默派发，状态明示未开启，功能不可达等拍板。预算方面未显式 `maxTokens` 时不下发，预占 `ceil(输入字节/3)+4096`，宿主实际生效值记入诊断/日志/last dispatch；显式上限原样下发、风险用户自担。以下 0.13.0 段落为历史记录，其中“缺省字段继承全局/全局硬刹车/双 Tab”均已废弃。
+当前版本按 seq3849/3935 的减量决定执行：**每个对话自决**。新对话默认关闭、无模型、默认策略 `breakthrough`；胶囊单页只含本对话的开关、顾问模型、协作模式、思考深度与收尾复核（`finalReview`，本对话开关、默认关闭），无全局 Tab、无 inherit。设置页 0.15.0 恢复为仅含四项全局高级配置的 `settings.section`：外发前确认、脱敏、隐私档位、决策日志；不再承担对话级配置，也不再展示旧统计卡片。裸 `/advisor` 只报本对话状态；`/advisor on|off` 只作用于本对话（`on` 须已选模型），不写全局 `enabled`。删除了全局硬刹车：有效启用只看本对话配置+开关；旧会话 fail-closed 迁移，须重新开启才派发。`finalReview` 全局值不随会话开启静默派发；`fallbackRoute` 已于 0.15.0 移除，不再换路重试。预算方面未显式配置 `maxOutputTokens` 时插件不下发 `maxTokens`，预占按 `ceil(输入字节/3)+4096` 保守计算（不是下发上限），宿主实际生效值 `hostMaxTokens` / `hostMaxTokensSource` 记入诊断/日志/last dispatch；显式上限原样下发、风险用户自担。以下 0.13.0 段落为历史记录，其中“缺省字段继承全局/全局硬刹车/双 Tab”均已废弃。
 
 ## 会话级作用域（0.13.0 历史）
 

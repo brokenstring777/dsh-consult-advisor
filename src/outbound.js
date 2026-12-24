@@ -21,7 +21,6 @@ import {
   computeEvidenceBudget,
   estimateTokensForBytes,
   resolveEffectiveContextStrategy,
-  resolveEffectiveMaxOutputTokensWithMeta,
   resolveRouteCapacity,
 } from './context-budget.js'
 import { UNBOUNDED_OUTPUT_RESERVATION_TOKENS } from './budget.js'
@@ -1039,103 +1038,5 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     clippedMessages: rendered.clippedMessages,
     compactedMessages: rendered.compactedMessages,
     omittedMessages: trim.omitted,
-  }
-}
-
-/**
- * 构造跨通道复用的备用路由重算器：切换更小窗口的备用路由时重新按新窗口估算容量与裁剪；
- * 若用户已改稿，仅对已批准的改稿正文重裁，绝不回读原会话恢复被删内容。
- * @param {{
- *   lookupCapacity: (targetRoute: {provider: string, model: string}) => Promise<object>,
- *   config: object,
- *   primaryOutbound: object,
- *   channel?: string,
- *   reviewProfile?: string,
- *   advisorMode?: string,
- *   imageCount?: number,
- *   rebuildForCapacity: (fallbackCapacity: object) => object,
- * }} options 选项。
- * @returns {(fallbackRoute: {provider: string, model: string}, editedOpts?: {editedText?: string, requiredTail?: string[]}) => Promise<object>} 重算函数。
- */
-export function createRouteReplanner(options) {
-  const {
-    lookupCapacity,
-    config,
-    primaryOutbound,
-    reviewProfile,
-    advisorMode,
-    imageCount = 0,
-    rebuildForCapacity,
-  } = options
-  const primaryBytes = primaryOutbound?.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes
-  return async (fallbackRouteObj, editedOpts) => {
-    const fallbackCapacity = await lookupCapacity(fallbackRouteObj)
-    const fallbackBudget = resolveEffectiveMaxOutputTokensWithMeta({
-      config,
-      routeCapacity: fallbackCapacity,
-      reasoningEffort: config.reasoningEffort,
-      channel: options.channel,
-    })
-    const fallbackMaxTokens = fallbackBudget.maxTokens
-    if (editedOpts?.editedText !== undefined) {
-      const fbBudget = computeEvidenceBudget({
-        capacity: fallbackCapacity,
-        systemText: buildAdvisorPolicy(reviewProfile, advisorMode),
-        protocolOverheadBytes: 256,
-        imageCount,
-        maxOutputTokens: fallbackMaxTokens,
-        maxConversationBytes: config.maxConversationBytes,
-        maxConversationBytesExplicit: config.maxConversationBytesExplicit,
-        channel: options.channel,
-      })
-      if (fbBudget.insufficientCapacity) return { insufficientCapacity: true }
-      const reEdited = applyEditedPayload(editedOpts.editedText, {
-        ...config,
-        maxConversationBytes: fbBudget.effectiveConversationBytes,
-        requiredTail: editedOpts.requiredTail,
-      })
-      if (reEdited.blocked) return { blocked: true }
-      return {
-        payloadText: reEdited.text,
-        payloadTruncated: reEdited.truncated,
-        inputTruncation: reEdited.truncated
-          ? Object.freeze({
-            causes: Object.freeze(['edited_clip']),
-            omittedMessages: 0,
-            contentClippedMessages: 0,
-            argsClippedMessages: 0,
-            compactedMessages: 0,
-            maxConversationBytes: reEdited.maxBytes,
-            transcriptBytesBefore: reEdited.originalBytes,
-            transcriptBytesAfter: reEdited.sentBytes,
-          })
-          : undefined,
-        maxTokens: fallbackMaxTokens,
-        maxOutputTokensSource: fallbackBudget.source,
-        resized: reEdited.truncated,
-      }
-    }
-    const fbOutbound = rebuildForCapacity(fallbackCapacity)
-    if (fbOutbound.blocked) return { blocked: true }
-    if (fbOutbound.insufficientCapacity) return { insufficientCapacity: true }
-    const fbBytes = fbOutbound.budgetPlan?.effectiveConversationBytes ?? config.maxConversationBytes
-    const deliveredEvidenceIds = Object.freeze(
-      (Array.isArray(fbOutbound?.trim?.messages) ? fbOutbound.trim.messages : [])
-        .map(message => message?.evidenceId)
-        .filter(id => typeof id === 'string' && id !== ''),
-    )
-    return {
-      payloadText: fbOutbound.payloadText,
-      images: fbOutbound.images,
-      deliveredEvidenceIds,
-      payloadTruncated: fbOutbound.payloadTruncated,
-      inputTruncation: fbOutbound.inputTruncation,
-      coverage: fbOutbound.coverage,
-      itemBreakdown: fbOutbound.itemBreakdown,
-      imagesMissing: fbOutbound.imagesDropped > 0 || fbOutbound.imagesMissing === true,
-      maxTokens: fallbackMaxTokens,
-      maxOutputTokensSource: fallbackBudget.source,
-      resized: fbBytes < primaryBytes,
-    }
   }
 }

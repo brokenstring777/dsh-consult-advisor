@@ -93,7 +93,6 @@ const CONFIG = {
   routeTransport: '',
   routeSandbox: false,
   reasoningEffort: '',
-  fallbackRoute: '',
   maxOutputTokens: 2048,
   maxConversationBytes: 120000,
   reviewProfile: 'general',

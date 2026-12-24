@@ -2,7 +2,6 @@
 
 var NS = 'consult-advisor'
 var PROBE_PATH = '/plugins/consult-advisor/test'
-var STATS_PATH = '/plugins/consult-advisor/stats'
 var REVIEW_ACTION_PATH = '/plugins/consult-advisor/review-action'
 
 function normalizeKey(provider, model) {
@@ -90,28 +89,6 @@ function postProbe(payload) {
       return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_response' }
     }, function () {
       return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_json' }
-    })
-  }, function () {
-    return { ok: false, status: 'no_endpoint', reason: 'network_error' }
-  })
-}
-
-function fetchStats(sessionId) {
-  var fetchFn = resolveFetchFn()
-  if (!fetchFn) {
-    return Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'no_fetch' })
-  }
-  var query = typeof sessionId === 'string' && sessionId !== ''
-    ? ('?sessionId=' + encodeURIComponent(sessionId))
-    : ''
-  return fetchFn(resolveHttpOrigin() + STATS_PATH + query, { method: 'GET' }).then(function (res) {
-    if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
-    if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
-    return res.json().then(function (data) {
-      if (data && typeof data === 'object') return data
-      return { ok: false, status: 'unavailable', reason: 'invalid_response' }
-    }, function () {
-      return { ok: false, status: 'unavailable', reason: 'invalid_json' }
     })
   }, function () {
     return { ok: false, status: 'no_endpoint', reason: 'network_error' }

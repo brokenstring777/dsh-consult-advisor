@@ -534,8 +534,9 @@ function buildBatchPlan(input, context, sharedDraft) {
   if (batchCount === 0) {
     return Object.freeze({ feasible: false, reason: 'no_chunks_needed', plannedBatches: 0, plannedCalls: 1 })
   }
-  const hasFallbackRoute = input.hasFallbackRoute === true
-  const worstCaseDispatches = (batchCount * (1 + maxChunkRetries) + 1) * (hasFallbackRoute ? 2 : 1)
+  // 最坏物理派发：每批 1 次首发 + 最多 maxChunkRetries 次补发，再加 1 次综合调用。
+  // `fallbackRoute` 换路已于 0.15.0 移除，不再乘以 2。
+  const worstCaseDispatches = batchCount * (1 + maxChunkRetries) + 1
 
   const planVersion = `bp1-${sha256Hex(JSON.stringify([
     inventory.version,

@@ -190,7 +190,6 @@ test('CT-06 P0-1: 覆盖 7 种输出终态并赋予唯一 partialReasons 与完�
       model: 'claude-opus-5-5',
       maxTokens: 4096,
       payloadText: 'U1: check',
-      fallbackRoute: 'openai/gpt-5',
       signal: new AbortController().signal,
     })
     assert.equal(res.status, tc.expectStatus, `${tc.name}: status`)

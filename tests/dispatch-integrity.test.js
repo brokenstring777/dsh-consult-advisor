@@ -10,7 +10,8 @@ import { advisorCardView } from '../src/dsh-go/views.js'
 
 const main = { provider: 'local', model: 'main' }
 const channels = ['tool', 'proactive', 'final']
-const fallback = { fallbackRoute: 'remote/second' }
+// fallbackRoute 已于 0.15.0 移除；空配置夹具继续验证 429/503 仅派发一次、不换路。
+const fallback = {}
 const image = () => ({ type: 'image', mediaType: 'image/png', data: 'A'.repeat(40) })
 
 async function run(channel, opts = {}) {
