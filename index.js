@@ -713,7 +713,6 @@ export function apply(ctx, rawConfig) {
     readGlobalStats: () => runtime.globalStats(),
     buildStatsText,
     readCatalog,
-    writeGlobal,
   })
   const disposeInjectHandle = handle => {
     if (typeof handle === 'function') handle()

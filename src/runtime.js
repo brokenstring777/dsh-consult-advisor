@@ -1663,10 +1663,11 @@ export function createRuntime(options = {}) {
       } else {
         advisorSawAllWork = consult > (current.lastUserWork ?? 0) && consult >= work
       }
-      // O8：本轮没有任何工具调用、但收尾回复足够长（>= 200 码点）的纯文本回合。
+      // O8：本轮没有实质工具调用（0 次工具调用，或只调过 todo_write 且未声称改动产物）、
+      // 收尾回复足够长（>= 200 码点）的纯文本回合。
       // 只读派生字段，不改 workTotal / lastReviewWork / sinceReview 的工具计数语义。
       const trimmedReply = typeof current.turnReply === 'string' ? current.turnReply.trim() : ''
-      const hasTextOnlyReply = work <= lastUserWork && Array.from(trimmedReply).length >= MIN_TEXT_ONLY_REVIEW_CHARS
+      const hasTextOnlyReply = !hasWork && substantive <= lastUserWork && Array.from(trimmedReply).length >= MIN_TEXT_ONLY_REVIEW_CHARS
       // 同版纯文本答复已被收尾审阅覆盖（humanGeneration / replyHash / 可见范围都匹配）时不再重审。
       const reviewCov = current.reviewCoverage
       const textOnlyReviewed = reviewCov !== null && reviewCov !== undefined

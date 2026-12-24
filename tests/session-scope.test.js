@@ -19,6 +19,7 @@ import {
   createSessionScopeProjectionDefinition,
   foldSessionScopeEvent,
   overrideFromProjectionState,
+  parseRouteText,
   parseSessionScopeSnapshot,
   parseSessionScopeCommand,
   viewOfSessionScopeState,
@@ -71,6 +72,22 @@ test('会话覆盖解析：只识别 session 命名空间与完整路由', () =>
   assert.deepEqual(parseSessionScopeCommand('session model clear'), { kind: 'model', value: undefined })
   assert.equal(parseSessionScopeCommand('session strategy invalid').kind, 'bad')
   assert.equal(parseSessionScopeCommand('session model bare-model').kind, 'bad')
+})
+
+test('路由解析：拒绝字面 <provider>/<model> 尖括号占位，不写会话覆盖', () => {
+  assert.deepEqual(parseRouteText('p/m'), { provider: 'p', model: 'm' })
+  for (const bad of ['<provider>/<model>', '<p>/m', 'p/<m>', 'p/m<', '<p/m>']) {
+    assert.equal(parseRouteText(bad), undefined, `必须拒绝占位路由：${bad}`)
+  }
+  for (const bad of ['session model <provider>/<model>', 'session model <p>/m', 'session model p/<m>']) {
+    const parsed = parseSessionScopeCommand(bad)
+    assert.equal(parsed.kind, 'bad', `session model 必须拒绝占位路由：${bad}`)
+    assert.match(parsed.error, /provider\/model/)
+  }
+  const definition = createSessionScopeProjectionDefinition()
+  const state = definition.init()
+  const run = commandRun(' session model <provider>/<model>')
+  assert.equal(foldSessionScopeEvent(state, run), state, '占位路由不得进入 pending，也不得改动会话覆盖')
 })
 
 test('会话投影：配对 command/run + command/done(success) 才提交，拒绝伪造来源与失败命令', () => {

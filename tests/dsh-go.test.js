@@ -158,6 +158,9 @@ test('面板视图：只含聚合数字，不含会话正文', () => {
   assert.ok(!flat.includes('Requirements'))
   assert.ok(flat.includes('qoder/mmodel_latest'))
   assert.ok(flat.includes('疑难会诊'))
+  const effortOptions = view.children.find(c => c.type === 'options' && c.id === 'advisor-effort')
+  assert.deepEqual(effortOptions.options.map(o => o.value), ['__default__', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal(effortOptions.options[0].label, '默认')
 })
 
 test('面板视图：预算上限配了才显示额度行，未配上限不占位', () => {
@@ -299,7 +302,7 @@ test('模型目录：空目录时给出可读的一行', () => {
 
 const PICKER_CONFIG = { enabled: true, strategy: 'breakthrough', provider: 'qoder', model: 'mmodel_latest' }
 
-test('模型选择面板：主屏含双开关、单列服务/模型入口与直接平铺的 segmented 思考深度', () => {
+test('模型选择面板：主屏含双开关、单列服务/模型入口与直接平铺的 segmented 协作模式/思考深度', () => {
   const groups = [
     { id: 'qoder', name: 'Qoder (CLI)', models: [{ provider: 'qoder', id: 'mmodel_latest', name: 'MMODEL Latest' }] },
     { id: 'antigravity', name: 'Antigravity (agy CLI)', models: [{ provider: 'antigravity', id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] },
@@ -323,15 +326,72 @@ test('模型选择面板：主屏含双开关、单列服务/模型入口与直�
     ['选择服务', 'Qoder', undefined, 'open-providers'],
     ['选择模型', 'MMODEL Latest', undefined, 'open-models'],
   ])
-  const effortSeg = view.children[2]
+  const strategySeg = view.children[2]
+  assert.equal(strategySeg.type, 'segmented')
+  assert.equal(strategySeg.label, '协作模式')
+  assert.equal(strategySeg.bind, 'data.strategy')
+  assert.equal(strategySeg.value, 'breakthrough')
+  assert.equal(strategySeg.onChange, 'advisor-strategy')
+  assert.deepEqual(strategySeg.options, [
+    { label: '疑难会诊', value: 'breakthrough' },
+    { label: '节点把关', value: 'minimax' },
+    { label: '定时巡检', value: 'proactive' },
+  ])
+  const effortSeg = view.children[3]
   assert.equal(effortSeg.type, 'segmented')
   assert.equal(effortSeg.label, '思考深度')
   assert.equal(effortSeg.onChange, 'advisor-effort')
-  assert.deepEqual(effortSeg.options.map(o => o.value), ['__default__', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+  assert.deepEqual(effortSeg.options.map(o => o.value), ['__default__', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.equal(effortSeg.options[0].label, '默认')
   const flat = JSON.stringify(view)
   assert.ok(!flat.includes('本次运行会话数'))
-  assert.ok(!flat.includes('advisor-strategy'))
+  assert.ok(flat.includes('advisor-strategy'))
   assert.ok(flat.includes('网页版'))
+})
+
+test('模型选择面板：策略缺省或非白名单值归一为 breakthrough，思考深度按模型声明子集渲染', () => {
+  const groups = [
+    {
+      id: 'qoder',
+      name: 'Qoder',
+      models: [
+        {
+          id: 'mmodel_latest',
+          name: 'MMODEL Latest',
+          reasoning: { efforts: ['low', { id: 'high' }, 'max', 'bogus', { id: 'high' }, { name: 'no-id' }, null] },
+        },
+        { id: 'plain', name: 'Plain' },
+        { id: 'empty_efforts', name: 'Empty Efforts', reasoning: { efforts: [] } },
+      ],
+    },
+  ]
+  const declared = advisorModelPickerView({ ...PICKER_CONFIG, reasoningEffort: 'low' }, groups)
+  const declaredEffort = declared.children.find(c => c.type === 'segmented' && c.onChange === 'advisor-effort')
+  assert.deepEqual(declaredEffort.options.map(o => o.value), ['__default__', 'low', 'high', 'max'])
+  assert.equal(declaredEffort.value, 'low')
+
+  // 当前生效档位不在模型声明子集里：追加到末尾，避免高亮丢失。
+  const outside = advisorModelPickerView({ ...PICKER_CONFIG, reasoningEffort: 'xhigh' }, groups)
+  const outsideEffort = outside.children.find(c => c.type === 'segmented' && c.onChange === 'advisor-effort')
+  assert.deepEqual(outsideEffort.options.map(o => o.value), ['__default__', 'low', 'high', 'max', 'xhigh'])
+  assert.equal(outsideEffort.value, 'xhigh')
+
+  // 模型未声明 efforts 或声明为空数组：回退全部档位。
+  for (const model of ['plain', 'empty_efforts']) {
+    const fallback = advisorModelPickerView({ ...PICKER_CONFIG, model }, groups)
+    const fallbackEffort = fallback.children.find(c => c.type === 'segmented' && c.onChange === 'advisor-effort')
+    assert.deepEqual(fallbackEffort.options.map(o => o.value), ['__default__', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+  }
+
+  // 缺省 / 非白名单 strategy 归一到 breakthrough，保证 bind: data.strategy 命中选项。
+  for (const strategy of [undefined, '', 'unknown', 'minimax']) {
+    const expected = strategy === 'minimax' ? 'minimax' : 'breakthrough'
+    const view = advisorModelPickerView({ ...PICKER_CONFIG, strategy }, groups)
+    const seg = view.children.find(c => c.type === 'segmented' && c.onChange === 'advisor-strategy')
+    assert.equal(seg.value, expected)
+    assert.ok(seg.options.some(o => o.value === seg.value))
+    assert.equal(advisorModelPickerData({ ...PICKER_CONFIG, strategy }).strategy, expected)
+  }
 })
 
 test('模型选择面板：下级目录单列展示服务（保留 0 模型服务）与当前服务模型', () => {
@@ -390,6 +450,9 @@ test('模型选择面板：数据包含双开关、思考深度与当前路由',
     hasSession: true,
   })
   assert.equal(advisorModelPickerData({ ...PICKER_CONFIG, finalReview: true }).finalReview, true)
+  assert.equal(advisorModelPickerData({ ...PICKER_CONFIG, strategy: undefined }).strategy, 'breakthrough')
+  assert.equal(advisorModelPickerData({ ...PICKER_CONFIG, strategy: 'bogus' }).strategy, 'breakthrough')
+  assert.equal(advisorModelPickerData({ ...PICKER_CONFIG, strategy: 'proactive' }).strategy, 'proactive')
 })
 
 test('换 provider 时 model 必须跟着校正', () => {
@@ -1072,6 +1135,7 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
     await assertSessionCommand('stats/toggle-enabled', statsPanel, 'toggle-enabled', undefined, 'session on')
     await assertSessionCommand('model/toggle-enabled', modelPanel, 'toggle-enabled', { value: false }, 'session off')
     await assertSessionCommand('model/toggle-final-review', modelPanel, 'toggle-final-review', { value: false }, 'session finalReview off')
+    await assertSessionCommand('model/advisor-strategy', modelPanel, 'advisor-strategy', { value: { value: 'minimax' } }, 'session strategy minimax')
     await assertSessionCommand('stats/advisor-final-review', statsPanel, 'advisor-final-review', { value: { value: 'off' } }, 'session finalReview off')
 
     // 推理强度改为会话级命令，不再写全局配置。
@@ -1097,6 +1161,7 @@ test('apply：raw provider/model 为空时在 DSH Go 选 route 必须真正回�
       [statsPanel, 'advisor-final-review', { value: { value: 'on' } }],
       [modelPanel, 'toggle-enabled', { value: true }],
       [modelPanel, 'toggle-final-review', { value: true }],
+      [modelPanel, 'advisor-strategy', { value: { value: 'minimax' } }],
       [modelPanel, 'advisor-effort', { value: { value: 'high' } }],
       [modelPanel, 'advisor-provider', { args: { value: 'antigravity' } }],
       [modelPanel, 'advisor-model', { args: { value: 'gemini-4-neon' } }],
@@ -1334,11 +1399,18 @@ test('DSH Go 面板动作：有 sessionId 时双面板映射为会话级 /adviso
       ['advisor-stats', 'toggle-enabled', undefined, 'session off'],
       ['advisor-model', 'toggle-enabled', undefined, 'session off'],
       ['advisor-stats', 'advisor-strategy', { value: { value: 'proactive' } }, 'session strategy proactive'],
+      ['advisor-model', 'advisor-strategy', { value: { value: 'minimax' } }, 'session strategy minimax'],
+      ['advisor-model', 'advisor-strategy', { value: { value: 'proactive' } }, 'session strategy proactive'],
+      ['advisor-model', 'advisor-strategy', { value: { value: 'breakthrough' } }, 'session strategy breakthrough'],
       ['advisor-stats', 'advisor-final-review', { value: { value: 'off' } }, 'session finalReview off'],
       ['advisor-model', 'toggle-final-review', { value: false }, 'session finalReview off'],
       ['advisor-stats', 'advisor-effort', { value: { value: 'low' } }, 'session reasoningEffort low'],
       ['advisor-stats', 'advisor-effort', { value: { value: '__default__' } }, 'session reasoningEffort clear'],
+      ['advisor-stats', 'advisor-effort', { value: { value: 'off' } }, 'session reasoningEffort off'],
+      ['advisor-stats', 'advisor-effort', { value: { value: 'max' } }, 'session reasoningEffort max'],
       ['advisor-model', 'advisor-effort', { value: { value: 'xhigh' } }, 'session reasoningEffort xhigh'],
+      ['advisor-model', 'advisor-effort', { value: { value: 'off' } }, 'session reasoningEffort off'],
+      ['advisor-model', 'advisor-effort', { value: { value: 'max' } }, 'session reasoningEffort max'],
       ['advisor-model', 'advisor-provider', { args: { value: 'alt' } }, 'session model alt/alt-m'],
       ['advisor-model', 'advisor-model', { args: { value: 'mmodel_latest' } }, 'session model qoder/mmodel_latest'],
     ]
@@ -1398,11 +1470,14 @@ test('DSH Go 无 sessionId 安全降级：所有会话级动作只返回短 toas
     const cases = [
       ['advisor-stats', 'toggle-enabled', undefined],
       ['advisor-stats', 'advisor-strategy', { value: { value: 'proactive' } }],
+      ['advisor-model', 'advisor-strategy', { value: { value: 'minimax' } }],
       ['advisor-stats', 'advisor-effort', { value: { value: 'high' } }],
       ['advisor-stats', 'advisor-final-review', { value: { value: 'on' } }],
       ['advisor-model', 'toggle-enabled', { value: true }],
       ['advisor-model', 'toggle-final-review', { value: true }],
       ['advisor-model', 'advisor-effort', { value: { value: 'high' } }],
+      ['advisor-model', 'advisor-effort', { value: { value: 'off' } }],
+      ['advisor-model', 'advisor-effort', { value: { value: 'max' } }],
       ['advisor-model', 'advisor-provider', { args: { value: 'alt' } }],
       ['advisor-model', 'advisor-model', { args: { value: 'mmodel_latest' } }],
     ]

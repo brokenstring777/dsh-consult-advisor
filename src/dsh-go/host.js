@@ -56,7 +56,6 @@ const TOAST_COPIED = '已复制统计'
  * @param {(sessionId: string|undefined) => object|undefined} deps.readStats 读会话统计快照。
  * @param {() => object} deps.readGlobalStats 读全局统计快照。
  * @param {(scope: object) => string} deps.buildStatsText 生成可复制的统计文本。
- * @param {(patch: object) => Promise<boolean>} [deps.writeGlobal] 兼容旧调用保留；本宿主面板不再写全局配置。
  * @param {() => Promise<Array<object>>} deps.readCatalog 读宿主模型目录。
  * @returns {{register: (ctx: object) => () => void, notifyConfigChanged: () => void}} 注册器与即时刷新通知器。
  */
@@ -333,6 +332,7 @@ export function createDshGoHost(deps) {
             },
             'toggle-enabled': (scope, event) => toggleEnabled(scope, event, 'advisor-model'),
             'toggle-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-model'),
+            'advisor-strategy': (scope, event) => setStrategy(scope, event, 'advisor-model'),
             'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-model'),
             'advisor-provider': async (scope, event) => {
               if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()

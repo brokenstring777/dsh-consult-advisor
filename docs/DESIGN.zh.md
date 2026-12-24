@@ -114,7 +114,7 @@
 
 ## 验证状态
 
-- **离线验证**：`npm test`（630/630）与 `npm run check` 全绿，覆盖三档策略、收尾复核（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、显式独立复核通道（`audit-v1`，含强制确认预览与遗漏计数、严格处置回执、未决分歧展示与隔离口径修正）、普通策略契约收紧（`phase`/`focus` 分阶段校验与 `legacy_default` 兼容、发包快照覆盖去重、日志整体白名单与零调用回合分母）、已派发失败计入预算与流式预占续期、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活（含前置限流与 `Retry-After`）、全局/会话统计、在途活动追踪、UI 交互、失败行单列与提示合并、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
+- **离线验证**：`npm test` 全量离线单测与 `npm run check` 全绿（历史基线曾为 630/630；用例数随仓库演进，以实时运行结果为准），覆盖三档策略、收尾复核（有建议交回 / `NO_CONCERNS` 静默 / 无工作不审 / 防环上限 / 只读查证不重触二审 / `final`·`answer`·`interim` 三口径分流）、显式独立复核通道（`audit-v1`，含强制确认预览与遗漏计数、严格处置回执、未决分歧展示与隔离口径修正）、普通策略契约收紧（`phase`/`focus` 分阶段校验与 `legacy_default` 兼容、发包快照覆盖去重、日志整体白名单与零调用回合分母）、已派发失败计入预算与流式预占续期、审阅专用提示词族与 `<advisor-review>` 标签、工具参数透传与脱敏/拦截、O(1) UTF-8 边界截断、中文裁决、多模态降级、连通性测活（含前置限流与 `Retry-After`）、全局/会话统计、在途活动追踪、UI 交互、失败行单列与提示合并、`client.js` 构建同步，以及 dsh-go 原生工具卡、顾问胶囊、模型选择面板与 union 选择器字段。
 - **真机实机验收（2026-12-07 已通过）**：详见 [evaluation/V3-VALIDATION.md](../evaluation/V3-VALIDATION.md)——完成 `DeepSeek Harness.exe` 零 schema 拒绝载入自检，以及真人终端逐包确认下的 `antigravity/gemini-4-hydrogen-medium` 单次派发（`attempts=1`）、零原生工具（`toolSteps=0`）与金丝雀防泄密（`canaryHeld=true`）实测。
 - **交付前收尾审阅实机验收（2026-12-09 已通过）**：详见 [evaluation/FINAL-REVIEW-VALIDATION.md](../evaluation/FINAL-REVIEW-VALIDATION.md)——`agent/turn-stopping` 在真实宿主上确实触发、审阅请求确实发出（`antigravity/gemini-4-neon`，69.4s）、结局正确归类为 `advice`、`<advisor-review>` 消息进入会话、**主模型确实改写了回复**（3 条 assistant 消息）、同一轮只审一次（`finalReviewStarts=1`）、零 schema 错误。顾问判准实机命中用户原话的两条约束，并命中「文件内容冒充用户要求」这一条件。
   - 已知边界：DSH 的 `turn-stopping` 在回复落库之后才触发，用户会先看到初答、再看到同轮的改写回复。
@@ -210,7 +210,7 @@ audit 元数据走**写入侧白名单**（`src/decision-log.js` 的 `normalizeA
 ### 状态
 
 - 已合入 `main` 并随 `v0.10.0` 正式发版（`v0.11.0` 已在此基础上继续演进）。
-- 离线单测 630/630（`tests/audit.test.js` 39 条），覆盖登记流程、回合收尾独立分流与普通收尾复核让位、确定性证据包及其版本（含 `summary` 档、图片剥离、窗口裁剪与 `agy_tool` 桥接拆包）、强制确认预览下限、严格 `audit-v1` 契约与处置回执校验（空理由/包外引用拒收与未决分歧展示）、隔离口径判定、宿主事件回调重入 `session.append` 退微任务，以及核心未完成路径与改题作废边界；并已通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机端到端验收（`HOST_SCHEMA_ERRORS: 0`）。
+- 离线单测全量通过（历史基线为 630/630；`tests/audit.test.js` 用例数随仓库演进而增加，以实时运行结果为准），覆盖登记流程、回合收尾独立分流与普通收尾复核让位、确定性证据包及其版本（含 `summary` 档、图片剥离、窗口裁剪与 `agy_tool` 桥接拆包）、强制确认预览下限、严格 `audit-v1` 契约与处置回执校验（空理由/包外引用拒收与未决分歧展示）、隔离口径判定、宿主事件回调重入 `session.append` 退微任务，以及核心未完成路径与改题作废边界；并已通过 `advisor-pilot`（`dsh-web-app`）与 `advisor-arm` 实机端到端验收（`HOST_SCHEMA_ERRORS: 0`）。
 
 ## 会话自决（当前版本，替代下方 0.13.0 的全局继承口径）
 
