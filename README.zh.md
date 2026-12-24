@@ -217,7 +217,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 |---|---|---|
 | `redactBeforeSend` | `true` | 发送前脱敏路径、邮箱、长编号 |
 | `secretPolicy` | `mask` | 命中高置信凭据时打码；`block` 则整次拦截 |
-| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次常规外发前都要确认预览；关闭后普通单包外发静默进行（`fallbackRoute` 已于 0.15.0 移除，不再有备用路由整包重试），设置页在启用决策点与隐私区都显示当前模式。无论此开关如何，**显式独立复核（`/advisor audit`）与可行的多批工具计划都强制确认**：前者逐次展示整包预览，后者对整份计划确认一次；改配置或升级后以实际 profile 为准 |
+| `confirmBeforeSend` | 安装补丁写入 `false`（代码归一化默认 `true`） | `true` 时每次常规外发前都要确认预览；关闭后普通单包外发静默进行（`fallbackRoute` 已于 0.15.0 移除，不再有备用路由整包重试）。当前精简设置页只保留四项全局高级配置，其中「外发前确认」开关显示并设置当前模式；DSH Go 原生表单隐藏旧全局键，不再在启用决策点或隐私区重复展示。无论此开关如何，**显式独立复核（`/advisor audit`）与可行的多批工具计划都强制确认**：前者逐次展示整包预览，后者对整份计划确认一次；改配置或升级后以实际 profile 为准 |
 | `maxConversationBytes` | `120000`（`tool`、`audit` 与 `finalReview` 可自适应） | 省略且窗口可验证时（经 `resolveModelInfo` / 目录 / `modelContextWindow`），`tool`、显式 `audit` 与 `finalReview` 最高扩至 `320000` 字节；`proactive` 与未知窗口沿用 `120000`；显式配置（含 `120000`）始终作为上限。系统策略、附注、槽位与图片块另计。 |
 
 细节见 [安全策略](docs/SECURITY.zh.md)（[English](.github/SECURITY.md)）。
@@ -226,14 +226,14 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 | 字段 | UI 可写 | 说明 |
 |---|---|---|
-| `enabled` | 否（旧字段） | **已废弃全局硬刹车语义**：不拦截、不预先解除、不跨对话生效；保留仅为兼容读取，有效启用只看本对话配置与本对话开关。旧会话迁移 fail-closed，须在本对话重新开启 |
-| `provider` / `model` | 否（旧字段） | 旧全局默认顾问路由；**不再被任何对话继承或派发**。本对话模型只来自本对话胶囊或 `/advisor <provider>/<model>` |
+| `enabled` | 否（旧字段，已在 DSH Go 原生表单隐藏） | **已废弃全局硬刹车语义**：不拦截、不预先解除、不跨对话生效；保留仅为兼容读取，有效启用只看本对话配置与本对话开关。旧会话迁移 fail-closed，须在本对话重新开启 |
+| `provider` / `model` / `route` | 否（旧字段，已在 DSH Go 原生表单隐藏） | 旧全局默认顾问路由（`route` 仍与 `provider` / `model` 兼容同步）；**不再被任何对话继承或派发**。本对话模型只来自本对话胶囊或 `/advisor <provider>/<model>` |
 | `reasoningEffort` | 是 | 顾问独立思考强度；空串用适配器默认。全局仍可配置，但不改变本对话默认策略 |
-| `strategy` | 否（旧字段） | 旧全局默认策略；本对话策略只认本对话选择，未选默认 `breakthrough`，不继承旧全局 `proactive` |
+| `strategy` | 否（旧字段，已在 DSH Go 原生表单隐藏） | 旧全局默认策略；本对话策略只认本对话选择，未选默认 `breakthrough`，不继承旧全局 `proactive` |
 | `reviewEverySteps` | 是 | `proactive` 巡检间隔，默认 `10`（1–100） |
-| `finalReview` | 是（本对话胶囊 / `/advisor session finalReview`） | 收尾复核本对话开关，**默认关闭**；全局值不会随会话开启静默派发 |
-| `finalReviewInterimMode` | 原生表单（DSH Go）/ patch | 中途汇报回合（只读巡检/异步等待）处理方式：`skip`（默认跳过）或 `review`（改用阶段巡检口径）；Web 设置页暂未暴露 |
-| `finalReviewProactiveFallback` | 原生表单（DSH Go）/ patch | proactive 早停兜底，默认 `true`：回合在巡检步数内就收尾、本轮巡检又没覆盖过时补一次收尾复核；Web 设置页暂未暴露 |
+| `finalReview` | 是（仅本对话胶囊 / `/advisor session finalReview`；全局旧字段已在 DSH Go 原生表单隐藏） | 收尾复核本对话开关，**默认关闭**；全局值不会随会话开启静默派发 |
+| `finalReviewInterimMode` | 否（patch，已在原生表单隐藏） | 中途汇报回合（只读巡检/异步等待）处理方式：`skip`（默认跳过）或 `review`（改用阶段巡检口径）；Web 设置页暂未暴露 |
+| `finalReviewProactiveFallback` | 否（patch，已在原生表单隐藏） | proactive 早停兜底，默认 `true`：回合在巡检步数内就收尾、本轮巡检又没覆盖过时补一次收尾复核；Web 设置页暂未暴露 |
 | `scope` / `mainModels` | 是 | `all` 或 `selected`（仅指定主模型） |
 | `decisionLogEnabled` | 是 | 决策日志开关，默认 `true`（只记元数据，不记正文） |
 | `privacyTier` | 是 | `full` 发送有界对话上下文（含工具结果/参数与 10 类任务相关运行时通知，排除宿主系统快照与失败状态行）；`summary` 只转发用户与助手的文字轮次（工具结果、工具参数与运行时通知不出本机）；非法值失败关闭回落 `summary` |

@@ -49,11 +49,12 @@ import { mountToolVisibility } from './src/tool-visibility.js'
 export const name = 'consult-advisor'
 
 /**
- * 设置页可写的活配置。
+ * 配置 schema（含兼容旧 profile 的隐藏活配置）。
  *
- * 只有 `.volatile()` 字段会进 settings 表单，而且它们在这里是**引用**：宿主改
- * 设置时把新值写进引用，插件不需要重载。四个字段就是 MiniMax 的
- * 「开关 + 顾问模型 + 推理强度」。
+ * `.volatile()` 字段在这里是**引用**：宿主改设置时把新值写进引用，插件不需要重载。
+ * `.hidden()` 字段已从 DSH Go 原生设置页隐藏，但仍保留字段定义、默认值与 volatile
+ * 引用，供旧 profile 兼容读取、校验与同步；其余 20 个有效全局配置保持可见。
+ * 日常开关、模型、策略、思考深度与收尾复核走当前对话的「顾问」胶囊。
  *
  * 每个字段都带一条 `description`：DSH 的原生配置表单（DSH Go 手机端）用它当字段
  * 标题与说明——取描述里开头那段中文（≤18 字）作标题、其余作说明，
@@ -61,11 +62,11 @@ export const name = 'consult-advisor'
  * 描述用 `{ zh, en }` 双语，宿主按界面语言取。
  */
 export const Config = z.object({
-  /** 全局开关；关闭时保留上次选择的顾问模型，重新打开即恢复。 */
-  enabled: z.boolean().default(false).volatile()
-    .description({ zh: '启用：打开后主模型可随时请顾问复核。', en: 'Enable: let the main model consult the advisor at any time.' }),
-  /** 组合顾问路由（`"provider/model"`）；DSH Go 原生表单用单个选择器一次选定，避免双字段异步联动延迟与校验冲突。 */
-  route: z.string().default('').volatile()
+  /** 旧全局开关：已从 DSH Go 原生设置页隐藏，仅保留旧 profile 兼容读取，不再控制本对话启停。 */
+  enabled: z.boolean().default(false).volatile().hidden()
+    .description({ zh: '启用（已隐藏）：旧全局开关，仅保留旧 profile 兼容读取；本对话启停以顾问胶囊为准。', en: 'Enable (hidden): legacy global switch kept only for old profile compatibility; use the advisor capsule for per-conversation control.' }),
+  /** 组合顾问路由（`"provider/model"`）；已从 DSH Go 原生设置页隐藏，保留旧 profile 兼容读取，并继续与 provider/model 双向同步。 */
+  route: z.string().default('').volatile().hidden()
     .description({ zh: '顾问模型：从这个宿主当前支持的模型里选。', en: 'Advisor model: pick one from the models this host supports.' }),
   /** 顾问路由的 provider（在 DSH Go 原生表单隐藏，由 `route` 联动写回，供网页端 / 命令 / 运行时读取）。 */
   provider: z.string().default('').volatile().hidden()
@@ -76,8 +77,8 @@ export const Config = z.object({
   /** 顾问自己的推理强度；空串表示用适配器默认。 */
   reasoningEffort: z.string().default('').volatile()
     .description({ zh: '推理强度：顾问自己的思考深度；留空用适配器默认。', en: "Reasoning effort: the advisor's own thinking depth; empty uses the adapter default." }),
-  /** 协作模式：minimax（节点把关）、breakthrough（疑难会诊）或 proactive（定时巡检）。 */
-  strategy: z.string().default('minimax').volatile()
+  /** 协作模式：旧全局字段，已从 DSH Go 原生设置页隐藏，仅保留旧 profile 兼容读取与静态 union 校验。 */
+  strategy: z.string().default('minimax').volatile().hidden()
     .description({ zh: '协作模式：节点把关 / 疑难会诊 / 定时巡检。', en: 'Strategy: checkpoint review / hard-case consultation / periodic patrol.' }),
   /** 定时巡检间隔步数（对齐 MiniMax Code v3.1.22 reviewEverySteps，默认 10 步）。 */
   reviewEverySteps: z.number().default(10).volatile()
@@ -85,8 +86,8 @@ export const Config = z.object({
   /** 生效范围：all（所有主模型）或 selected（仅指定主模型）。 */
   scope: z.string().default('all').volatile()
     .description({ zh: '生效范围：全部主模型，或仅限指定的主模型。', en: 'Scope: all main models, or only the listed ones.' }),
-  /** 收尾复核（初答可能已显示）：回合收尾时由宿主确定性地请顾问复核一次（上游 0.8.5 final review）。 */
-  finalReview: z.boolean().default(true).volatile()
+  /** 收尾复核：旧全局字段，已从 DSH Go 原生设置页隐藏，仅保留旧 profile 兼容读取；本对话开关在顾问胶囊中设置。 */
+  finalReview: z.boolean().default(true).volatile().hidden()
     .description({ zh: '收尾复核：回合收尾时由运行时请顾问复核一次（初答可能已显示），有建议就让主模型补充或改写回复。', en: 'Turn-end review: the runtime asks the advisor once at turn end (initial reply may already be visible), and the main model follows up or rewrites its reply if there is advice.' }),
   /** 「中途汇报」回合（只读巡检 / 异步等待）是否要审：跳过，还是改用阶段巡检口径。 */
   finalReviewInterimMode: z.string().default('skip').volatile().hidden()

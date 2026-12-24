@@ -421,6 +421,15 @@ function valueOf(field) {
   return field
 }
 
+function serializedField(graph, key) {
+  const root = graph.refs[graph.uid]
+  return graph.refs[root.dict[key]]
+}
+
+function unionValuesOf(graph, key) {
+  return serializedField(graph, key).list.map(id => graph.refs[id].value)
+}
+
 test('union 字段：当前配置值必须仍然合法（模型下线也不会让插件加载失败）', () => {
   const schema = routeSchema()
   applyDynamicChoiceFields(Z, schema, { provider: 'qoder', model: 'mmodel_latest' }, CHOICE_GROUPS)
@@ -491,6 +500,116 @@ test('静态枚举字段：strategy / scope / reasoningEffort 是 union', () => 
   const effortEmpty = effortField.list.map(id => graph.refs[id]).find(node => node.value === '')
   assert.equal(effortEmpty.meta.description.zh, '默认')
   assert.equal(effortEmpty.meta.description.en, 'Default')
+})
+
+test('Config：静态导出中 8 个旧字段 hidden，其余 20 个有效全局配置均未 hidden', async () => {
+  const { Config } = await import('../index.js')
+  const graph = Config.toJSON()
+  const root = graph.refs[graph.uid]
+  const hidden = [
+    'enabled',
+    'route',
+    'provider',
+    'model',
+    'strategy',
+    'finalReview',
+    'finalReviewInterimMode',
+    'finalReviewProactiveFallback',
+  ]
+  const visible = [
+    'reasoningEffort',
+    'reviewEverySteps',
+    'scope',
+    'mainModels',
+    'decisionLogEnabled',
+    'privacyTier',
+    'confirmBeforeSend',
+    'outboundImagesEnabled',
+    'maxOutboundImages',
+    'maxOutboundImageBytes',
+    'redactBeforeSend',
+    'secretPolicy',
+    'contextStrategy',
+    'modelContextWindow',
+    'auditPolicy',
+    'auditFamilyPolicy',
+    'budgetMaxCallsPerSession',
+    'budgetMaxCallsPerDay',
+    'budgetMaxTokensPerSession',
+    'budgetMaxTokensPerDay',
+  ]
+  assert.deepEqual(Object.keys(root.dict).sort(), [...hidden, ...visible].sort(), '字段集合变化时须同步核对隐藏清单')
+  assert.equal(hidden.length, 8)
+  assert.equal(visible.length, 20)
+  for (const key of hidden) {
+    const field = serializedField(graph, key)
+    assert.equal(field.meta.hidden, true, `${key} 应在 DSH Go 原生设置页隐藏`)
+    assert.equal(field.meta.volatile, true, `${key} 仍须保留 volatile 兼容读取`)
+  }
+  for (const key of visible) {
+    const field = serializedField(graph, key)
+    assert.notEqual(field.meta?.hidden, true, `${key} 不应被隐藏`)
+    assert.equal(field.meta.volatile, true, `${key} 应保持可见的活配置`)
+  }
+})
+
+test('运行时重建：route 有目录、空目录及空目录旧值分支均保持 hidden 与原校验', () => {
+  const makeSchema = () => Z.object({
+    route: Z.string().default('').volatile().hidden(),
+    provider: Z.string().default('').volatile().hidden(),
+    model: Z.string().default('').volatile().hidden(),
+  })
+
+  // 有模型目录：重建为 union-of-consts，仍隐藏；当前旧值合法，非法值仍被 union 拒绝。
+  const catalogSchema = makeSchema()
+  applyDynamicChoiceFields(Z, catalogSchema, { provider: 'qoder', model: 'mmodel_latest' }, CHOICE_GROUPS)
+  let graph = catalogSchema.toJSON()
+  assert.equal(serializedField(graph, 'route').type, 'union')
+  assert.equal(serializedField(graph, 'route').meta.hidden, true, '有目录时 route 重建后仍应隐藏')
+  assert.deepEqual(unionValuesOf(graph, 'route'), ['', 'qoder/mmodel_latest', 'qoder/qoder_pro', 'antigravity/gemini-4-neon'])
+  assert.equal(valueOf(catalogSchema({ route: 'qoder/qoder_pro' }).route), 'qoder/qoder_pro')
+  assert.throws(() => catalogSchema({ route: 'qoder/not-in-catalog' }), /expected/)
+
+  // 空目录且当前无旧值：走 string 分支，仍显式链式调用 .hidden()。
+  const emptySchema = makeSchema()
+  applyDynamicChoiceFields(Z, emptySchema, { provider: '', model: '' }, [])
+  graph = emptySchema.toJSON()
+  assert.equal(serializedField(graph, 'route').type, 'string')
+  assert.equal(serializedField(graph, 'route').meta.hidden, true, '空目录 string 分支重建后仍应隐藏')
+  assert.equal(valueOf(emptySchema({}).route), '')
+
+  // 空目录但旧 profile 仍有当前路由：走 union 分支，旧值继续合法且不被隐藏。
+  const retiredSchema = makeSchema()
+  applyDynamicChoiceFields(Z, retiredSchema, { provider: 'qoder', model: 'retired_model' }, [])
+  graph = retiredSchema.toJSON()
+  assert.equal(serializedField(graph, 'route').type, 'union')
+  assert.equal(serializedField(graph, 'route').meta.hidden, true, '空目录旧值分支重建后仍应隐藏')
+  assert.deepEqual(unionValuesOf(graph, 'route'), ['', 'qoder/retired_model'])
+  assert.equal(valueOf(retiredSchema({ route: 'qoder/retired_model' }).route), 'qoder/retired_model')
+})
+
+test('静态重建：strategy 保持 hidden，scope / reasoningEffort 可见且旧值校验不变', () => {
+  const schema = Z.object({
+    strategy: Z.string().default('minimax').volatile().hidden(),
+    scope: Z.string().default('all').volatile(),
+    reasoningEffort: Z.string().default('').volatile(),
+  })
+  applyStaticChoiceFields(Z, schema, { strategy: 'proactive', scope: 'selected', reasoningEffort: 'xhigh' })
+  const graph = schema.toJSON()
+  assert.equal(serializedField(graph, 'strategy').meta.hidden, true, 'strategy 重建为 union 后仍应隐藏')
+  assert.notEqual(serializedField(graph, 'scope').meta?.hidden, true, 'scope 必须保持可见')
+  assert.notEqual(serializedField(graph, 'reasoningEffort').meta?.hidden, true, 'reasoningEffort 必须保持可见')
+  assert.deepEqual(unionValuesOf(graph, 'strategy'), ['proactive', 'minimax', 'breakthrough'])
+  assert.deepEqual(unionValuesOf(graph, 'scope'), ['selected', 'all'], '当前值优先，其次才是默认值')
+  assert.deepEqual(unionValuesOf(graph, 'reasoningEffort'), ['', 'xhigh', 'minimal', 'low', 'medium', 'high'])
+
+  const oldProfile = schema({ strategy: 'breakthrough', scope: 'selected', reasoningEffort: 'xhigh' })
+  assert.equal(valueOf(oldProfile.strategy), 'breakthrough')
+  assert.equal(valueOf(oldProfile.scope), 'selected')
+  assert.equal(valueOf(oldProfile.reasoningEffort), 'xhigh')
+  assert.throws(() => schema({ strategy: 'legacy-unknown' }), /expected/)
+  assert.throws(() => schema({ scope: 'typo' }), /expected/)
+  assert.throws(() => schema({ reasoningEffort: 'ultra' }), /expected/)
 })
 
 test('组合路由工具：joinRoute / splitRoute / formatRouteLabel 避免 DSH Go 18 字截断陷阱', () => {
@@ -590,8 +709,14 @@ test('apply：原生设置页单字段 route 切换与 provider/model 双向同�
     const callsAfterBoot = listModelsCalls
     const g0 = Config.toJSON()
     const rootDict = g0.refs[g0.uid].dict
+    assert.equal(g0.refs[rootDict.enabled].meta.hidden, true, 'enabled 在 DSH Go 表单中应隐藏')
+    assert.equal(g0.refs[rootDict.route].meta.hidden, true, 'route 经运行时重建后仍应隐藏')
     assert.equal(g0.refs[rootDict.provider].meta.hidden, true, 'provider 在 DSH Go 表单中应隐藏')
     assert.equal(g0.refs[rootDict.model].meta.hidden, true, 'model 在 DSH Go 表单中应隐藏')
+    assert.equal(g0.refs[rootDict.strategy].meta.hidden, true, 'strategy 经运行时重建后仍应隐藏')
+    assert.equal(g0.refs[rootDict.finalReview].meta.hidden, true, 'finalReview 在 DSH Go 表单中应隐藏')
+    assert.notEqual(g0.refs[rootDict.scope].meta?.hidden, true, 'scope 应保持可见')
+    assert.notEqual(g0.refs[rootDict.reasoningEffort].meta?.hidden, true, 'reasoningEffort 应保持可见')
     const routeValues = g0.refs[rootDict.route].list.map(id => g0.refs[id].value)
     assert.deepEqual(routeValues, ['', 'antigravity/gemini-4-neon', 'qoder/mmodel_latest', 'qoder/qoder_pro'])
     assert.equal(state.route, 'antigravity/gemini-4-neon', '启动时已有 provider/model 应同步补齐 route')

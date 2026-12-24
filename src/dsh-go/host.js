@@ -161,7 +161,7 @@ export function createDshGoHost(deps) {
             'toggle-enabled': () => [{ type: 'toast', text: '顾问按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
             'advisor-strategy': () => [{ type: 'toast', text: '协作模式在本对话的顾问胶囊中选择（默认会诊）' }],
             'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-model'),
-            'advisor-final-review': () => [{ type: 'toast', text: 'finalReview 未在本对话开启，本轮不提供全局写入' }],
+            'advisor-final-review': () => [{ type: 'toast', text: '收尾复核（finalReview）按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
             'open-model-picker': () => ({ open: 'panel:advisor-model' }),
             'copy-stats': scope => {
               const config = readConfig()
@@ -214,7 +214,7 @@ export function createDshGoHost(deps) {
               return { type: 'refresh' }
             },
             'toggle-enabled': () => [{ type: 'toast', text: '顾问按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
-            'toggle-final-review': () => [{ type: 'toast', text: 'finalReview 未在本对话开启，本轮不提供全局写入' }],
+            'toggle-final-review': () => [{ type: 'toast', text: '收尾复核（finalReview）按对话自决：请在本对话的顾问胶囊中开启或关闭' }],
             'advisor-effort': (_scope, event) => setReasoningEffort(event, 'advisor-stats'),
             'advisor-provider': () => [{ type: 'toast', text: '请在桌面端当前对话的顾问胶囊中选择模型' }],
             'advisor-model': () => [{ type: 'toast', text: '请在桌面端当前对话的顾问胶囊中选择模型' }],
