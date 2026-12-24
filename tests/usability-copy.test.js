@@ -214,25 +214,37 @@ test('中英文文案词典键对齐且非空', () => {
   }
 })
 
-test('i18n 无死词条守卫：i18n.js 中每个键都必须在其余 client-src/*.js 里被实际引用', () => {
+test('i18n 双向守卫：i18n.js 每个键都被引用，且所有前端引用都在 zh/en 词典中', () => {
   const i18nPath = path.join(ROOT, 'client-src/i18n.js')
   const i18nSource = fs.readFileSync(i18nPath, 'utf8')
-  const zhBlock = i18nSource.slice(i18nSource.indexOf('zh: {'), i18nSource.indexOf('  en: {'))
-  const keys = [...zhBlock.matchAll(/^    ([A-Za-z0-9_]+):/gm)].map(match => match[1])
-  assert.ok(keys.length >= 90, '应能解析出精简后的 zh 词条键')
+  const zhStart = i18nSource.indexOf('zh: {')
+  const enStart = i18nSource.indexOf('  en: {')
+  assert.ok(zhStart >= 0 && enStart > zhStart, '应能定位 zh/en 词典块')
+  const keysOf = block => [...block.matchAll(/^    ([A-Za-z0-9_]+):/gm)].map(match => match[1])
+  const zhKeys = keysOf(i18nSource.slice(zhStart, enStart))
+  const enKeys = keysOf(i18nSource.slice(enStart))
+  assert.ok(zhKeys.length >= 90, '应能解析出精简后的 zh 词条键')
+  assert.deepEqual(enKeys, zhKeys, '中英文词典键必须 1:1 对齐')
   const sourceDir = path.join(ROOT, 'client-src')
   const sources = fs.readdirSync(sourceDir)
     .filter(name => name.endsWith('.js') && name !== 'i18n.js')
     .map(name => fs.readFileSync(path.join(sourceDir, name), 'utf8'))
   assert.ok(sources.length >= 7, '应读取到全部其余 client-src 模块')
-  const dead = keys.filter(key => {
-    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const propertyAccess = new RegExp(`\\b(?:t|lang)\\s*\\??\\.${escaped}\\b`)
-    const bracketAccess = new RegExp(`\\b(?:t|lang)\\s*\\[\\s*['"]${escaped}['"]\\s*\\]`)
-    const directText = new RegExp(`TEXT\\[[^\\]]+\\]\\.${escaped}\\b`)
-    return !sources.some(source => propertyAccess.test(source) || bracketAccess.test(source) || directText.test(source))
-  })
+  const referenced = new Set()
+  for (const source of sources) {
+    for (const match of source.matchAll(/\b(?:t|lang)\s*\??\.\s*([A-Za-z_][A-Za-z0-9_]*)/g)) referenced.add(match[1])
+    for (const match of source.matchAll(/\b(?:t|lang)\s*\[\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\]/g)) referenced.add(match[1])
+    for (const match of source.matchAll(/\bTEXT\s*\[[^\]]*\]\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)/g)) referenced.add(match[1])
+  }
+  // 正向：词典里的每个键都必须被前端实际引用，防止死词条再次堆积。
+  const dead = zhKeys.filter(key => !referenced.has(key))
   assert.deepEqual(dead, [], `以下词条已无前端引用，应删除或接入界面：${dead.join(', ')}`)
+  // 反向：前端引用的每个键都必须同时存在于 zh 与 en，防止再误删在用词条。
+  const missingZh = [...referenced].filter(key => !zhKeys.includes(key))
+  const missingEn = [...referenced].filter(key => !enKeys.includes(key))
+  assert.deepEqual(missingZh, [], `以下前端引用缺少 zh 词条：${missingZh.join(', ')}`)
+  assert.deepEqual(missingEn, [], `以下前端引用缺少 en 词条：${missingEn.join(', ')}`)
+  assert.ok(referenced.has('capsuleLabel'), '反向扫描必须识别跨行 TEXT[...].capsuleLabel 引用')
 })
 
 test('顾问设置页仅恢复四项高级配置，胶囊保持独立无跳设置页按钮', async () => {
@@ -242,7 +254,10 @@ test('顾问设置页仅恢复四项高级配置，胶囊保持独立无跳设�
     assert.ok(section, 'settings.section 应已重新注册')
     assert.equal(section.meta.label(), '顾问')
     assert.equal(s.registrations.filter(r => r.meta.name === 'settings.section').length, 1)
-    assert.ok(s.registrations.some(r => r.meta.name === 'conversation.input.right' && r.meta.id === 'consult-advisor'))
+    const inputRight = s.registrations.find(r => r.meta.name === 'conversation.input.right' && r.meta.id === 'consult-advisor')
+    assert.ok(inputRight, 'conversation.input.right 应已注册')
+    assert.equal(typeof inputRight.meta.label, 'function')
+    assert.equal(inputRight.meta.label(), '顾问', '输入框胶囊插槽标签不得为 undefined')
     const trigger = findNodes(s.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
     trigger.props.onClick()
     s.tree = s.harness.rerender()

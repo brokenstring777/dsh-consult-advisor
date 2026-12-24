@@ -3,6 +3,7 @@
 var TEXT = {
   zh: {
     nav: '顾问',
+    capsuleLabel: '顾问',
     enabled: '启用顾问',
     enabledHintNeedModel: '先选择顾问模型；选择模型后开启',
     reenableHint: '该对话来自旧版升级，已按失败关闭暂停派发；请在本对话重新开启一次顾问。',
@@ -97,10 +98,12 @@ var TEXT = {
     privacyTier: '隐私档位',
     confirmBeforeSend: '外发前确认',
     redactBeforeSendHint: '把路径、邮箱、长数字等机器标识在发送前打码。',
+    commandFailed: '命令执行失败，请查看 /advisor status。',
     failed: '保存失败，请重试。',
   },
   en: {
     nav: 'Advisor',
+    capsuleLabel: 'Advisor',
     enabled: 'Enable advisor',
     enabledHintNeedModel: 'Pick a model first; then enable.',
     reenableHint: 'This chat was migrated from an older version and is paused fail-closed. Re-enable the advisor once in this chat.',
@@ -195,6 +198,7 @@ var TEXT = {
     privacyTier: 'Privacy tier',
     confirmBeforeSend: 'Confirm before sending',
     redactBeforeSendHint: 'Mask paths, emails and long numbers before sending.',
+    commandFailed: 'Command failed. Check /advisor status.',
     failed: 'Could not save. Try again.',
   },
 }
