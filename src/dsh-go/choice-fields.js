@@ -163,8 +163,11 @@ export function formatRouteLabel(providerName, modelName) {
 }
 
 /**
- * 按宿主当前的模型目录，重建 `route`（单字段组合选择器）的 schema，
- * 并将 `provider` / `model` 保持为隐藏字段供网页端、命令和运行时读写。
+ * 按宿主当前的模型目录，重建 `route` 的 schema，并保持 `provider` / `model` 隐藏。
+ *
+ * `route` 已对 DSH Go 原生设置页隐藏，仅保留旧 profile 兼容读取与校验；
+ * 两个重建分支都必须显式链式调用 `.hidden()`，避免运行时覆盖静态 Config 的隐藏标记。
+ * 原有 union-of-consts、当前值成员与 `provider` / `model` 同步逻辑保持不变。
  *
  * @param {object} z schemastery 的 `z`。
  * @param {object} config 插件的 Config schema（就地改它的 dict）。
@@ -208,9 +211,9 @@ export function applyDynamicChoiceFields(z, config, current, groups) {
           zh: '顾问模型：从这个宿主当前支持的模型里选。',
           en: 'Advisor model: pick one from the models this host supports.',
         },
-      })
+      }).hidden()
     } else {
-      config.dict.route = z.string().default('').volatile().description({
+      config.dict.route = z.string().default('').volatile().hidden().description({
         zh: '顾问模型：从这个宿主当前支持的模型里选。',
         en: 'Advisor model: pick one from the models this host supports.',
       })
@@ -221,10 +224,11 @@ export function applyDynamicChoiceFields(z, config, current, groups) {
 }
 
 /**
- * 静态闭合枚举字段（真下拉，不随运行时变化）。
+ * 静态闭合枚举字段：取值集合固定，不随运行时变化。
  *
- * `strategy` / `scope` / `reasoningEffort` 的取值集合是固定的，用 union 表达
- * 就能在 dsh-go 里变成下拉，而不是让用户面对「Strategy」这种英文自由文本框。
+ * `strategy` / `scope` / `reasoningEffort` 用 union-of-consts 保留枚举校验与旧值兼容。
+ * `strategy` 已对 DSH Go 原生设置页隐藏，重建时必须显式链式调用 `.hidden()`，
+ * 仅保留旧 profile 兼容读取与校验；`scope` 与 `reasoningEffort` 保持可见。
  *
  * @param {object} z schemastery 的 `z`。
  * @param {object} config 插件的 Config schema（就地改它的 dict）。
@@ -249,7 +253,7 @@ export function applyStaticChoiceFields(z, config, current = {}) {
       zh: '协作模式：节点把关 / 疑难会诊 / 定时巡检。',
       en: 'Strategy: checkpoint review / hard-case consultation / periodic patrol.',
     },
-  })
+  }).hidden()
   config.dict.scope = buildChoiceField(z, [
     { value: 'all', zh: '全部主模型', en: 'All main models' },
     { value: 'selected', zh: '仅指定主模型', en: 'Selected only' },
