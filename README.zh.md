@@ -208,8 +208,8 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 - `ctx.dshGo` 只在装了桥接的主机上存在，所以用 `ctx.inject(['dshGo'], …)` 挂载，**不写进插件顶层 `inject`**——否则没桥接的主机上整个插件起不来。
 - **手机端的旧原生配置表单只保留兼容读取**：`enabled` / `provider` / `model` / `route` / `strategy` / `finalReview` / `finalReviewInterimMode` / `finalReviewProactiveFallback` 共 8 个旧全局键已在 DSH Go 原生表单隐藏，不再参与本对话派发；全局 `enabled` 不再是硬刹车。原生表单里的 `reasoningEffort` 全局项只作预填/兼容读取，手机端面板的思考深度控件直接对当前对话下发 `session reasoningEffort <档位|clear>`，以会话级生效态为准。
 - 手机端 `advisor-model` 与 `advisor-stats` 均按当前对话读取生效态：开关、模型、协作模式、思考深度与收尾复核的每次点选都映射为单条会话级 `/advisor` 命令并刷新关联面板，不写全局配置；无对话上下文时所有会话级动作只返回短提示 toast。
-- 两个面板均新增「测试连通」按钮：以 0ms 同步派发 `/advisor test` 探测当前对话生效路由，严守 3 秒桥接回调超时；失败按 7 级可读原因展示并带 `Retry-After` 提示。
-- 工具卡展示 O1 过滤掉的 `[nit]` 条数，并结构化呈现 `[NEED_EVIDENCE]` 只读追问（`target` / `why` / `check`）；追问不会触发自动续跑，也不落盘正文。
+- 两个面板均新增「测试连通」按钮：以 0ms 同步派发 `/advisor test` 探测当前对话生效路由（结果回显在对话命令输出中），严守 3 秒桥接回调超时；桌面端胶囊则通过宿主测活端点原位展示 7 级可读失败原因与 `Retry-After` 提示。
+- 工具卡展示 O1 过滤掉的 `[nit]` 条数，并按 8 KiB 卡片预算精简呈现 `[NEED_EVIDENCE]` 只读追问（`target` 与 `check`，完整 `target` / `why` / `check` 见工具结果与 `/advisor ask` 输出）；追问不会触发自动续跑，也不落盘正文。
 - 顾问已开启且与当前对话主模型同路由时，两个手机端面板都会显示同模型告警；桌面端胶囊外层状态点同步转黄并给出告警，避免自问自答。
 - 面板里换 provider 会**同时校正 model**（新 provider 目录里没有旧 model 就退回它的第一个模型），不会留下配不上的路由。
 - 面板**只推聚合数字，不含会话正文**；顾问建议正文本来就会作为工具结果进对话记录，所以工具卡里可以显示。
