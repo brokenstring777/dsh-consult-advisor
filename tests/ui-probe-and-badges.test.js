@@ -320,6 +320,63 @@ function setupDshGoHost(overrides = {}) {
   return { panels, dispose }
 }
 
+test('B1 桌面胶囊关闭弹窗复位 loading：重开面板不卡在测试中，在途回包被丢弃且可重新测活', async () => {
+  const pending = makeDeferred()
+  let callIdx = 0
+  const env = setupCapsule({
+    fetchImpl: () => {
+      callIdx += 1
+      if (callIdx === 1) return pending.promise
+      return Promise.resolve(jsonResponse({ ok: true, status: 'ok', durationMs: 210 }))
+    },
+  })
+  try {
+    const { tree } = await env.getPop()
+    const trigger = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+    let pop = findNodes(tree, n => n.props?.className?.includes?.('ca-pop') && n.props?.['data-pane'] !== undefined)[0]
+
+    probeButton(pop).props.onClick()
+    let rerendered = env.harness.rerender()
+    pop = findNodes(rerendered, n => n.props?.className?.includes?.('ca-pop') && n.props?.['data-pane'] !== undefined)[0]
+    assert.equal(probeButton(pop).props['aria-busy'], 'true')
+    assert.equal(probeButton(pop).props.disabled, true)
+
+    // 请求未返回时关闭弹窗 -> 释放迟到回包 -> 再次打开弹窗
+    trigger.props.onClick()
+    rerendered = env.harness.rerender()
+    assert.equal(findNodes(rerendered, n => n.props?.className?.includes?.('ca-pop') && n.props?.['data-pane'] !== undefined).length, 0, '弹窗已关闭')
+
+    pending.resolve(jsonResponse({ ok: true, status: 'ok', durationMs: 888 }))
+    await flush()
+    rerendered = env.harness.rerender()
+
+    findNodes(rerendered, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0].props.onClick()
+    rerendered = env.harness.rerender()
+    await flush()
+    rerendered = env.harness.rerender()
+    pop = findNodes(rerendered, n => n.props?.className?.includes?.('ca-pop') && n.props?.['data-pane'] !== undefined)[0]
+    assert.ok(pop, '弹窗已重新打开')
+
+    const reopenedBtn = probeButton(pop)
+    assert.equal(reopenedBtn.props.disabled, false)
+    assert.equal(reopenedBtn.props['aria-busy'], 'false')
+    assert.ok(collectText(reopenedBtn).join('').includes('检测'))
+    assert.ok(!collectText(reopenedBtn).join('').includes('测试中…'))
+    assert.equal(probeStatusNode(pop), undefined, '关闭前的迟到结果不得残留展示')
+
+    // 再次测活可正常完成
+    reopenedBtn.props.onClick()
+    rerendered = await env.rerender()
+    const okNode = probeStatusNode(rerendered)
+    assert.ok(okNode, '重开后再次测活应成功')
+    assert.equal(okNode.props['data-probe-status'], 'ok')
+    assert.equal(collectText(okNode).join(''), '已连通 · 210ms')
+    assert.equal(env.calls.fetch.length, 2)
+  } finally {
+    env.close()
+  }
+})
+
 test('B1 DSH Go 面板视图：测试连通位置正确且保持既有 children 顺序', async () => {
   const groups = [{ id: 'qoder', name: 'Qoder', models: [{ id: 'mmodel_latest', name: 'MMODEL Latest' }] }]
   const view = advisorModelPickerView({ enabled: true, strategy: 'breakthrough', provider: 'qoder', model: 'mmodel_latest', reasoningEffort: 'high' }, groups)

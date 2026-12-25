@@ -1438,9 +1438,12 @@ window.__ModuleLoader__.load({
           return function () { probeSeqRef.current += 1 }
         }, [sessionId, provider, model, effort])
 
-        // 关闭弹出面板时作废在途测活回包（卸载时由上方 effect cleanup 兜底）。
+        // 关闭弹出面板时作废在途测活回包并复位 loading，避免重开面板卡在「测试中…」。
         useEffect(function () {
-          if (!open) probeSeqRef.current += 1
+          if (!open) {
+            probeSeqRef.current += 1
+            setProbeState(function (prev) { return prev.status === 'loading' ? { status: 'idle' } : prev })
+          }
         }, [open])
 
         useEffect(function () {
