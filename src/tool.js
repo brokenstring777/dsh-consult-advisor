@@ -469,6 +469,7 @@ export function createTool(
           contextStrategyExplicit: config.contextStrategyExplicit,
           modelContextWindow: config.modelContextWindow,
           routeCapacity,
+          modelAcceptsImages: routeCapacity?.supportsImages,
           reviewProfile,
           secretPolicy: config.secretPolicy,
           redactBeforeSend: config.redactBeforeSend,
@@ -574,7 +575,7 @@ export function createTool(
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: readSessionConfig, route: sessionRoute, mainModel: exec.modelSelection,
-          reviewProfile, advisorMode, outbound, maxOutputTokens: effectiveMaxOutputTokens,
+          reviewProfile, advisorMode, outbound, maxOutputTokens: effectiveMaxOutputTokens, routeCapacity: primaryCapacity,
           signal: guard.signal, versionCheck: guard.check,
           readRoute,
           activity,

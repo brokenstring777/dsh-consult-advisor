@@ -27,6 +27,7 @@ import {
 } from './views.js'
 
 const VALID_EFFORTS = new Set(['', ...REASONING_EFFORT_LEVELS])
+const DEFAULT_CATALOG_REFRESH_TIMEOUT_MS = 2500
 
 const TOAST_NO_SESSION = '请在具体对话内打开顾问面板操作'
 const TOAST_NEED_MODEL = '请先选择本对话顾问模型'
@@ -43,6 +44,7 @@ const TOAST_MODEL_CHANGED = '已选择顾问模型'
 const TOAST_PROVIDER_CHANGED = '已切换顾问服务'
 const TOAST_PROVIDER_EMPTY = '该服务暂无可用模型'
 const TOAST_PROVIDER_INVALID = '请选择顾问服务'
+const TOAST_CATALOG_UNAVAILABLE = '模型目录暂不可用，请稍后重试'
 const TOAST_MODEL_INVALID = '请选择顾问模型'
 const TOAST_COPIED = '已复制统计'
 const TOAST_PROBE_SENT = '已发起顾问测活'
@@ -109,6 +111,32 @@ export function createDshGoHost(deps) {
       console.warn(`[consult-advisor] dsh-go ${label} failed:`, error)
       return undefined
     }
+  }
+
+  /** async 桥接回调专用：同步抛错或 Promise reject 都降级为可用视图/短 toast，绝不泄漏 rejection。 */
+  const guardAsync = (label, fn, makeFallback) => {
+    const runFallback = () => {
+      try {
+        return makeFallback()
+      } catch (fallbackError) {
+        // eslint-disable-next-line no-console
+        console.warn(`[consult-advisor] dsh-go ${label} fallback failed:`, fallbackError?.name ?? 'error')
+        return undefined
+      }
+    }
+    let pending
+    try {
+      pending = fn()
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn(`[consult-advisor] dsh-go ${label} failed:`, error?.name ?? 'error')
+      return Promise.resolve(runFallback())
+    }
+    return Promise.resolve(pending).catch(error => {
+      // eslint-disable-next-line no-console
+      console.warn(`[consult-advisor] dsh-go ${label} failed:`, error?.name ?? 'error')
+      return runFallback()
+    })
   }
 
   /** 配置或目录变动后，通知已打开的面板刷新并推送绑定数据。 */
@@ -246,15 +274,38 @@ export function createDshGoHost(deps) {
     // 模型目录：宿主 ctx.llm 当前支持的 provider/model。
     let catalogSnapshot = []
     let catalogLoaded = false
-    const refreshCatalog = async () => {
-      if (typeof readCatalog !== 'function') return
-      try {
-        const result = await readCatalog()
-        catalogSnapshot = Array.isArray(result?.groups) ? result.groups : []
-        catalogLoaded = true
-      } catch (error) {
-        console.warn('[consult-advisor] dsh-go model catalog read failed:', error)
-      }
+    let catalogInflight = null
+    const catalogTimeoutMs = Number.isFinite(deps.catalogRefreshTimeoutMs) && deps.catalogRefreshTimeoutMs > 0
+      ? deps.catalogRefreshTimeoutMs
+      : DEFAULT_CATALOG_REFRESH_TIMEOUT_MS
+    const refreshCatalog = () => {
+      if (catalogInflight !== null) return catalogInflight
+      catalogInflight = (async () => {
+        let timer = null
+        try {
+          if (typeof readCatalog !== 'function') return
+          const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('catalog_refresh_timeout')), catalogTimeoutMs)
+          })
+          const result = await Promise.race([Promise.resolve().then(() => readCatalog()), timeout])
+          if (Array.isArray(result?.groups) && (result?.error === undefined || catalogSnapshot.length === 0)) {
+            catalogSnapshot = result.groups
+          }
+          if (result?.error !== undefined) {
+            // eslint-disable-next-line no-console
+            console.warn('[consult-advisor] dsh-go model catalog read returned error:', String(result.error))
+          }
+        } catch (error) {
+          // 超时或抛错保留上一份目录快照，绝不用空目录覆盖已可用目录。
+          // eslint-disable-next-line no-console
+          console.warn('[consult-advisor] dsh-go model catalog read failed:', error?.name ?? 'error')
+        } finally {
+          if (timer !== null) clearTimeout(timer)
+          catalogLoaded = true
+          catalogInflight = null
+        }
+      })()
+      return catalogInflight
     }
     void refreshCatalog()
     const disposeCatalogEvents = [
@@ -310,10 +361,16 @@ export function createDshGoHost(deps) {
       guard('panel:model-picker', () => {
         let pickerStep = 'home'
         dshGo.panel('advisor-model', {
-          view: async scope => {
-            if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
+          view: scope => guardAsync('panel:model-picker view', async () => {
+            if (!catalogLoaded) await refreshCatalog()
             return advisorModelPickerView(readSessionState(scope), catalogSnapshot, { step: pickerStep })
-          },
+          }, () => {
+            try {
+              return advisorModelPickerView(readSessionState(scope), catalogSnapshot, { step: pickerStep })
+            } catch {
+              return { type: 'stack', v: 2, accent: 'app', title: '顾问', style: { gap: 'S' }, children: [{ type: 'text', text: TOAST_CATALOG_UNAVAILABLE }] }
+            }
+          }),
           data: (scope, emit) => {
             const push = () => {
               try {
@@ -348,8 +405,8 @@ export function createDshGoHost(deps) {
             'advisor-strategy': (scope, event) => setStrategy(scope, event, 'advisor-model'),
             'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-model'),
             'test-advisor': (scope, event) => testAdvisor(scope, 'advisor-model'),
-            'advisor-provider': async (scope, event) => {
-              if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
+            'advisor-provider': (scope, event) => guardAsync('action:advisor-provider', async () => {
+              if (!catalogLoaded) await refreshCatalog()
               return sessionAction(scope, config => {
                 const providerId = pickScalar(event)
                 if (typeof providerId !== 'string' || providerId === '' || /\s/.test(providerId)) return toastOnly(TOAST_PROVIDER_INVALID)
@@ -359,7 +416,7 @@ export function createDshGoHost(deps) {
                 pickerStep = 'models'
                 return commandEffects(`session model ${providerId}/${modelId}`, TOAST_PROVIDER_CHANGED, 'advisor-model')
               })
-            },
+            }, () => toastOnly(TOAST_CATALOG_UNAVAILABLE)),
             'advisor-model': (scope, event) => sessionAction(scope, config => {
               const modelId = pickScalar(event)
               const providerId = config.provider

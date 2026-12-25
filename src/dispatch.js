@@ -65,7 +65,7 @@ export function isUserDeclined(status, reason) {
 export async function prepareDispatch(ctx, options) {
   const { agent, config, readConfig, route, readRoute, mainModel, outbound, rebuild, signal,
     versionCheck, reserve, settleReservation, renewReservation, activity, replanForRoute,
-    maxOutputTokens,
+    maxOutputTokens, routeCapacity,
     requireConfirm = false, confirmNotice = '', confirmationTimeoutMs,
     reviewProfile = config.reviewProfile, advisorMode = 'silent-review' } = options
   const { provider, model } = route
@@ -149,6 +149,7 @@ export async function prepareDispatch(ctx, options) {
     // 每次派发（含换路重试）各占一条，句柄随结果交回调用方。
     reserve, settleReservation, renewReservation, activity,
     ...(typeof replanForRoute === 'function' ? { replanForRoute } : {}),
+    ...(routeCapacity !== undefined ? { routeCapacity } : {}),
     system: buildAdvisorPolicy(reviewProfile, advisorMode),
     routeContract: config.routeContract, routeTransport: config.routeTransport,
     routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,

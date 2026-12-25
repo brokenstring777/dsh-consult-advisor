@@ -278,11 +278,14 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
   var out = [{ id: '', name: defaultLabel }]
   var seen = { '': true }
   var reasoning = selectedItem !== null ? selectedItem.reasoning : undefined
+  // 与后端 src/config.js 的 REASONING_EFFORT_LEVELS 保持一致：未知档位后端必定拒收，不渲染成可点按钮。
+  var allowedLevels = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true }
   if (reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)) {
     for (var j = 0; j < reasoning.efforts.length; j += 1) {
       var level = reasoning.efforts[j]
-      var levelId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
-      if (levelId === '' || seen[levelId]) continue
+      var rawId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
+      var levelId = rawId.toLowerCase()
+      if (levelId === '' || allowedLevels[levelId] !== true || seen[levelId]) continue
       seen[levelId] = true
       var levelName = level !== null && typeof level === 'object' && typeof level.name === 'string' && level.name !== '' ? level.name : levelId
       out.push({ id: levelId, name: levelName })
@@ -296,8 +299,9 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
       }
     }
   }
-  if (typeof currentEffort === 'string' && currentEffort !== '' && !seen[currentEffort]) {
-    out.push({ id: currentEffort, name: currentEffort })
+  var currentId = typeof currentEffort === 'string' ? currentEffort.trim().toLowerCase() : ''
+  if (currentId !== '' && allowedLevels[currentId] === true && !seen[currentId]) {
+    out.push({ id: currentId, name: currentId })
   }
   return out
 }

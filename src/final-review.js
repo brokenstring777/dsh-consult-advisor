@@ -500,6 +500,7 @@ export function createFinalReviewHook(deps) {
         contextStrategyExplicit: config.contextStrategyExplicit,
         modelContextWindow: config.modelContextWindow,
         routeCapacity,
+        modelAcceptsImages: routeCapacity?.supportsImages,
         reviewProfile: config.reviewProfile,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
@@ -609,7 +610,7 @@ export function createFinalReviewHook(deps) {
         }
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: () => readConfig(sessionId), route: routeInfo, readRoute: () => routeOf(sessionId),
-          mainModel, outbound: effectiveOutbound, maxOutputTokens: effectiveMaxOutputTokens,
+          mainModel, outbound: effectiveOutbound, maxOutputTokens: effectiveMaxOutputTokens, routeCapacity: primaryCapacity,
           signal: guard.signal, versionCheck: guard.check,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与收尾复核超时对齐，并在流式传输中按事件续期。

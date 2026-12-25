@@ -790,11 +790,14 @@ window.__ModuleLoader__.load({
       var out = [{ id: '', name: defaultLabel }]
       var seen = { '': true }
       var reasoning = selectedItem !== null ? selectedItem.reasoning : undefined
+      // 与后端 src/config.js 的 REASONING_EFFORT_LEVELS 保持一致：未知档位后端必定拒收，不渲染成可点按钮。
+      var allowedLevels = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true }
       if (reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)) {
         for (var j = 0; j < reasoning.efforts.length; j += 1) {
           var level = reasoning.efforts[j]
-          var levelId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
-          if (levelId === '' || seen[levelId]) continue
+          var rawId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
+          var levelId = rawId.toLowerCase()
+          if (levelId === '' || allowedLevels[levelId] !== true || seen[levelId]) continue
           seen[levelId] = true
           var levelName = level !== null && typeof level === 'object' && typeof level.name === 'string' && level.name !== '' ? level.name : levelId
           out.push({ id: levelId, name: levelName })
@@ -808,8 +811,9 @@ window.__ModuleLoader__.load({
           }
         }
       }
-      if (typeof currentEffort === 'string' && currentEffort !== '' && !seen[currentEffort]) {
-        out.push({ id: currentEffort, name: currentEffort })
+      var currentId = typeof currentEffort === 'string' ? currentEffort.trim().toLowerCase() : ''
+      if (currentId !== '' && allowedLevels[currentId] === true && !seen[currentId]) {
+        out.push({ id: currentId, name: currentId })
       }
       return out
     }
@@ -1411,6 +1415,9 @@ window.__ModuleLoader__.load({
         var failState = useState(false)
         var failed = failState[0]
         var setFailed = failState[1]
+        var failReasonState = useState('')
+        var failReason = failReasonState[0]
+        var setFailReason = failReasonState[1]
         var busyState = useState(false)
         var busy = busyState[0]
         var setBusy = busyState[1]
@@ -1571,13 +1578,19 @@ window.__ModuleLoader__.load({
         var runCommand = function (line, after) {
           if (controlsDisabled) return
           setFailed(false)
+          setFailReason('')
           setBusy(true)
           executeAdvisorCommand(sessionId, line).then(function (result) {
             setBusy(false)
-            if (!result || result.ok !== true) setFailed(true)
+            if (!result || result.ok !== true) {
+              var reason = result && typeof result.reason === 'string' && result.reason !== '' && result.reason !== 'command_failed' ? result.reason : ''
+              setFailReason(reason)
+              setFailed(true)
+            }
             if (typeof after === 'function') after(result)
           }).catch(function () {
             setBusy(false)
+            setFailReason('')
             setFailed(true)
           })
         }
@@ -1607,8 +1620,10 @@ window.__ModuleLoader__.load({
         }
         var chooseModel = function (entry) {
           if (!entry || typeof entry.provider !== 'string' || typeof entry.id !== 'string') return
-          runCommand('/advisor session model ' + entry.provider + '/' + entry.id, function () {
-            setPane('home'); setQuery(''); setSelectedTab(null)
+          runCommand('/advisor session model ' + entry.provider + '/' + entry.id, function (result) {
+            if (result && result.ok === true) {
+              setPane('home'); setQuery(''); setSelectedTab(null)
+            }
           })
         }
         var openEffortPicker = function () {
@@ -1768,9 +1783,6 @@ window.__ModuleLoader__.load({
           homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
         }
         homeChildren.push(sameModelWarnNode)
-        if (failed) {
-          homeChildren.push(h('div', { key: 'failed', className: 'ca-warnBanner ca-capsuleNotice', role: 'alert' }, t.commandFailed || 'Command failed. Check /advisor status.'))
-        }
         if (confirmBeforeSend && enabled) {
           homeChildren.push(h('div', { key: 'confirm', className: 'ca-capsuleNotice ca-hint' }, t.enableConfirmNotice))
         }
@@ -1874,6 +1886,14 @@ window.__ModuleLoader__.load({
             : (pane === 'strategy'
               ? strategyPaneChildren
               : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)]))
+        if (failed) {
+          popupChildren = popupChildren.concat([h('div', {
+            key: 'commandFailed',
+            className: 'ca-warnBanner ca-capsuleNotice',
+            role: 'alert',
+            'data-command-error': failReason || 'command_failed',
+          }, failReason !== '' ? failReason : (t.commandFailed || 'Command failed. Check /advisor status.'))])
+        }
 
         var trigger = h('button', {
           key: 'trigger',
@@ -1891,7 +1911,7 @@ window.__ModuleLoader__.load({
           ref: triggerRef,
           onClick: function () {
             if (open) { setOpen(false); setPane('home'); setQuery(''); setSelectedTab(null); return }
-            setOpen(true); setPane('home'); setFailed(false); setHint('')
+            setOpen(true); setPane('home'); setFailed(false); setFailReason(''); setHint('')
           },
         },
         h('span', { className: 'ca-capsuleIcon', 'aria-hidden': 'true' }, renderBotIcon()),
@@ -2708,7 +2728,20 @@ window.__ModuleLoader__.load({
         }
         try {
           return Promise.resolve(ns.execute(sessionId, line, [])).then(function (result) {
-            if (result && result.ok === true) return { ok: true, value: result.value }
+            if (result && result.ok === true) {
+              var value = result.value
+              if (value === undefined) return { ok: false, reason: 'unknown_command' }
+              var inner = value !== null && typeof value === 'object' && value.result !== null && typeof value.result === 'object' ? value.result : null
+              var innerKind = inner !== null ? inner.kind : undefined
+              var valueKind = value !== null && typeof value === 'object' ? value.kind : undefined
+              if (innerKind === 'error' || (innerKind !== undefined && innerKind !== 'success') || valueKind === 'error') {
+                var detail = inner !== null && typeof inner.text === 'string' && inner.text !== ''
+                  ? inner.text
+                  : (value !== null && typeof value === 'object' && typeof value.text === 'string' && value.text !== '' ? value.text : 'command_failed')
+                return { ok: false, reason: detail }
+              }
+              return { ok: true, value: value }
+            }
             var reason = result && result.error && typeof result.error.message === 'string' ? result.error.message : 'command_failed'
             return { ok: false, reason: reason }
           }).catch(function () { return { ok: false, reason: 'command_failed' } })

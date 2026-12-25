@@ -36,9 +36,22 @@ const MODEL_CAP_KEYS = Object.freeze([
   'maxTokens',
 ])
 
-function extractModelCapabilities(model) {
+export function extractModelCapabilities(model) {
   const cap = {}
   if (model === null || typeof model !== 'object') return cap
+  const rawModalities = Array.isArray(model.inputModalities)
+    ? model.inputModalities
+    : (Array.isArray(model.capabilities?.inputModalities) ? model.capabilities.inputModalities : undefined)
+  if (rawModalities !== undefined) {
+    cap.inputModalities = Object.freeze(
+      rawModalities
+        .filter(item => typeof item === 'string')
+        .map(item => item.trim().toLowerCase())
+        .filter(Boolean),
+    )
+  }
+  if (model.supportsThinking === false) cap.supportsThinking = false
+  if (model.reasoning === false) cap.reasoning = false
   for (const key of MODEL_CAP_KEYS) {
     const val = model[key]
     if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) cap[key] = val
@@ -49,7 +62,7 @@ function extractModelCapabilities(model) {
     if (cap.contextWindow === undefined) cap.contextWindow = nestedWindow
   }
   if (model.supportsThinking === true) cap.supportsThinking = true
-  if (model.reasoning !== null && typeof model.reasoning === 'object') {
+  if (model.reasoning !== false && model.reasoning !== null && typeof model.reasoning === 'object') {
     const efforts = Array.isArray(model.reasoning.efforts)
       ? Object.freeze(
         model.reasoning.efforts
@@ -101,8 +114,9 @@ export async function readProviderModels(ctx, providerId, providerName = provide
           })
         }),
     )
-  } catch {
-    // 一个 provider 的目录读不到就留空组，不让整份目录失败。
+  } catch (error) {
+    // 一个 provider 的目录读不到就留空组，不让整份目录失败；只记录稳定元数据，不含错误正文。
+    ctx?.logger?.warn?.('consult-advisor: provider model catalog read failed (%s): %s', providerId, error?.name ?? 'error')
     return Object.freeze([])
   }
 }
@@ -113,11 +127,14 @@ export async function readProviderModels(ctx, providerId, providerName = provide
  * @param {object|undefined} fallback 目录列表对应条目。
  * @returns {object} 冻结后的合并元数据。
  */
-function mergeModelMetadata(primary, fallback) {
+export function mergeModelMetadata(primary, fallback) {
   if (!fallback || typeof fallback !== 'object') return primary
   const merged = { ...fallback, ...primary }
   if (primary.context === undefined && fallback.context !== undefined) {
     merged.context = fallback.context
+  }
+  if (primary.inputModalities === undefined && fallback.inputModalities !== undefined) {
+    merged.inputModalities = fallback.inputModalities
   }
   if (primary.reasoning === undefined && fallback.reasoning !== undefined) {
     merged.reasoning = fallback.reasoning

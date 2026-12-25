@@ -94,8 +94,9 @@ export async function lookupRouteCapacity(ctx, targetRoute, config, signal) {
   let modelInfo
   try {
     modelInfo = await readModelMetadata(ctx, targetRoute.provider, targetRoute.model, signal)
-  } catch {
+  } catch (error) {
     modelInfo = undefined
+    ctx?.logger?.warn?.('consult-advisor: route capacity lookup failed (%s/%s): %s', targetRoute?.provider, targetRoute?.model, error?.name ?? 'error')
   }
   return resolveRouteCapacity({ modelInfo, config })
 }
@@ -149,7 +150,7 @@ function failureHttpStatus(failure) {
 }
 
 const EXPLICIT_IMAGE_UNSUPPORTED_CODES =
-  /^(?:UNSUPPORTED_IMAGE|IMAGE_NOT_SUPPORTED|VISION_NOT_SUPPORTED|MULTIMODAL_NOT_SUPPORTED|UNSUPPORTED_MEDIA_TYPE|INVALID_IMAGE|INVALID_MODALITY|BAD_REQUEST|INVALID_REQUEST_ERROR|INVALID_ARGUMENT)$/i
+  /^(?:UNSUPPORTED_IMAGE|IMAGE_NOT_SUPPORTED|VISION_NOT_SUPPORTED|MULTIMODAL_NOT_SUPPORTED|UNSUPPORTED_MEDIA_TYPE|UNSUPPORTED_CONTENT|INVALID_IMAGE|INVALID_MODALITY|BAD_REQUEST|INVALID_REQUEST_ERROR|INVALID_ARGUMENT)$/i
 
 function readStableCode(value) {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
@@ -412,16 +413,13 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
   }
   // O4 发包前能力门禁：默认留空走适配器默认；显式档位若超出目录声明或模型明确不支持思考则安全回退。
   let effortCapacity = request.routeCapacity
-  if (effortCapacity === undefined && typeof reasoningEffort === 'string' && reasoningEffort.trim() !== ''
-    && typeof ctx?.llm?.listModels === 'function') {
+  if (effortCapacity === undefined && typeof reasoningEffort === 'string' && reasoningEffort.trim() !== '') {
     try {
-      const models = await ctx.llm.listModels(provider)
-      if (Array.isArray(models)) {
-        const matched = models.find(entry => entry && (entry.id === model || entry.model === model))
-        if (matched !== undefined) effortCapacity = resolveRouteCapacity({ modelInfo: matched })
-      }
-    } catch {
-      // 目录不可用时保守透传显式档位，不阻断派发。
+      // 宿主 listModels() 往往只有展示字段（不含 reasoning）；统一走 readModelMetadata
+      // 合并 resolveModelInfo + listModels，避免门禁读不到真实思考档位声明。
+      effortCapacity = await lookupRouteCapacity(ctx, { provider, model }, undefined, signal)
+    } catch (error) {
+      ctx?.logger?.warn?.('consult-advisor: effort capacity lookup failed (%s/%s): %s', provider, model, error?.name ?? 'error')
     }
   }
   const effortResolution = resolveEffectiveReasoningEffort({
