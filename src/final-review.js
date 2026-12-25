@@ -56,7 +56,7 @@ import {
   REVIEW_NOTE_FOLLOWUP,
   REVIEW_NOTE_PROACTIVE,
 } from './review.js'
-import { failureText, httpStatusOf } from './failure.js'
+import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
 import { beginTurnGuard } from './turn-guard.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
@@ -744,6 +744,12 @@ export function createFinalReviewHook(deps) {
             reason: response.reason,
             failureKind: response.failureKind,
             httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
+            ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
+            ...(response.reasoningObserved === true ? {
+              reasoningObserved: true,
+              ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+              ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+            } : {}),
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             outputDiagnostics: failedDiagnostics,
             durationMs,
@@ -795,13 +801,20 @@ export function createFinalReviewHook(deps) {
             payloadBytes,
             edited: prepared.request.edited === true,
           })
-          void writeDiag('final-review:invalid', { sessionId, turn, durationMs, outputDiagnostics: invalidDiagnostics })
-          const emptyOutTokens = parsed.reason === 'empty_output' && Number.isInteger(recordUsage?.outputTokens) && recordUsage.outputTokens > 0
-            ? recordUsage.outputTokens
-            : 0
-          const invalidNoticeText = emptyOutTokens > 0
-            ? `${failureText('unparsable_output')}（上游消耗了 ${emptyOutTokens} 个输出 token 但未返回可见正文，可能全耗在思考链中；可重试或适当降低 reasoningEffort）`
-            : failureText('unparsable_output')
+          void writeDiag('final-review:invalid', {
+            sessionId,
+            turn,
+            durationMs,
+            outputDiagnostics: invalidDiagnostics,
+            ...(response.reasoningObserved === true ? {
+              reasoningObserved: true,
+              ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+              ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+            } : {}),
+          })
+          const invalidNoticeText = (parsed.reason === 'empty_output'
+            ? formatEmptyOutputFailureText(response, recordUsage)
+            : undefined) ?? failureText('unparsable_output')
           noticeReviewFailure(runtime, agent, {
             route: effectiveRoute,
             kind: 'unparsable_output',

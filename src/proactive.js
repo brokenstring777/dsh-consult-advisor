@@ -18,6 +18,7 @@ import { buildOutputDiagnostics } from './output-integrity.js'
 import { buildConversation } from './conversation.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
+import { failureText, formatEmptyOutputFailureText } from './failure.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_SEVERITY_INSTRUCTION } from './policy.js'
 import {
@@ -471,6 +472,12 @@ export function createProactivePreStep(deps) {
           status: failStatus,
           reason: superseded ? afterResponse.reason : response?.reason,
           failureKind: response?.failureKind,
+          ...(!superseded && response?.retryAfterSeconds !== undefined ? { retryAfterSeconds: response.retryAfterSeconds } : {}),
+          ...(!superseded && response?.reasoningObserved === true ? {
+            reasoningObserved: true,
+            ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+            ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+          } : {}),
           ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
           outputDiagnostics: failedDiagnostics,
           consecutiveFailures: failCount,
@@ -517,7 +524,7 @@ export function createProactivePreStep(deps) {
           maxResponseBytes: config.maxResponseBytes,
           hostVisibility: 'not_delivered',
         })
-        runtime.noteProactiveFailure?.(agent.session)
+        const failCount = runtime.noteProactiveFailure?.(agent.session) ?? 1
         runtime.recordAdvisorCall?.(sessionId, {
           status: 'invalid_output',
           route: effectiveRoute,
@@ -531,7 +538,38 @@ export function createProactivePreStep(deps) {
           payloadBytes,
           edited: prepared.request.edited === true,
         })
-        void writeDiag('proactive:invalid', { sessionId, step, route: effectiveRoute, durationMs, outputDiagnostics: invalidDiagnostics })
+        void writeDiag('proactive:invalid', {
+          sessionId,
+          step,
+          route: effectiveRoute,
+          durationMs,
+          outputDiagnostics: invalidDiagnostics,
+          ...(response.reasoningObserved === true ? {
+            reasoningObserved: true,
+            ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+            ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+          } : {}),
+        })
+        if (failCount <= 1) {
+          const kind = 'unparsable_output'
+          const dedupe = runtime.noteFailureNotice?.(agent.session, { kind, channel: 'proactive' })
+          if (dedupe !== undefined && dedupe.first === false) {
+            void writeDiag('proactive:failure-notice-merged', { sessionId, step, kind, count: dedupe.count })
+            return decision
+          }
+          const invalidNoticeText = (parsed.reason === 'empty_output'
+            ? formatEmptyOutputFailureText(response, response.usage)
+            : undefined) ?? failureText('unparsable_output')
+          const existing = Array.isArray(decision.messages) ? decision.messages : []
+          return {
+            ...decision,
+            messages: [...existing, buildProactiveFailureMessage({
+              route: effectiveRoute,
+              kind,
+              text: invalidNoticeText,
+            })],
+          }
+        }
         return decision
       }
 

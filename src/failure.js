@@ -136,6 +136,20 @@ export const FALLBACK_ELIGIBLE_KINDS = Object.freeze([
  */
 const RATE_LIMIT_MARKERS = /(?:^|[^0-9])429(?:[^0-9]|$)|rate[ _-]?limit|too many requests|quota (?:exceeded|exhausted)|RESOURCE_EXHAUSTED/i
 
+/** 错误消息（`failure.message`）中不含裸数字 `429` 的明确限流协议短语，避免普通正文数字误判。 */
+const RATE_LIMIT_MESSAGE_MARKERS = /rate[ _-]?limit|too many requests|quota (?:exceeded|exhausted)|RESOURCE_EXHAUSTED/i
+
+/** `Retry-After` 合法退避区间（整数秒）。 */
+const MIN_RETRY_AFTER_SECONDS = 1
+const MAX_RETRY_AFTER_SECONDS = 3600
+const RETRY_AFTER_MAX_DEPTH = 4
+const RETRY_AFTER_MAX_NODES = 16
+const RETRY_AFTER_POSITIVE_NUM_RE = /^\s*(\d+(?:\.\d+)?)\s*$/
+const RETRY_AFTER_DURATION_RE = /^\s*(\d+(?:\.\d+)?)\s*(ms|s)?\s*$/i
+const HTTP_DATE_IMF_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s+\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+(?:GMT|UTC)$/i
+const HTTP_DATE_RFC850_RE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+\d{1,2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2,4}\s+\d{2}:\d{2}:\d{2}\s+(?:GMT|UTC)$/i
+const HTTP_DATE_ASCTIME_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4}$/i
+
 /** 失败原因里带 5xx/服务错误线索的标记。 */
 const SERVER_ERROR_MARKERS = /(?:^|[^0-9])5(?:[0-9]{2})?(?:[^0-9]|$)|internal server error|bad gateway|service unavailable|gateway timeout/i
 
@@ -212,6 +226,143 @@ export function httpStatusOf(failure) {
   return undefined
 }
 
+function clampRetryAfterSeconds(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return undefined
+  const rounded = Math.ceil(seconds)
+  if (!Number.isFinite(rounded) || rounded < MIN_RETRY_AFTER_SECONDS) return undefined
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(MIN_RETRY_AFTER_SECONDS, rounded))
+}
+
+function parsePositiveFiniteNumber(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined
+  }
+  if (typeof value === 'string') {
+    const match = RETRY_AFTER_POSITIVE_NUM_RE.exec(value)
+    if (!match) return undefined
+    const parsed = Number(match[1])
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+  }
+  return undefined
+}
+
+function parseRetryAfterValue(value, baseNowMs) {
+  if (typeof value === 'number') {
+    return clampRetryAfterSeconds(value)
+  }
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+
+  const durationMatch = RETRY_AFTER_DURATION_RE.exec(trimmed)
+  if (durationMatch) {
+    const amount = Number(durationMatch[1])
+    if (!Number.isFinite(amount) || amount <= 0) return undefined
+    const unit = (durationMatch[2] ?? 's').toLowerCase()
+    return clampRetryAfterSeconds(unit === 'ms' ? amount / 1000 : amount)
+  }
+
+  if (HTTP_DATE_IMF_RE.test(trimmed) || HTTP_DATE_RFC850_RE.test(trimmed) || HTTP_DATE_ASCTIME_RE.test(trimmed)) {
+    const targetMs = Date.parse(trimmed)
+    if (!Number.isFinite(targetMs)) return undefined
+    const diffMs = targetMs - baseNowMs
+    if (diffMs <= 0) return undefined
+    return clampRetryAfterSeconds(diffMs / 1000)
+  }
+
+  return undefined
+}
+
+function readRetryAfterHeader(headers, baseNowMs) {
+  if (headers === null || headers === undefined || typeof headers !== 'object') return undefined
+  try {
+    if (typeof headers.get === 'function') {
+      const value = headers.get('retry-after') ?? headers.get('Retry-After')
+      return parseRetryAfterValue(value, baseNowMs)
+    }
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() !== 'retry-after') continue
+      const raw = headers[key]
+      const value = Array.isArray(raw) ? raw.find(item => item !== undefined && item !== null && String(item).trim() !== '') : raw
+      const parsed = parseRetryAfterValue(value, baseNowMs)
+      if (parsed !== undefined) return parsed
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function collectFailureNodes(root) {
+  if (root === null || root === undefined || typeof root !== 'object') return []
+  const nodes = []
+  const seen = new Set([root])
+  const queue = [{ node: root, depth: 0 }]
+  while (queue.length > 0 && nodes.length < RETRY_AFTER_MAX_NODES) {
+    const { node, depth } = queue.shift()
+    nodes.push(node)
+    if (depth >= RETRY_AFTER_MAX_DEPTH) continue
+    for (const key of ['response', 'error', 'cause']) {
+      let child
+      try {
+        child = node[key]
+      } catch {
+        continue
+      }
+      if (child !== null && child !== undefined && typeof child === 'object' && !seen.has(child)) {
+        seen.add(child)
+        queue.push({ node: child, depth: depth + 1 })
+      }
+    }
+  }
+  return nodes
+}
+
+/**
+ * 从上游错误对象或响应头提取 `Retry-After` 退避时长（整数秒，夹紧在 `[1, 3600]`）。
+ * 0、负数、已过期 HTTP-date、NaN 或非支持格式一律返回 `undefined`，绝不透传原始字符串。
+ * @param {unknown} failure 失败对象或错误实例。
+ * @param {number} [nowMs=Date.now()] 当前毫秒时间戳（用于解析 HTTP-date）。
+ * @returns {number|undefined} 夹紧后的整数退避秒数。
+ */
+export function retryAfterSecondsOf(failure, nowMs = Date.now()) {
+  const nodes = collectFailureNodes(failure)
+  if (nodes.length === 0) return undefined
+  const baseNowMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now()
+
+  // ① 显式秒字段优先。
+  for (const node of nodes) {
+    for (const key of ['retryAfterSeconds', 'retry_after_seconds']) {
+      const sec = parsePositiveFiniteNumber(node[key])
+      if (sec !== undefined) return clampRetryAfterSeconds(sec)
+    }
+  }
+
+  // ② 显式毫秒字段。
+  for (const node of nodes) {
+    for (const key of ['retryAfterMs', 'retry_after_ms']) {
+      const ms = parsePositiveFiniteNumber(node[key])
+      if (ms !== undefined) return clampRetryAfterSeconds(ms / 1000)
+    }
+  }
+
+  // ③ 通用字段（支持数字秒、'15s'、'1500ms'、标准 HTTP-date）。
+  for (const node of nodes) {
+    for (const key of ['retryAfter', 'retry_after', 'retryDelay']) {
+      const parsed = parseRetryAfterValue(node[key], baseNowMs)
+      if (parsed !== undefined) return parsed
+    }
+  }
+
+  // ④ HTTP 响应头中的 retry-after（兼容 Headers.get 与普通对象大小写键）。
+  for (const node of nodes) {
+    const fromHeader = readRetryAfterHeader(node.headers, baseNowMs)
+    if (fromHeader !== undefined) return fromHeader
+  }
+
+  return undefined
+}
+
 /**
  * 判断一次失败是否属于客户端/鉴权 4xx 错误（含无数字状态码但 `failure.message` 含 unauthorized/forbidden 等生产形状）。
  * 429 限流不在此列（允许重试与换路）。
@@ -285,8 +436,11 @@ export function classifyFailure(input = {}) {
   // ④' 无数字状态码时先拦住明确客户端/鉴权错误（如 `{message:'unauthorized'}`、`{code:'FORBIDDEN'}`），绝不误判为可换路。
   if (CLIENT_ERROR_MARKERS.test(fullHint)) return FAILURE_KIND.UNKNOWN
 
-  // ⑤ 稳定错误码/原因里的明确线索（此时状态码没说清楚，才看稳定标记）。
-  if (RATE_LIMIT_MARKERS.test(haystack)) return FAILURE_KIND.RATE_LIMITED
+  // ⑤ 稳定错误码/原因里的明确线索（此时状态码没说清楚，才看稳定标记）；
+  //    消息文本只匹配不含裸数字 429 的明确限流协议短语，守住防误判边界。
+  if (RATE_LIMIT_MARKERS.test(haystack) || RATE_LIMIT_MESSAGE_MARKERS.test(failureMsg)) {
+    return FAILURE_KIND.RATE_LIMITED
+  }
   if (SERVER_ERROR_MARKERS.test(haystack)) return FAILURE_KIND.SERVER_ERROR
   if (TIMEOUT_MARKERS.test(haystack)) return FAILURE_KIND.TIMEOUT
 
@@ -312,6 +466,77 @@ export function failureText(kind, lang = 'zh') {
   const text = table[kind]
   if (typeof text === 'string') return text
   return table[FAILURE_KIND.UNKNOWN]
+}
+
+/**
+ * 结合退避秒数与未闭合思考链等纯元数据，生成带可操作提示的失败文案（绝不含思考链原文）。
+ * @param {string} kind 失败类别。
+ * @param {object} [details={}] 纯结构化元数据（retryAfterSeconds / unclosedThinking 等）。
+ * @param {string} [lang='zh'] 语言。
+ * @returns {string} 用户可见文案。
+ */
+export function formatFailureText(kind, details = {}, lang = 'zh') {
+  const info = details !== null && typeof details === 'object' ? details : {}
+  if (kind === FAILURE_KIND.TRUNCATED_OUTPUT && info.unclosedThinking === true) {
+    return lang === 'en'
+      ? 'The advisor reached the output limit before closing its thinking block and produced no visible text; no advice was given this turn (consider lowering reasoningEffort or checking maxOutputTokens).'
+      : '顾问在思考链未闭合前达到输出上限，未产出可见正文，本轮没有给出意见（建议适当降低 reasoningEffort 或检查 maxOutputTokens）。'
+  }
+  const base = failureText(kind, lang)
+  if (kind === FAILURE_KIND.RATE_LIMITED
+    && Number.isInteger(info.retryAfterSeconds)
+    && info.retryAfterSeconds > 0) {
+    const s = info.retryAfterSeconds
+    return lang === 'en'
+      ? `${base} (retry in ~${s}s or switch advisor route)`
+      : `${base}（建议约 ${s} 秒后重试或切换顾问路由）`
+  }
+  return base
+}
+
+/**
+ * 统一生成「上游返回空正文（`empty_output`）」的排查文案（仅暴露计数与布尔线索，绝不含原文）。
+ * 无任何思考链或输出 token 线索时返回 `undefined`，交由调用方按常规 `unparsable_output` 兜底。
+ * @param {object|undefined} response 上游调用响应对象。
+ * @param {object|undefined} usage 用量对象。
+ * @param {string} [lang='zh'] 语言。
+ * @returns {string|undefined} 可执行排查提示或 undefined。
+ */
+export function formatEmptyOutputFailureText(response, usage, lang = 'zh') {
+  const res = response !== null && typeof response === 'object' ? response : {}
+  const effectiveUsage = (usage !== null && typeof usage === 'object')
+    ? usage
+    : (res.usage !== null && typeof res.usage === 'object' ? res.usage : undefined)
+  const reasoningChars = Number.isInteger(res.reasoningChars) && res.reasoningChars > 0
+    ? res.reasoningChars : 0
+  const reasoningTokens = Number.isInteger(effectiveUsage?.reasoningTokens) && effectiveUsage.reasoningTokens > 0
+    ? effectiveUsage.reasoningTokens : 0
+  const outputTokens = Number.isInteger(effectiveUsage?.outputTokens) && effectiveUsage.outputTokens > 0
+    ? effectiveUsage.outputTokens : 0
+  const unclosedThinking = res.unclosedThinking === true
+  const reasoningObserved = res.reasoningObserved === true
+
+  if (!unclosedThinking && !reasoningObserved && reasoningTokens === 0 && outputTokens === 0) {
+    return undefined
+  }
+
+  if (lang === 'en') {
+    const clues = []
+    if (outputTokens > 0) clues.push(`consumed ${outputTokens} output tokens`)
+    if (reasoningTokens > 0) clues.push(`${reasoningTokens} reasoning tokens`)
+    if (reasoningChars > 0) clues.push(`observed ${reasoningChars} thinking chars`)
+    if (unclosedThinking) clues.push('thinking block was unclosed')
+    const lead = clues.length > 0 ? `upstream ${clues.join(', ')} ` : 'upstream emitted only reasoning output '
+    return `${failureText(FAILURE_KIND.UNPARSABLE_OUTPUT, 'en')} (${lead}without visible text; output may have been spent on thinking — retry or lower reasoningEffort)`
+  }
+
+  const clues = []
+  if (outputTokens > 0) clues.push(`上游消耗了 ${outputTokens} 个输出 token`)
+  if (reasoningTokens > 0) clues.push(`含 ${reasoningTokens} 个思考 token`)
+  if (reasoningChars > 0) clues.push(`观测到 ${reasoningChars} 字符思考输出`)
+  if (unclosedThinking) clues.push('思考链未闭合')
+  const lead = clues.length > 0 ? `${clues.join('，')}，但` : '上游仅产出思考内容，'
+  return `${failureText(FAILURE_KIND.UNPARSABLE_OUTPUT, 'zh')}（${lead}未返回可见正文，可能全耗在思考链中；可重试或适当降低 reasoningEffort）`
 }
 
 /**

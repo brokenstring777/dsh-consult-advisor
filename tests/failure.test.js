@@ -11,9 +11,12 @@ import {
   describeFailure,
   failureCode,
   failureText,
+  formatEmptyOutputFailureText,
+  formatFailureText,
   httpStatusOf,
   isClientErrorFailure,
   isFallbackEligible,
+  retryAfterSecondsOf,
 } from '../src/failure.js'
 import { requestAdvisor } from '../src/advisor-client.js'
 import { buildResult, renderResult } from '../src/result.js'
@@ -683,4 +686,47 @@ test('P0-07 实测回归：仅在 message 开头携带 HTTP 状态码的 SDK 错
   assert.equal(res.status, 'unavailable')
   assert.equal(res.failureKind, FAILURE_KIND.SERVER_ERROR)
   assert.equal(seen, 1)
+})
+
+test('C3 回归：无数字 429 的限流消息分类、Retry-After 提取与格式化文案', () => {
+  assert.equal(
+    classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: 'Too Many Requests' } }),
+    FAILURE_KIND.RATE_LIMITED,
+  )
+  assert.equal(
+    classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: 'quota exhausted' } }),
+    FAILURE_KIND.RATE_LIMITED,
+  )
+  assert.equal(
+    classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: 'RESOURCE_EXHAUSTED' } }),
+    FAILURE_KIND.RATE_LIMITED,
+  )
+  // 401/403/400 与裸数字 429 绝不误判为限流
+  assert.equal(
+    classifyFailure({ status: 'unavailable', reason: 'provider_error', httpStatus: 403, failure: { message: 'rate limit exceeded' } }),
+    FAILURE_KIND.UNKNOWN,
+  )
+  assert.equal(
+    classifyFailure({ status: 'unavailable', reason: 'provider_error', failure: { message: 'error in line 429' } }),
+    FAILURE_KIND.UNKNOWN,
+  )
+
+  assert.equal(retryAfterSecondsOf({ headers: { 'retry-after': '15s' } }), 15)
+  assert.equal(retryAfterSecondsOf({ retryAfterMs: 1200 }), 2)
+  assert.equal(retryAfterSecondsOf({ retryAfterSeconds: 9999 }), 3600)
+  assert.equal(retryAfterSecondsOf({ retryAfterSeconds: 0 }), undefined)
+
+  assert.equal(
+    formatFailureText(FAILURE_KIND.RATE_LIMITED, { retryAfterSeconds: 15 }),
+    `${failureText(FAILURE_KIND.RATE_LIMITED)}（建议约 15 秒后重试或切换顾问路由）`,
+  )
+  assert.match(
+    formatFailureText(FAILURE_KIND.TRUNCATED_OUTPUT, { unclosedThinking: true }),
+    /思考链未闭合前达到输出上限/,
+  )
+  assert.match(
+    formatEmptyOutputFailureText({ reasoningObserved: true, reasoningChars: 240 }, { outputTokens: 120 }),
+    /120.*240.*思考链|reasoningEffort/,
+  )
+  assert.equal(formatEmptyOutputFailureText({}, {}), undefined)
 })

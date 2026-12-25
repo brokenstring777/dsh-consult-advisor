@@ -136,15 +136,35 @@ export async function probeAdvisorRoute(ctx, options = {}) {
     const durationMs = Date.now() - startedAt
     const rawCode = response.code ?? response.failure?.code
     const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : undefined
-    const httpStatus = Number.isInteger(response.failure?.status) ? response.failure.status : undefined
+    const httpStatus = Number.isInteger(response.httpStatus)
+      ? response.httpStatus
+      : (Number.isInteger(response.failure?.status) ? response.failure.status : undefined)
+    const retryAfterSeconds = Number.isInteger(response.retryAfterSeconds) && response.retryAfterSeconds > 0
+      ? response.retryAfterSeconds
+      : undefined
+    const reasoningMeta = {
+      ...(response.reasoningObserved ? { reasoningObserved: true } : {}),
+      ...(response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+      ...(response.unclosedThinking ? { unclosedThinking: true } : {}),
+    }
     if (response.status === 'ok' && response.incompleteOutput !== true) {
       const replyPreview = String(response.text ?? '').trim().replace(/\s+/g, ' ').slice(0, 80)
+      if (replyPreview === '') {
+        return {
+          ok: false,
+          status: 'invalid_output',
+          route,
+          durationMs,
+          reason: response.reasoningObserved ? 'empty_output_after_reasoning' : 'empty_probe_output',
+          ...reasoningMeta,
+        }
+      }
       return {
         ok: true,
         status: 'ok',
         route,
         durationMs,
-        replyPreview: replyPreview || 'OK',
+        replyPreview,
       }
     }
     if (response.status === 'ok' && response.incompleteOutput === true) {
@@ -156,6 +176,8 @@ export async function probeAdvisorRoute(ctx, options = {}) {
         reason: response.outputIncompleteReason ?? 'incomplete_probe_output',
         ...(code === undefined ? {} : { code }),
         ...(httpStatus === undefined ? {} : { httpStatus }),
+        ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+        ...reasoningMeta,
       }
     }
     return {
@@ -166,6 +188,8 @@ export async function probeAdvisorRoute(ctx, options = {}) {
       reason: response.reason ?? 'probe_failed',
       ...(code === undefined ? {} : { code }),
       ...(httpStatus === undefined ? {} : { httpStatus }),
+      ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+      ...reasoningMeta,
     }
   } catch {
     return {

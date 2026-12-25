@@ -10,12 +10,71 @@ import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context
 import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { IMAGE_REVIEW_RULE, NO_IMAGE_REVIEW_RULE, buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
-import { classifyFailure, failureText, httpStatusOf, parseHttpStatus } from './failure.js'
+import { classifyFailure, formatFailureText, httpStatusOf, parseHttpStatus, retryAfterSecondsOf } from './failure.js'
 import { isSameModel } from './config.js'
 import { isPhaseTimeout } from './runtime.js'
 
 /** 单次响应最多收集的字符数。 */
 const MAX_COLLECTED_CHARS = 65536
+
+/** 仅匹配正文开头的前导 `<think>` / `<thinking>` 开标签（大小写不敏感，允许空白）。 */
+const LEADING_THINK_OPEN_RE = /^\s*<(think|thinking)\s*>/i
+
+/**
+ * 仅剥离正文开头的一个或多个 `<think>...</think>` / `<thinking>...</thinking>` 思考块，
+ * 绝不误伤正文中间或 Markdown 代码块内举例出现的标签。
+ * 未闭合开头块会清空可见正文并标记 `unclosedThinking: true`，防止半截思考链当正文交付。
+ * @param {string} rawText 上游聚合的原始文本。
+ * @returns {{
+ *   text: string,
+ *   inlineReasoningChars: number,
+ *   inlineThinkingStripped: boolean,
+ *   unclosedThinking: boolean,
+ * }} 剥离结果（不含任何思考链原文）。
+ */
+export function stripLeadingInlineThinking(rawText) {
+  const input = typeof rawText === 'string' ? rawText : ''
+  let remaining = input
+  let inlineReasoningChars = 0
+  let inlineThinkingStripped = false
+
+  while (true) {
+    const openMatch = LEADING_THINK_OPEN_RE.exec(remaining)
+    if (!openMatch) break
+    inlineThinkingStripped = true
+    const tagName = openMatch[1].toLowerCase()
+    const afterOpen = remaining.slice(openMatch[0].length)
+    const closeRe = tagName === 'thinking' ? /<\/thinking\s*>/i : /<\/think\s*>/i
+    const closeMatch = closeRe.exec(afterOpen)
+    if (!closeMatch) {
+      inlineReasoningChars += afterOpen.length
+      return {
+        text: '',
+        inlineReasoningChars,
+        inlineThinkingStripped: true,
+        unclosedThinking: true,
+      }
+    }
+    inlineReasoningChars += closeMatch.index
+    remaining = afterOpen.slice(closeMatch.index + closeMatch[0].length)
+  }
+
+  if (!inlineThinkingStripped) {
+    return {
+      text: input,
+      inlineReasoningChars: 0,
+      inlineThinkingStripped: false,
+      unclosedThinking: false,
+    }
+  }
+
+  return {
+    text: remaining.replace(/^\s+/, ''),
+    inlineReasoningChars,
+    inlineThinkingStripped: true,
+    unclosedThinking: false,
+  }
+}
 
 // Adapters whose auxiliary path may re-dispatch below prepared.stream and whose
 // native tool isolation is unattested. Config decides the contract explicitly,
@@ -117,6 +176,7 @@ function buildThrownFailure(error) {
     ?? (error !== null && typeof error === 'object'
       ? failureHttpStatus(error.error) ?? failureHttpStatus(error.cause)
       : undefined)
+  const retryAfterSeconds = retryAfterSecondsOf(error)
   const rawMessage = error !== null && typeof error === 'object'
     ? (typeof error.message === 'string' && error.message.trim() !== ''
       ? error.message
@@ -132,7 +192,7 @@ function buildThrownFailure(error) {
       ...(httpStatus === undefined ? {} : { status: httpStatus }),
     }
     : undefined
-  return { code, httpStatus, failure }
+  return { code, httpStatus, failure, retryAfterSeconds }
 }
 
 /**
@@ -261,10 +321,22 @@ function decorateFailure(result) {
     httpStatus: failureHttpStatus(result.failure) ?? parseHttpStatus(result.httpStatus),
     failure: result.failure,
   })
+  const retryAfterSeconds = (Number.isInteger(result.retryAfterSeconds)
+    && result.retryAfterSeconds > 0
+    && result.retryAfterSeconds <= 3600)
+    ? result.retryAfterSeconds
+    : retryAfterSecondsOf(result.failure)
   return {
     ...result,
+    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     failureKind: kind,
-    failureText: failureText(kind),
+    failureText: formatFailureText(kind, {
+      retryAfterSeconds,
+      unclosedThinking: result.unclosedThinking,
+      reasoningObserved: result.reasoningObserved,
+      reasoningChars: result.reasoningChars,
+      usage: result.usage,
+    }),
   }
 }
 
@@ -371,6 +443,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       reason: thrown.code === undefined ? 'route_unavailable' : `route_unavailable:${thrown.code}`,
       ...thrown.code === undefined ? {} : { code: thrown.code },
       ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: thrown.retryAfterSeconds },
       ...thrown.failure === undefined ? {} : { failure: thrown.failure },
     }
   }
@@ -437,6 +510,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       reason: 'dispatch_failed',
       ...thrown.code === undefined ? {} : { code: thrown.code },
       ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: thrown.retryAfterSeconds },
       ...thrown.failure === undefined ? {} : { failure: thrown.failure },
     }
   }
@@ -445,6 +519,9 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
     ? request.maxCollectedChars
     : MAX_COLLECTED_CHARS
   const byIndex = new Map()
+  const reasoningDeltaIndices = new Set()
+  let sawReasoning = false
+  let streamReasoningChars = 0
   let usage
   let finish
   let sawToolCall = false
@@ -456,6 +533,22 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
     for await (const chunk of stream) {
       activity?.onEvent(chunk)
       request.renewReservation?.(reservationHandle)
+      // 结构化思考流只记计数与布尔标记，绝不拼入正文，也不挤占正文 collected 收集上限。
+      if (chunk.type === 'reasoning-delta' || chunk.type === 'thinking-delta') {
+        sawReasoning = true
+        const delta = typeof chunk.text === 'string'
+          ? chunk.text
+          : (typeof chunk.delta === 'string' ? chunk.delta : '')
+        if (delta.length > 0) {
+          streamReasoningChars += delta.length
+          reasoningDeltaIndices.add(chunk.index)
+        }
+        continue
+      }
+      if (chunk.type === 'block-start' && (chunk.block?.type === 'reasoning' || chunk.block?.type === 'thinking')) {
+        sawReasoning = true
+        continue
+      }
       // 所有文本块共享上限；已有增量的块不再重复收录整块终值。
       if (chunk.type === 'text-delta' || (chunk.type === 'block-end'
         && chunk.block?.type === 'text' && !byIndex.has(chunk.index))) {
@@ -473,7 +566,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         collected += delta.length
         continue
       }
-      if (chunk.type === 'tool-call-start' || chunk.type === 'tool-call-delta'
+      if (chunk.type === 'tool-call' || chunk.type === 'tool-call-start' || chunk.type === 'tool-call-delta'
         || (chunk.type === 'block-start' && chunk.block?.type === 'tool-call')) {
         sawToolCall = true
         streamAbort.abort('advisor_emitted_tool_call')
@@ -485,6 +578,15 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
           sawToolCall = true
           streamAbort.abort('advisor_emitted_tool_call')
           break
+        }
+        if (block?.type === 'reasoning' || block?.type === 'thinking') {
+          sawReasoning = true
+          if (!reasoningDeltaIndices.has(chunk.index)) {
+            const reasoningText = typeof block.text === 'string'
+              ? block.text
+              : (typeof block.thinking === 'string' ? block.thinking : '')
+            if (reasoningText.length > 0) streamReasoningChars += reasoningText.length
+          }
         }
         continue
       }
@@ -501,10 +603,22 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
   } catch (error) {
     // 已派发的调用被取消时，用量照记：请求确实发出去了，token 确实花了。
     if (signal.aborted) {
+      const rawAborted = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
+      const abortedStrip = stripLeadingInlineThinking(rawAborted)
+      const abortedReasoningChars = streamReasoningChars + abortedStrip.inlineReasoningChars
+      const abortedReasoningObserved = sawReasoning
+        || abortedStrip.inlineThinkingStripped
+        || (Number.isInteger(usage?.reasoningTokens) && usage.reasoningTokens > 0)
       return {
         status: abortStatus(signal),
         generationIntegrity: 'aborted',
         collectionIntegrity: collected > 0 ? 'partial' : 'empty',
+        ...(abortedReasoningObserved ? {
+          reasoningObserved: true,
+          ...(abortedReasoningChars > 0 ? { reasoningChars: abortedReasoningChars } : {}),
+          ...(abortedStrip.inlineThinkingStripped ? { inlineThinkingStripped: true } : {}),
+          ...(abortedStrip.unclosedThinking ? { unclosedThinking: true } : {}),
+        } : {}),
         ...usage === undefined ? {} : { usage },
       }
     }
@@ -516,17 +630,33 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
     detachCallerAbort()
   }
 
+  const rawText = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
+  const stripped = stripLeadingInlineThinking(rawText)
+  const text = stripped.text
+  const hasText = text.trim().length > 0
+  const reasoningChars = streamReasoningChars + stripped.inlineReasoningChars
+  const reasoningObserved = sawReasoning
+    || stripped.inlineThinkingStripped
+    || (Number.isInteger(usage?.reasoningTokens) && usage.reasoningTokens > 0)
+  const reasoningMeta = reasoningObserved
+    ? {
+      reasoningObserved: true,
+      ...(reasoningChars > 0 ? { reasoningChars } : {}),
+      ...(stripped.inlineThinkingStripped ? { inlineThinkingStripped: true } : {}),
+      ...(stripped.unclosedThinking ? { unclosedThinking: true } : {}),
+    }
+    : {}
+
   if (signal.aborted) {
     return {
       status: abortStatus(signal),
       generationIntegrity: 'aborted',
       collectionIntegrity: collected > 0 ? 'partial' : 'empty',
+      ...reasoningMeta,
       ...usage === undefined ? {} : { usage },
     }
   }
   const observation = observer?.snapshot()
-  const text = [...byIndex.entries()].sort((a, b) => a[0] - b[0]).map(entry => entry[1]).join('')
-  const hasText = text.trim().length > 0
 
   if (streamError !== undefined) {
     // 只要将保留已收正文以 status='ok' 交付，单次派发观测契约必须按完成态校验（要求 attempts >= 1），
@@ -537,6 +667,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         ...violation,
         generationIntegrity: 'invalid',
         collectionIntegrity: hasText ? 'partial' : 'empty',
+        ...reasoningMeta,
       }
     }
     const thrown = buildThrownFailure(streamError)
@@ -553,7 +684,9 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
         ...thrown.code === undefined ? {} : { code: thrown.code },
         ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+        ...thrown.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: thrown.retryAfterSeconds },
         ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+        ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
         ...observation === undefined ? {} : { observation },
       }
@@ -566,7 +699,9 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       ...thrown.code === undefined ? {} : { code: thrown.code },
       ...thrown.httpStatus === undefined ? {} : { httpStatus: thrown.httpStatus },
+      ...thrown.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: thrown.retryAfterSeconds },
       ...thrown.failure === undefined ? {} : { failure: thrown.failure },
+      ...reasoningMeta,
     }
   }
 
@@ -586,6 +721,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       ...violation,
       generationIntegrity: 'invalid',
       collectionIntegrity: overflow ? 'truncated' : (hasText ? 'partial' : 'empty'),
+      ...reasoningMeta,
     }
   }
 
@@ -595,6 +731,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       reason: 'advisor_emitted_tool_call',
       generationIntegrity: 'invalid',
       collectionIntegrity: hasText ? 'partial' : 'empty',
+      ...reasoningMeta,
     }
   }
   if (limit && !usable) {
@@ -607,6 +744,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       collectedChars: collected,
       maxCollectedChars,
       ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...reasoningMeta,
       ...usage === undefined ? {} : { usage },
     }
   }
@@ -622,6 +760,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         collectedChars: collected,
         maxCollectedChars,
         ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
         ...observation === undefined ? {} : { observation },
       }
@@ -632,6 +771,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       generationIntegrity: 'unknown',
       collectionIntegrity: 'empty',
       ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...reasoningMeta,
       ...usage === undefined ? {} : { usage },
     }
   }
@@ -641,10 +781,12 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       status,
       generationIntegrity: 'aborted',
       collectionIntegrity: hasText ? 'partial' : 'empty',
+      ...reasoningMeta,
       ...usage === undefined ? {} : { usage },
     }
   }
   if (finish?.kind === 'error') {
+    const finishRetryAfterSeconds = retryAfterSecondsOf(finish.failure) ?? retryAfterSecondsOf(finish)
     if (hasText) {
       return {
         status: 'ok',
@@ -656,9 +798,11 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         collectedChars: collected,
         maxCollectedChars,
         ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
         ...finish.failure === undefined ? {} : { failure: finish.failure },
         ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
+        ...finishRetryAfterSeconds === undefined ? {} : { retryAfterSeconds: finishRetryAfterSeconds },
         ...observation === undefined ? {} : { observation },
       }
     }
@@ -668,9 +812,11 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       generationIntegrity: 'error',
       collectionIntegrity: 'empty',
       ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...reasoningMeta,
       ...usage === undefined ? {} : { usage },
       ...finish.failure === undefined ? {} : { failure: finish.failure },
       ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
+      ...finishRetryAfterSeconds === undefined ? {} : { retryAfterSeconds: finishRetryAfterSeconds },
       ...observation === undefined ? {} : { observation },
     }
   }
@@ -686,6 +832,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         collectedChars: collected,
         maxCollectedChars,
         ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+        ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
         ...observation === undefined ? {} : { observation },
       }
@@ -696,6 +843,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       generationIntegrity: 'unknown',
       collectionIntegrity: 'empty',
       ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      ...reasoningMeta,
       ...usage === undefined ? {} : { usage },
     }
   }
@@ -713,6 +861,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       collectedChars: collected,
       maxCollectedChars,
     } : {}),
+    ...reasoningMeta,
     ...usage === undefined ? {} : { usage },
     ...observation === undefined ? {} : { observation },
   }
