@@ -1751,7 +1751,7 @@ export function createRuntime(options = {}) {
           // 多批各块只计费用，时机与提醒跟进按逻辑会诊计一次。跨轮迟到的结果不认领本轮提醒。
           const sameTurn = entry.turn === undefined || entry.turn === state.turn
           const sameTask = entry.humanGeneration === undefined || entry.humanGeneration === state.humanGeneration
-          if (!physicalOnly && sameTurn && sameTask && dispatched && effectiveChannel === 'tool'
+          if (!physicalOnly && entry.skipStuckAttribution !== true && sameTurn && sameTask && dispatched && effectiveChannel === 'tool'
             && (entry.strategy === undefined || entry.strategy === 'breakthrough')) {
             const event = pendingStuckDispatchEvent(state) ?? markStuckDispatchForCall(state)
             if (event) event.usableAdvice = outcome === 'advice' || outcome === 'partial'
@@ -1774,7 +1774,7 @@ export function createRuntime(options = {}) {
               channel: entry.channel ?? effectiveChannel,
             }
           }
-          if (!physicalOnly && dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
+          if (!physicalOnly && entry.skipStuckAttribution !== true && dispatched && entry.status === 'ok' && effectiveChannel === 'tool') {
             state.lastConsultHumanGeneration = state.humanGeneration ?? 0
           }
         }

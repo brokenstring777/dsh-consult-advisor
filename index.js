@@ -23,6 +23,7 @@ import {
   normalizeConfig,
   resolvePresetId,
 } from './src/config.js'
+import { createAdvisorAsk } from './src/advisor-ask.js'
 import { createAdvisorCommand } from './src/advisor-command.js'
 import { createAdvisorState, createAuditState } from './src/advisor-state.js'
 import {
@@ -577,7 +578,13 @@ export function apply(ctx, rawConfig) {
     }
   }
 
-  // `/advisor`：与设置页同一个全局开关（对齐 MiniMax），另支持会话级换模型与 `/advisor test` 测活。
+  // `/advisor`：与设置页同一个全局开关（对齐 MiniMax），另支持会话级换模型、`/advisor test` 测活与 `/advisor ask` 单次临时路由会诊。
+  const askOnce = createAdvisorAsk({
+    ctx,
+    readConfig: sessionId => effectiveConfig(sessionId),
+    readConfigProblems: () => current().problems,
+    runtime,
+  })
   const disposeCommand = ctx.commands.register(
     createAdvisorCommand({
       readConfig: () => current().config,
@@ -658,6 +665,7 @@ export function apply(ctx, rawConfig) {
         sessionId: input.sessionId,
         mode: input.mode,
       }),
+      askOnce,
     }),
   )
 
