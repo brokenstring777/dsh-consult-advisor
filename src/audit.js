@@ -573,7 +573,7 @@ export function createAuditHook(deps) {
      * 结案：写终态、挂可见行、记决策日志（单回合严格至多执行一次，杜绝双重终态）。
      * @param {string} terminal 终态原因码。
      * @param {string} reason 用户可见说明。
-     * @param {{status?: string, failureKind?: string, durationMs?: number, payloadBytes?: number,
+     * @param {{status?: string, failureKind?: string, failureCode?: string, durationMs?: number, payloadBytes?: number,
      *   usage?: object, route?: string, advice?: string, visible?: boolean, kind?: string,
      *   notice?: object, id?: string, dispatched?: boolean}} [extra] 记账要素。
      */
@@ -599,6 +599,7 @@ export function createAuditHook(deps) {
         auditOutcome: effectiveTerminal,
         route: extra.route ?? route,
         ...extra.failureKind === undefined ? {} : { failureKind: extra.failureKind },
+        ...extra.failureCode === undefined ? {} : { failureCode: extra.failureCode },
         ...extra.durationMs === undefined ? {} : { durationMs: extra.durationMs },
         ...extra.payloadBytes === undefined ? {} : { payloadBytes: extra.payloadBytes },
         ...extra.usage === undefined ? {} : { usage: extra.usage },
@@ -921,6 +922,7 @@ export function createAuditHook(deps) {
           status: response.status,
           reason: response.reason,
           failureKind: response.failureKind,
+          ...(response.failureCode === undefined ? {} : { code: response.failureCode }),
           httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
           ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
           ...(response.reasoningObserved === true ? {
@@ -937,6 +939,7 @@ export function createAuditHook(deps) {
           {
             status: response.status,
             failureKind: response.failureKind,
+            failureCode: response.failureCode,
             durationMs,
             payloadBytes,
             route: effectiveRoute,

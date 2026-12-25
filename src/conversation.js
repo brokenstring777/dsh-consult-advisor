@@ -30,7 +30,8 @@ export const DEFAULT_MAX_SESSION_EVENTS = 2_000
 
 /**
  * 图片块字段白名单快照：只保留允许转发的最小字段集，剥离 `attachment.path`/`name`、`alt`、`exif`、`url` 等
- * 未脱敏且确认卡不可见的附带元数据。
+ * 未脱敏且确认卡不可见的附带元数据。`attachment.width`/`height` 仅保留正安全整数：
+ * DSH 0.3.0-rc.5 起宿主会校验图片宽高为正整数（#61），缺失/非法宽高会被拒绝。
  * @param {unknown} block 原始图片块。
  * @returns {object|null} 白名单快照；非图片块返回 null。
  */
@@ -47,6 +48,12 @@ export function sanitizeImageBlock(block) {
       att.bytes = block.attachment.bytes
     }
     if (typeof block.attachment.mediaType === 'string') att.mediaType = block.attachment.mediaType
+    if (typeof block.attachment.width === 'number' && Number.isSafeInteger(block.attachment.width) && block.attachment.width > 0) {
+      att.width = block.attachment.width
+    }
+    if (typeof block.attachment.height === 'number' && Number.isSafeInteger(block.attachment.height) && block.attachment.height > 0) {
+      att.height = block.attachment.height
+    }
     if (Object.keys(att).length > 0) out.attachment = att
   }
   return out

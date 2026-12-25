@@ -478,6 +478,91 @@ test('交付前审阅：顾问调用失败时 fail-open，回合照常关闭，�
   assert.ok(text.startsWith('<advisor-review>'), '提示应声明「不是用户的话」')
 })
 
+test('Issue #61：final-review 失败路径把 failureCode 写入 decision 记录与诊断，且不泄漏 failure.message', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-fr-61-'))
+  const logPath = join(dir, 'decisions.jsonl')
+  const diagPath = join(dir, 'diag.log')
+  const prevDiag = process.env.CONSULT_ADVISOR_DIAG
+  const prevDiagFile = process.env.CONSULT_ADVISOR_DIAG_FILE
+  process.env.CONSULT_ADVISOR_DIAG = '1'
+  process.env.CONSULT_ADVISOR_DIAG_FILE = diagPath
+  try {
+    const secretMessage = 'Image request width must be a positive integer. /Users/secret/key=sk-123'
+    const ctx = {
+      calls: [],
+      get: () => undefined,
+      llm: {
+        async prepareCall() {
+          return {
+            config: {},
+            stream() {
+              return (async function* () {
+                yield {
+                  type: 'finish',
+                  reason: { kind: 'error', failure: { code: 'INVALID_ATTACHMENT_REF', message: secretMessage } },
+                }
+              })()
+            },
+          }
+        },
+      },
+      logger: { info() {}, warn() {}, error() {} },
+    }
+    const insights = createInsights({
+      readConfig: () => ({ decisionLogEnabled: true, decisionLogPath: logPath }),
+      now: () => 1_700_000_000_000,
+    })
+    const runtime = createRuntime({ insights })
+    const appended = []
+    const session = {
+      id: 's-fail-61',
+      header: { delegationDepth: 0, isSeeded: false },
+      append(type, data, opts) { appended.push({ type, data, opts }); return { seq: appended.length } },
+    }
+    const agent = makeAgent(session)
+    runtime.recordSessionEvent(session, userMessage('Fix the parser'), 100)
+    runtime.recordSessionEvent(session, toolCall('read'), 100)
+
+    const hook = createFinalReviewHook({
+      ctx,
+      readConfig: () => CONFIG,
+      routeOf: () => ({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }),
+      runtime,
+    })
+    await hook({ agent, turn: 1, signal: new AbortController().signal })
+
+    const rawLog = readFileSync(logPath, 'utf8')
+    const decisions = rawLog.trim().split('\n').map(line => JSON.parse(line))
+      .filter(record => record.kind === 'decision')
+    assert.equal(decisions.length, 1)
+    assert.equal(decisions[0].failureKind, 'unknown')
+    assert.equal(decisions[0].failureCode, 'INVALID_ATTACHMENT_REF')
+    for (const leak of [secretMessage, '/Users/secret', 'sk-123', 'width must be a positive integer']) {
+      assert.ok(!rawLog.includes(leak), `decision 日志不得包含 failure.message 片段：${leak}`)
+    }
+
+    const rawDiag = readFileSync(diagPath, 'utf8')
+    const failedLine = rawDiag.split('\n').find(line => line.includes('final-review:failed'))
+    assert.ok(failedLine, '应写 final-review:failed 诊断')
+    assert.ok(failedLine.includes('"code":"INVALID_ATTACHMENT_REF"'), `诊断应带 failureCode 短码：${failedLine}`)
+    for (const leak of [secretMessage, '/Users/secret', 'sk-123']) {
+      assert.ok(!rawDiag.includes(leak), `诊断日志不得包含 failure.message 片段：${leak}`)
+    }
+
+    const noticeText = appended.at(-1).data.content[0].text
+    assert.ok(noticeText.includes('code=INVALID_ATTACHMENT_REF'), '用户失败提示应含短码')
+    for (const leak of [secretMessage, '/Users/secret', 'sk-123']) {
+      assert.ok(!noticeText.includes(leak), `失败提示不得包含 failure.message 片段：${leak}`)
+    }
+  } finally {
+    if (prevDiag === undefined) delete process.env.CONSULT_ADVISOR_DIAG
+    else process.env.CONSULT_ADVISOR_DIAG = prevDiag
+    if (prevDiagFile === undefined) delete process.env.CONSULT_ADVISOR_DIAG_FILE
+    else process.env.CONSULT_ADVISOR_DIAG_FILE = prevDiagFile
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('会话重建：<advisor-review> 建议与普通巡检 notice 分开命名，且 notice 摘要语言无关', () => {
   const reviewMessage = buildFinalReviewMessage({ advice: 'Check X', route: 'custom-gpt/gpt-6.2-sol' })
   assert.equal(reviewMessage.source.kind, 'plugin:consult-advisor')

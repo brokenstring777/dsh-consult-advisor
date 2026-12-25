@@ -491,7 +491,23 @@ export function formatFailureText(kind, details = {}, lang = 'zh') {
       ? `${base} (retry in ~${s}s or switch advisor route)`
       : `${base}（建议约 ${s} 秒后重试或切换顾问路由）`
   }
+  if (kind === FAILURE_KIND.UNKNOWN) {
+    const code = sanitizeFailureCode(info.failureCode)
+    if (code !== undefined) {
+      return lang === 'en' ? `${base} (code=${code})` : `${base}（code=${code}）`
+    }
+  }
   return base
+}
+
+/**
+ * 白名单化失败短码：只接受 1–64 位机器码（字母/数字/下划线/连字符），其余一律丢弃。
+ * 严禁把 `failure.message` 等自由正文当作短码透传（防回显密钥、本机路径或请求片段）。
+ * @param {unknown} value 原始短码。
+ * @returns {string|undefined} 合法机器码或 undefined。
+ */
+export function sanitizeFailureCode(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : undefined
 }
 
 /**

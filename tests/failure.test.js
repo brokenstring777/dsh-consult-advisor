@@ -17,6 +17,7 @@ import {
   isClientErrorFailure,
   isFallbackEligible,
   retryAfterSecondsOf,
+  sanitizeFailureCode,
 } from '../src/failure.js'
 import { requestAdvisor } from '../src/advisor-client.js'
 import { buildResult, renderResult } from '../src/result.js'
@@ -468,6 +469,94 @@ test('决策日志：失败类别进 decision 记录（固定枚举，不含上�
     const decision = read().find(entry => entry.kind === 'decision')
     assert.ok(decision, '应有 decision 记录')
     assert.equal(decision.failureKind, FAILURE_KIND.RATE_LIMITED)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Issue #61：sanitizeFailureCode 只接受严格机器码，formatFailureText 仅对 unknown 附加合法短码', () => {
+  for (const code of ['INVALID_ATTACHMENT_REF', 'A', 'a-b_c9', 'X'.repeat(64)]) {
+    assert.equal(sanitizeFailureCode(code), code)
+  }
+  for (const bad of [undefined, null, '', 'X'.repeat(65), 'HAS SPACE', 'line\nbreak', '/Users/secret/key', 'code=1', '中文', 42, {}, ['A']]) {
+    assert.equal(sanitizeFailureCode(bad), undefined, `非法短码应被丢弃：${String(bad)}`)
+  }
+  const baseZh = failureText(FAILURE_KIND.UNKNOWN)
+  const baseEn = failureText(FAILURE_KIND.UNKNOWN, 'en')
+  assert.equal(formatFailureText(FAILURE_KIND.UNKNOWN), baseZh, '未传短码时文案与原先逐字一致')
+  assert.equal(formatFailureText(FAILURE_KIND.UNKNOWN, { failureCode: 'bad code /Users/secret' }), baseZh, '非法短码不改变文案')
+  assert.equal(
+    formatFailureText(FAILURE_KIND.UNKNOWN, { failureCode: 'INVALID_ATTACHMENT_REF' }),
+    `${baseZh}（code=INVALID_ATTACHMENT_REF）`,
+  )
+  assert.equal(
+    formatFailureText(FAILURE_KIND.UNKNOWN, { failureCode: 'INVALID_ATTACHMENT_REF' }, 'en'),
+    `${baseEn} (code=INVALID_ATTACHMENT_REF)`,
+  )
+  // 非 unknown 类别不附短码，避免既有文案回归。
+  assert.equal(
+    formatFailureText(FAILURE_KIND.SERVER_ERROR, { failureCode: 'INVALID_ATTACHMENT_REF' }),
+    failureText(FAILURE_KIND.SERVER_ERROR),
+  )
+})
+
+test('Issue #61：advisor-client 在 provider_error/unknown 下透传 failureCode，绝不回显 failure.message', async () => {
+  const secretMessage = 'Image request width must be a positive integer. /Users/secret/key=sk-123'
+  const ctx = ctxWithStreams([[{
+    type: 'finish',
+    reason: { kind: 'error', failure: { code: 'INVALID_ATTACHMENT_REF', message: secretMessage } },
+  }]])
+  const result = await requestAdvisor(ctx, { ...BASE_REQUEST })
+  assert.equal(result.status, 'unavailable')
+  assert.equal(result.reason, 'provider_error')
+  assert.equal(result.failureKind, 'unknown')
+  assert.equal(result.failureCode, 'INVALID_ATTACHMENT_REF')
+  assert.ok(result.failureText.includes('code=INVALID_ATTACHMENT_REF'))
+  for (const leak of [secretMessage, '/Users/secret', 'sk-123', 'width must be a positive integer']) {
+    assert.ok(!result.failureText.includes(leak), `failureText 不得回显 failure.message 片段：${leak}`)
+  }
+
+  // 非法 code（含空格/路径）不挂 failureCode，也不附到文案。
+  const badCtx = ctxWithStreams([[{
+    type: 'finish',
+    reason: { kind: 'error', failure: { code: 'not a code /Users/secret/key=sk-123', message: secretMessage } },
+  }]])
+  const bad = await requestAdvisor(badCtx, { ...BASE_REQUEST })
+  assert.equal(bad.failureKind, 'unknown')
+  assert.equal(Object.prototype.hasOwnProperty.call(bad, 'failureCode'), false)
+  assert.ok(!bad.failureText.includes('code='))
+  assert.ok(!bad.failureText.includes('sk-123'))
+  assert.ok(!bad.failureText.includes('/Users/secret'))
+})
+
+test('Issue #61：runtime.recordAdvisorCall → insights → decision-log 保留合法 failureCode，拒绝自由文本', () => {
+  const { insights, file, read, dir } = insightsWithTempLog()
+  try {
+    const runtime = createRuntime({ insights })
+    const base = {
+      status: 'provider_error',
+      route: 'custom-gpt/gpt-6.2-sol',
+      channel: CHANNEL.TOOL,
+      failureKind: FAILURE_KIND.UNKNOWN,
+    }
+    runtime.recordAdvisorCall('s1', { ...base, failureCode: 'INVALID_ATTACHMENT_REF' })
+    runtime.recordAdvisorCall('s1', { ...base, failureCode: 'ATTEMPT_CODE_1', physicalOnly: true })
+    const badCodes = ['HAS SPACE', '/Users/secret/key=sk-123', 'line\nbreak', 'tab\tcode', 'X'.repeat(65), '']
+    for (const failureCode of badCodes) {
+      runtime.recordAdvisorCall('s1', { ...base, failureCode })
+    }
+    const records = read().filter(record => record.kind === 'decision')
+    assert.equal(records.length, 2 + badCodes.length)
+    assert.equal(records[0].failureCode, 'INVALID_ATTACHMENT_REF')
+    assert.equal(records[1].failureCode, 'ATTEMPT_CODE_1')
+    assert.equal(records[1].outcome, 'physical_attempt', 'recordPhysicalAttempt 同样透传 failureCode')
+    for (const record of records.slice(2)) {
+      assert.equal(record.failureCode, undefined, '非法 failureCode 不得落盘')
+    }
+    const raw = readFileSync(file, 'utf8')
+    for (const leak of ['HAS SPACE', '/Users/secret', 'sk-123', 'tab', 'line']) {
+      assert.ok(!raw.includes(leak), `decisions.jsonl 不得包含非法短码内容：${leak}`)
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

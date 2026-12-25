@@ -20,7 +20,7 @@ import {
   readSessionSnapshot,
   summarizeConversation,
 } from '../src/outbound.js'
-import { buildConversation, splitBlocks } from '../src/conversation.js'
+import { buildConversation, sanitizeImageBlock, splitBlocks } from '../src/conversation.js'
 import { buildProactiveNoticeMessage } from '../src/proactive.js'
 import { buildAdvisorPolicy } from '../src/policy.js'
 import { CONFIRM_QUESTION_ID, EDIT_KEEP_LABEL, EDIT_QUESTION_ID, requestConsent } from '../src/consent.js'
@@ -570,6 +570,88 @@ test('安全审查回归 #11：图片块字段白名单快照剥离 attachment.p
   }])
   const gated = applyImageLimits([rawBlock], { enabled: true, maxImages: 4, maxBytes: 1_000_000 })
   assert.deepEqual(gated.images, split.images)
+})
+
+test('Issue #61：图片块白名单保留合法正整数 attachment.width/height，继续剥离敏感元数据', () => {
+  const rawBlock = {
+    type: 'image',
+    data: 'AAAA',
+    mediaType: 'image/png',
+    alt: 'patient Alice 13800138000',
+    exif: { GPSLatitude: '31.23', Author: 'Alice' },
+    url: 'file:///Users/Alice/secret.png',
+    caption: 'confidential',
+    attachment: {
+      attachmentId: 'att-1',
+      bytes: 1234,
+      mediaType: 'image/png',
+      width: 1920,
+      height: 1080,
+      path: 'C:\\Users\\Alice\\Desktop\\secret.png',
+      name: 'alice-medical-report.png',
+    },
+  }
+  const expected = {
+    type: 'image',
+    data: 'AAAA',
+    mediaType: 'image/png',
+    attachment: {
+      attachmentId: 'att-1',
+      bytes: 1234,
+      mediaType: 'image/png',
+      width: 1920,
+      height: 1080,
+    },
+  }
+  assert.deepEqual(sanitizeImageBlock(rawBlock), expected, 'sanitizeImageBlock 保留正整数宽高')
+  assert.deepEqual(splitBlocks([rawBlock]).images, [expected], 'splitBlocks 保留正整数宽高')
+  assert.deepEqual(
+    applyImageLimits([rawBlock], { enabled: true, maxImages: 4, maxBytes: 1_000_000 }).images,
+    [expected],
+    'applyImageLimits 保留正整数宽高',
+  )
+  // 白名单快照的精确 deepEqual 已覆盖剥离；这里再明确断言敏感字段与值都不存在。
+  const serialized = JSON.stringify(splitBlocks([rawBlock]).images)
+  for (const forbidden of ['"path"', '"name"', '"alt"', '"exif"', '"url"', '"caption"', 'alice-medical-report', 'patient Alice', 'GPSLatitude', 'file:///', 'confidential']) {
+    assert.ok(!serialized.includes(forbidden), `不应保留敏感元数据 ${forbidden}`)
+  }
+})
+
+test('Issue #61：非正数、小数、NaN、Infinity、非安全整数与字符串宽高一律被丢弃', () => {
+  const badCases = [
+    [0, 1080],
+    [-1920, 1080],
+    [1920, 0],
+    [1920, -1080],
+    [1920.5, 1080],
+    [1920, 1080.5],
+    [Number.NaN, 1080],
+    [1920, Number.NaN],
+    [Number.POSITIVE_INFINITY, 1080],
+    [1920, Number.NEGATIVE_INFINITY],
+    [Number.MAX_SAFE_INTEGER + 1, 1080],
+    ['1920', 1080],
+    [1920, '1080'],
+    [null, undefined],
+  ]
+  for (const [width, height] of badCases) {
+    const rawBlock = { type: 'image', data: 'AAAA', attachment: { attachmentId: 'att-1', width, height } }
+    const expectedAttachment = { attachmentId: 'att-1' }
+    if (typeof width === 'number' && Number.isSafeInteger(width) && width > 0) expectedAttachment.width = width
+    if (typeof height === 'number' && Number.isSafeInteger(height) && height > 0) expectedAttachment.height = height
+    const expected = { type: 'image', data: 'AAAA', attachment: expectedAttachment }
+    assert.deepEqual(sanitizeImageBlock(rawBlock), expected, `非法宽高应被丢弃：width=${String(width)} height=${String(height)}`)
+    assert.deepEqual(splitBlocks([rawBlock]).images, [expected])
+    assert.deepEqual(
+      applyImageLimits([rawBlock], { enabled: true, maxImages: 4, maxBytes: 1_000_000 }).images,
+      [expected],
+    )
+  }
+  // 只保留合法的一边，非法的另一边仍丢弃。
+  const mixed = { type: 'image', attachment: { width: 640, height: -1 } }
+  assert.deepEqual(sanitizeImageBlock(mixed).attachment, { width: 640 })
+  const mixed2 = { type: 'image', attachment: { width: '640', height: 480 } }
+  assert.deepEqual(sanitizeImageBlock(mixed2).attachment, { height: 480 })
 })
 
 test('安全审查回归 #19：巡检注入复用 buildReviewAdviceText 结构（声明在前 + <advice> 包裹）', () => {
