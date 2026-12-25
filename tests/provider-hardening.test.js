@@ -523,7 +523,6 @@ test('多通道（tool / final-review / proactive / audit）：仅思考无正�
       pilotPreset: '',
       confirmBeforeSend: false,
       finalReview: true,
-      routeContract: 'allow-unverified',
       strategy: 'breakthrough',
       reviewEverySteps: 1,
     }).config
@@ -685,7 +684,6 @@ test('诊断日志（route_failure）：记录 retryAfterSeconds 与 reasoning �
       model: ROUTE.model,
       pilotPreset: '',
       confirmBeforeSend: false,
-      routeContract: 'allow-unverified',
     }).config
 
     // 1) 429 带 Retry-After 写入 route_failure

@@ -32,7 +32,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 
-import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
+import { lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import {
   AUDIT_OUTPUT_CONTRACT,
@@ -649,10 +649,6 @@ export function createAuditHook(deps) {
       }
       if (!matchesMainModel(mainModel, config, advisorState?.get?.(sessionId))) {
         return finish('out_of_scope', 'the main model is out of the advisor scope.')
-      }
-      const blockReason = advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)
-      if (blockReason) {
-        return finish('route_blocked', `the advisor route is blocked by the route contract (${blockReason}).`)
       }
       if (config.auditFamilyPolicy === 'require_verified_different') {
         // 本机拿不到谱系证明：不能假装完成了跨谱系复核，也不能悄悄降级成同谱系。

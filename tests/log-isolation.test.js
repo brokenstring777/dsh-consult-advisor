@@ -143,7 +143,7 @@ test('评测宿主脚本统一注入临时 decisionLogPath overlay，断言不�
   const evalDir = resolve(here, '../evaluation')
   const scripts = [
     'arms.mjs', 'eval-v3.mjs', 'probe-final-review.mjs', 'probe-proactive-fallback.mjs',
-    'probe-route-contract.mjs', 'probe-route-failover.mjs', 'probe-route.mjs',
+    'probe-route.mjs',
   ]
   for (const script of scripts) {
     const source = readFileSync(join(evalDir, script), 'utf8')

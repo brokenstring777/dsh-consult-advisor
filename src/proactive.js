@@ -10,7 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 
-import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
+import { lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateReservationTokens } from './budget.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
@@ -174,10 +174,6 @@ export function createProactivePreStep(deps) {
 
     const routeInfo = routeOf(sessionId)
     const route = `${routeInfo.provider}/${routeInfo.model}`
-    if (advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)) {
-      return decision
-    }
-
     // 进入巡检后立即清零步数计数：即使本次超时或上游失败，也不会在后续每一步死循环重试。
     runtime.resetProactiveSteps(agent.session, false)
     if (typeof sessionId === 'string') inFlightSessions.add(sessionId)

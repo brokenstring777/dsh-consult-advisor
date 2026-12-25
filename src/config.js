@@ -76,18 +76,6 @@ export const DEFAULTS = Object.freeze({
   // phase / focus 阶段契约：false 兼容旧调用并记录 legacy_default；true 严格拦截缺失项（零外发、不计额度）。
   strictPhaseContract: false,
   requireOwnerSource: true,
-  // Adapter contract for the single-dispatch guarantee. Default refuses adapters
-  // known to re-dispatch below prepared.stream (antigravity); relax only after
-  // verifying that specific adapter end-to-end.
-  routeContract: 'single-dispatch',
-  // 顾问调用要用的传输（只对 antigravity 有意义）：
-  //   ''    不干预，适配器用自己的默认（acp，且失败会自动换 cli → 两次派发）
-  //   'cli' 按调用传 agyTransport:'cli'，结构性去掉 ACP→CLI 自动换路
-  // single-dispatch 契约下 antigravity 必须填 'cli'，否则整轮零确认零派发。
-  routeTransport: '',
-  // 按调用传 agySandbox:true（agy --sandbox，终端受限）。纵深防御，默认关闭：
-  // 契约靠 route-observer 的事后观测强制，不靠沙箱。
-  routeSandbox: false,
   // 交付前收尾审阅：回合收尾时由**宿主**确定性地请顾问复核一次（上游 0.8.5 final review）。
   // 有建议则把建议交回主模型重写回复；顾问说 NO_CONCERNS 或调用失败则回合照常关闭。
   // 与「主模型主动调工具」互为补充：模型不主动问时，这条路径保证顾问仍然看过。
@@ -146,8 +134,8 @@ export const DEFAULTS = Object.freeze({
 /**
  * O6 公开配置面：只有这里列出的键是用户可理解的活跃配置。
  *
- * `DEFAULTS` 共 61 个键：27 个活跃配置 + 34 个历史兼容键；
- * 活跃配置里主区 16 项、高级 8 项、部署 3 项仅维护者文档说明。
+ * `DEFAULTS` 共 58 个键：25 个活跃配置 + 33 个历史兼容键；
+ * 活跃配置里主区 16 项、高级 8 项、部署 1 项仅维护者文档说明。
  * 桌面设置页当前只保留四项全局高级配置，其余日常开关在顾问胶囊按对话设置。
  */
 export const CONFIG_GROUPS = Object.freeze({
@@ -162,10 +150,10 @@ export const CONFIG_GROUPS = Object.freeze({
     'contextStrategy', 'maxOutboundImages', 'maxOutboundImageBytes',
     'budgetMaxTokensPerSession', 'budgetMaxTokensPerDay',
   ]),
-  deployment: Object.freeze(['pilotPreset', 'routeTransport', 'routeSandbox']),
+  deployment: Object.freeze(['pilotPreset']),
 })
 
-/** 27 个活跃配置键（主区 16 + 高级 8 + 仅文档部署 3）；其余 34 键为历史兼容。 */
+/** 25 个活跃配置键（主区 16 + 高级 8 + 仅文档部署 1）；其余 33 键为历史兼容。 */
 export const ACTIVE_CONFIG_KEYS = Object.freeze([
   ...CONFIG_GROUPS.main, ...CONFIG_GROUPS.advanced, ...CONFIG_GROUPS.deployment,
 ])
@@ -340,9 +328,6 @@ export function normalizeConfig(raw) {
   config.contextStrategyExplicit = rawContextStrategy === 'economy' || rawContextStrategy === 'smart' || rawContextStrategy === 'complete'
   config.contextStrategy = config.contextStrategyExplicit ? rawContextStrategy : DEFAULTS.contextStrategy
   config.reviewProfile = read('reviewProfile', DEFAULTS.reviewProfile) === 'security' ? 'security' : 'general'
-  config.routeContract = read('routeContract', DEFAULTS.routeContract) === 'allow-unverified' ? 'allow-unverified' : 'single-dispatch'
-  config.routeTransport = read('routeTransport', DEFAULTS.routeTransport) === 'cli' ? 'cli' : ''
-  config.routeSandbox = read('routeSandbox', DEFAULTS.routeSandbox) === true
 
   // pilotPreset 为空串表示不按 preset 筛选：没有 agent preset 的部署
   // （例如 SDK profile）里所有原生顶层会话都在范围内。
@@ -375,7 +360,8 @@ export function normalizeConfig(raw) {
   config.breakthroughMaxPerTurn = positiveInt(read('breakthroughMaxPerTurn', DEFAULTS.breakthroughMaxPerTurn), DEFAULTS.breakthroughMaxPerTurn)
   config.strictPhaseContract = bool(read('strictPhaseContract', DEFAULTS.strictPhaseContract), DEFAULTS.strictPhaseContract)
   // 已移除的旧键（multiBatchEnabled / maxBatchesPerReview / maxChunkRetries / refineEnabled /
-  // refineThreshold / maxRefinements / maxInputTokens / auditDepth / auditTemplate）在归一化时静默忽略：
+  // refineThreshold / maxRefinements / maxInputTokens / auditDepth / auditTemplate /
+  // routeContract / routeTransport / routeSandbox）在归一化时静默忽略：
   // 不读入、不报错、不产生行为，也不出现在归一化结果中。
   config.finalReview = read('finalReview', DEFAULTS.finalReview) === true
   config.finalReviewTimeoutMs = positiveInt(read('finalReviewTimeoutMs', DEFAULTS.finalReviewTimeoutMs), DEFAULTS.finalReviewTimeoutMs)

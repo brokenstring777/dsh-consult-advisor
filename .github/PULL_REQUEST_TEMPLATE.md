@@ -23,7 +23,7 @@
 如果改动触及以下几处，请说明你验证过什么：
 - 外发管线 `src/outbound.js`（脱敏 / 凭据策略）
 - 对话重建 `src/conversation.js`（工具参数、compact 裁剪）
-- 路由契约观测 `src/route-observer.js`（单次派发、零原生工具）
+- 顾问无工具调用边界 `src/advisor-client.js`（`tools: []` 与工具调用硬拦截）
 - 系统提示的 `order`（10300，影响前缀缓存）
 -->
 

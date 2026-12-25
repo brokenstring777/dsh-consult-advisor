@@ -408,7 +408,6 @@ test('未开启顾问时改高级项零派发，且保留新对话预填默认�
     pilotPreset: 'pilot',
     provider: 'antigravity',
     model: 'gemini-4-neon',
-    routeTransport: 'cli',
     finalReview: true,
     confirmBeforeSend: true,
     redactBeforeSend: true,

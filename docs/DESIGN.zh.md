@@ -78,7 +78,6 @@
 | `src/advisor-client.js` / `src/failure.js` | 独立路由单次派发、有界消费、失败类别收敛与多模态降级重试（降级路由 `fallbackRoute` 已于 0.15.0 移除） |
 | `src/advisor-state.js` | 会话级模型覆盖表（`/advisor provider/model`）与 audit 登记状态机（标记 / 认领 / 交付 / 撤销） |
 | `src/advisor-command.js` | `/advisor` 斜杠命令（含 `test`、`audit` 与会话级轻量统计展示） |
-| `src/route-observer.js` | `antigravity` 单次派发 / 零原生工具契约观测 |
 | `src/consent.js` | 外发确认预览与哈希防篡改 |
 | `src/result.js` | 工具输出 JSON Schema 与结果渲染 |
 | `src/runtime.js` / `src/usage.js` / `src/main-usage.js` / `src/diag.js` | 并发控制、每轮额度、统计与用量归一化、主模型四桶折叠、在途活动追踪与诊断落盘 |
@@ -100,15 +99,15 @@
 | `proactive` 定时巡检 | 完整支持 | 仅限 DSH 原生 `agent/pre-step` | 视主模型而定 |
 | 收尾复核（`finalReview`，初答可能已显示） | 完整支持 | 仅限 DSH 原生 `agent/turn-stopping` | 视主模型而定 |
 | 脱敏、凭据拦截、确认预览 | 完整支持 | 完整支持 | 完整支持 |
-| 顾问侧单次派发强约束 | `antigravity` + `cli` | `antigravity` + `cli` | 需 `allow-unverified` 或确认适配器单次派发 |
+| 顾问侧无工具调用边界 | 标准无工具 LLM 路由 | 标准无工具 LLM 路由 | 标准无工具 LLM 路由（第三方 CLI 桥接的沙箱与重试由其自身负责） |
 
 ---
 
-## 隐私边界与固定路由契约
+## 隐私边界与顾问调用边界
 
 - 顾问收到的是**本轮及历史有界对话上下文**（含工具调用参数、工具结果与未 offload 图片，转录部分受 `maxConversationBytes` 转录字节预算裁剪，`compact` 模式下压缩早期只读输出）。默认开启 `redactBeforeSend: true` 与 `secretPolicy: 'mask'`，敏感场景可切 `secretPolicy: 'block'` 与 `confirmBeforeSend: true`；显式独立复核（`/advisor audit`）始终强制整包预览确认。
 - 预算闸门（含已真实派发的失败调用与已知 token，不含未派发早退）与并发预占均为**单进程范围**，多进程/多客户端并发共享上限尚未实现；预占 TTL 与请求超时对齐并在流式传输中按事件续期。
-- `antigravity` 路由的固定路由契约保持 `routeTransport: 'cli'` + `agyOnEvent` 观测；**范围决定（2026-12-06）继续生效**：不再为第三方适配器内部重试追加自研约束。
+- 顾问侧默认走标准无工具 LLM 路由（`tools: []`，并对 `tool-call` 流事件或 `finish.kind === 'tool-calls'` 做硬拦截）；第三方 CLI 桥接插件（如 `dsh-agy-link`）的传输、沙箱与内部重试由其自身负责，本插件不再注入私有观测、传输或沙箱参数。
 
 ---
 

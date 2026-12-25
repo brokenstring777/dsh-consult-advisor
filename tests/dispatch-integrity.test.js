@@ -68,7 +68,6 @@ async function run(channel, opts = {}) {
       return { config: { ...route, ...opts.resolved }, async *stream(request) {
         sent.push(request)
         if (opts.thrown && sent.length === 1) throw opts.thrown
-        for (let i = 0; i < opts.attempts; i++) request.agyOnEvent({ kind: 'init' })
         if (opts.failure && sent.length === 1) {
           yield { type: 'finish', reason: { kind: 'error', failure: opts.failure } }
           return
@@ -559,7 +558,7 @@ function covered({ runtime, session }, channel) {
   return channel === 'tool' ? work.advisorSawAllWork : work.sinceReview === 0
 }
 
-const strict = { provider: 'antigravity', routeTransport: 'cli', routeContract: 'single-dispatch' }
+const strict = { provider: 'antigravity' }
 test('B2 部分建议仍占用成功额度；同时显示输入、输出与缺图原因', async () => {
   const { runtime, result } = await run('tool', {
     reply: 'NO_CONCERNS', finish: 'max-tokens', edit: 'a'.repeat(2048), image: image(),
@@ -636,41 +635,34 @@ test('B1 流抛出带图片错误码的 401 时不去图重发', async () => {
   assert.equal(sent.length, 1)
 })
 for (const end of ['stop', 'max-tokens', 'overflow']) {
-  for (const attempts of [0, 1, 2]) {
-    for (const reply of ['NO_CONCERNS', '[nit] minor', '[blocker] missing test']) {
-      test(`B2 ${end} × ${attempts} × ${reply}`, async () => {
-        const opts = { config: strict, attempts, reply, finish: end, overflow: end === 'overflow' }
-        const tool = await run('tool', opts)
-        if (attempts !== 1) {
-          assert.equal(tool.result.reason, attempts === 0 ? 'route_unobserved' : 'route_redispatched')
-          assert.equal(tool.result.advice, undefined)
-        } else {
-          assert.equal(tool.result.status, 'ok')
-          assert.equal(tool.result.partial === true, end !== 'stop')
+  for (const reply of ['NO_CONCERNS', '[nit] minor', '[blocker] missing test']) {
+    test(`B2 ${end} × ${reply}`, async () => {
+      const opts = { config: strict, reply, finish: end, overflow: end === 'overflow' }
+      const tool = await run('tool', opts)
+      assert.equal(tool.result.status, 'ok')
+      assert.equal(tool.result.partial === true, end !== 'stop')
+      const complete = end === 'stop'
+      assert.equal(covered(tool, 'tool'), complete)
+      for (const channel of ['proactive', 'final']) {
+        const review = await run(channel, opts)
+        assert.equal(covered(review, channel), complete)
+        const expected = reply === 'NO_CONCERNS' ? 'no_concerns' : reply.startsWith('[nit]') ? 'gated' : 'advice'
+        assert.equal(review.records[0].outcome, complete ? expected : 'partial')
+        if (!complete) {
+          const text = review.notices[0].content[0].text
+          assert.match(review.notices[0].source.summary, /partial/i)
+          assert.match(text, /partial/i)
+          if (reply === 'NO_CONCERNS') {
+            assert.doesNotMatch(text, /NO_CONCERNS/)
+            if (channel === 'final') {
+              assert.equal(review.injected.length, 0)
+              assert.equal(review.appended.length, 1)
+              assert.equal(review.appended[0].source.outcome, 'partial')
+            }
+          } else assert.ok(text.includes(reply))
         }
-        const complete = attempts === 1 && end === 'stop'
-        assert.equal(covered(tool, 'tool'), complete)
-        for (const channel of ['proactive', 'final']) {
-          const review = await run(channel, opts)
-          assert.equal(covered(review, channel), complete)
-          const expected = reply === 'NO_CONCERNS' ? 'no_concerns' : reply.startsWith('[nit]') ? 'gated' : 'advice'
-          assert.equal(review.records[0].outcome, complete ? expected : attempts === 1 ? 'partial' : 'failed')
-          if (attempts === 1 && !complete) {
-            const text = review.notices[0].content[0].text
-            assert.match(review.notices[0].source.summary, /partial/i)
-            assert.match(text, /partial/i)
-            if (reply === 'NO_CONCERNS') {
-              assert.doesNotMatch(text, /NO_CONCERNS/)
-              if (channel === 'final') {
-                assert.equal(review.injected.length, 0)
-                assert.equal(review.appended.length, 1)
-                assert.equal(review.appended[0].source.outcome, 'partial')
-              }
-            } else assert.ok(text.includes(reply))
-          }
-        }
-      })
-    }
+      }
+    })
   }
 }
 
@@ -689,7 +681,7 @@ for (const channel of channels) {
     ['insufficient_evidence', { reply: '证据不足，缺少测试输出。' }],
     ['local_clip', { reply: '[nit] ' + '字'.repeat(12000) }],
     ['collection_limit', { blocks: true }],
-    ['max_tokens', { config: { ...strict, routeContract: 'allow-unverified' }, attempts: 0, finish: 'max-tokens' }],
+    ['max_tokens', { config: { ...strict }, finish: 'max-tokens' }],
   ]) {
     const detail = options.failure ? ' 重发' : options.image?.offloaded ? ' 卸载' : options.userText ? ' 原文' : options.config?.privacyTier ? ' 摘要档' : ''
     test(`B2 ${channel}: ${reason}${detail} 不记完整覆盖`, async () => {

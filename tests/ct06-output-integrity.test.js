@@ -218,7 +218,6 @@ test('CT-06 P0-1: tool 通道与审阅通道对错误带正文/无终态带正�
     provider: 'custom-claude',
     model: 'claude-opus-5-5',
     confirmBeforeSend: false,
-    routeContract: 'allow-unverified',
   })
   const observeTurn = () => ({
     turn: 1,
@@ -353,7 +352,6 @@ test('CT-06 P1-3 新口径: 未配置/思考/audit 均不下发 maxTokens；旧�
     reasoningEffort: 'high',
     maxOutputTokens: 2048,
     confirmBeforeSend: false,
-    routeContract: 'allow-unverified',
   }
   const legacyCfg = normalized(legacyRaw)
   const rLegacy = resolveEffectiveMaxOutputTokensWithMeta({ config: legacyCfg, routeCapacity: thinkingCap, reasoningEffort: 'high', channel: 'tool' })
@@ -521,7 +519,7 @@ test('CT-06 P1-4: 宿主修剪后保留恢复引用且不被二次修剪，runti
 })
 
 // ============================================================================
-// P2-5 · 最小诊断字段与隐私白名单 + 排除项（外部桥接未观测）
+// P2-5 · 最小诊断字段与隐私白名单（含历史 bridgeInputVisibility 兼容读取）
 // ============================================================================
 
 test('CT-06 P2-5: 最小诊断字段全链路串通，无法观测显式标 unknown，白名单拒绝正文/凭据/工具参数', () => {
@@ -539,7 +537,7 @@ test('CT-06 P2-5: 最小诊断字段全链路串通，无法观测显式标 unkn
   assert.equal(diag.collectionIntegrity, 'complete')
   assert.equal(diag.localDelivery, 'complete')
   assert.equal(diag.hostVisibility, 'unknown')
-  assert.equal(diag.bridgeInputVisibility, 'unobserved', 'antigravity 外部桥接输入阶段应显式标为 unobserved')
+  assert.equal(diag.bridgeInputVisibility, 'not_applicable', '非空 provider 的插件外输入阶段应记为 not_applicable')
   assert.deepEqual(diag.partialReasons, [])
   assert.equal(diag.maxOutputTokens, 16384)
   assert.equal(diag.maxOutputTokensSource, 'legacy_persisted_2048')
@@ -567,7 +565,9 @@ test('CT-06 P2-5: 最小诊断字段全链路串通，无法观测显式标 unkn
   assert.equal(sanitized.outputDiagnostics.credentialField, undefined)
   assert.equal(sanitized.outputDiagnostics.toolArgs, undefined)
   assert.equal(sanitized.outputDiagnostics.maxOutputTokens, 16384)
-  assert.equal(sanitized.outputDiagnostics.bridgeInputVisibility, 'unobserved')
+  assert.equal(sanitized.outputDiagnostics.bridgeInputVisibility, 'not_applicable')
+  const legacyDiag = sanitizeLogEntry({ kind: 'decision', id: 'd-legacy', outputDiagnostics: { ...diag, bridgeInputVisibility: 'unobserved' } }, Date.now())
+  assert.equal(legacyDiag.outputDiagnostics.bridgeInputVisibility, 'unobserved', '历史日志中的 unobserved 枚举仍可反序列化')
 
   // OUTPUT_SCHEMA 支持 decisionId 与 outputTruncation.bodyBytesAfterClip / markerBytes / maxOutputTokensSource
   assert.ok(OUTPUT_SCHEMA.properties.decisionId)
@@ -606,70 +606,6 @@ test('CT-06 补充闭环: /advisor status 显示旧版持久化 2048 来源与�
 // CT-06 独立审查报告 P1-1 ~ P1-7 与高价值 P2 回归用例
 // ============================================================================
 
-test('CT-06 审查 P1-1: antigravity 单次派发契约下，非正常终态带正文零观测必须报 route_unobserved 丢弃正文；空正文错误保留原错误码', async () => {
-  const streamsWithText = [
-    {
-      name: 'finish error + text',
-      factory: async function* () {
-        yield { type: 'text-delta', index: 0, text: 'Unverified partial text before error.' }
-        yield { type: 'finish', reason: { kind: 'error', failure: { status: 502 } } }
-      },
-    },
-    {
-      name: 'streamError + text',
-      factory: async function* () {
-        yield { type: 'text-delta', index: 0, text: 'Unverified partial text before throw.' }
-        throw new Error('socket reset')
-      },
-    },
-    {
-      name: 'no_terminal_state + text',
-      factory: async function* () {
-        yield { type: 'text-delta', index: 0, text: 'Unverified partial text without finish.' }
-      },
-    },
-    {
-      name: 'unexpected_finish + text',
-      factory: async function* () {
-        yield { type: 'text-delta', index: 0, text: 'Unverified partial text with weird finish.' }
-        yield { type: 'finish', reason: { kind: 'weird' } }
-      },
-    },
-  ]
-
-  for (const tc of streamsWithText) {
-    const { ctx } = makeStreamCtx(() => tc.factory())
-    const res = await requestAdvisor(ctx, {
-      provider: 'antigravity',
-      model: 'claude-opus-5-5',
-      maxTokens: 4096,
-      payloadText: 'U1: check',
-      routeContract: 'single-dispatch',
-      routeTransport: 'cli',
-      signal: new AbortController().signal,
-    })
-    assert.equal(res.status, 'unavailable', `${tc.name}: 零观测带正文绝不可按 ok 放行`)
-    assert.equal(res.reason, 'route_unobserved', `${tc.name}: 必须报 route_unobserved`)
-    assert.equal(res.text, undefined, `${tc.name}: 违约时整份输出作废`)
-  }
-
-  // 空正文错误仍应保留原始 provider_error（不破坏既有单测契约）
-  const { ctx: emptyErrCtx } = makeStreamCtx(async function* () {
-    yield { type: 'finish', reason: { kind: 'error', failure: { status: 503 } } }
-  })
-  const emptyErrRes = await requestAdvisor(emptyErrCtx, {
-    provider: 'antigravity',
-    model: 'claude-opus-5-5',
-    maxTokens: 4096,
-    payloadText: 'U1: check',
-    routeContract: 'single-dispatch',
-    routeTransport: 'cli',
-    signal: new AbortController().signal,
-  })
-  assert.equal(emptyErrRes.status, 'unavailable')
-  assert.equal(emptyErrRes.reason, 'provider_error')
-})
-
 test('CT-06 审查 P1-2 & P1-6: audit 残缺交付必须显式告警不放行，且结构化正文超 maxResponseBytes 须裁剪并记账', async () => {
   const makeAuditEnv = (streamFactory, cfgOverrides = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'ct06-audit-p1-'))
@@ -678,7 +614,6 @@ test('CT-06 审查 P1-2 & P1-6: audit 残缺交付必须显式告警不放行，
       enabled: true,
       provider: 'custom-gpt',
       model: 'gpt-6.2-sol',
-      routeContract: 'allow-unverified',
       auditPolicy: 'explicit',
       auditFamilyPolicy: 'prefer_different',
       decisionLogEnabled: true,

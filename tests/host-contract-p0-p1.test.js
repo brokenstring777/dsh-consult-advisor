@@ -737,7 +737,7 @@ test('P2-4 全局 reasoningEffort 按 REASONING_EFFORT_LEVELS 枚举归一，非
   assert.equal(normalizeConfig({ reasoningEffort: 'off' }).config.reasoningEffort, 'off')
   assert.equal(normalizeConfig({ reasoningEffort: 'ultra' }).config.reasoningEffort, '')
   assert.equal(normalizeConfig({ reasoningEffort: 42 }).config.reasoningEffort, '')
-  assert.equal(Object.keys(DEFAULTS).length, 61, '61 键 DEFAULTS 集合不增删')
+  assert.equal(Object.keys(DEFAULTS).length, 58, '58 键 DEFAULTS 集合不增删')
 })
 
 test('P2-6 probeRoute：会话级自定义 effort 传给 configuredReasoningEffort 后不再误判 invalid_reasoning_effort', async () => {

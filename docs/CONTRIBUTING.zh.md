@@ -40,7 +40,7 @@ dsh plugin --profile desktop add "link:$PWD"
 3. **外发必须走 `src/outbound.js`**。脱敏（`redactBeforeSend`）与凭据策略（`secretPolicy`）在共享管线里执行，不要在别的模块里另抄一份。
 4. **UTF-8 截断必须 O(1)**。用 `src/redaction.js` 里的 `cutToBytes` / `cutToBytesKeepingEnds`，不要写逐字符 `slice` 循环。
 5. **系统提示挂在 `order: 10300`**（尾部），避免击穿主力模型的前缀缓存。
-6. **单次派发契约**。`antigravity` 路由下若观测到第二次真实 spawn 或顾问侧原生工具步骤，整份建议作废（见 `src/route-observer.js`）。
+6. **顾问侧无工具边界**。顾问侧默认走标准无工具 LLM 路由（`tools: []` 与工具调用硬拦截，`src/advisor-client.js`）；第三方 CLI 桥接插件的沙箱与重试由其自身负责。
 7. **`cordis.patch.yml` 保持纯 ASCII**，GBK locale 的 shell 不该把 YAML 引号吃掉。
 
 ## 提 PR 之前

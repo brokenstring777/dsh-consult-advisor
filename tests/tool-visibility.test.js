@@ -173,7 +173,6 @@ const BASE_CONFIG = {
   pilotPreset: 'pilot',
   provider: 'antigravity',
   model: 'gemini-4-hydrogen-medium',
-  routeTransport: 'cli',
 }
 
 async function activateSession(harness, agent, provider = BASE_CONFIG.provider, model = BASE_CONFIG.model) {
@@ -345,7 +344,6 @@ test('配置/开关/策略/会话覆盖变更与并发两会话隔离', async ()
     provider: ref('provider'),
     model: ref('model'),
     route: ref('route'),
-    routeTransport: 'cli',
   })
   try {
     await activateSession(harness, agentA)
@@ -616,7 +614,6 @@ test('工具执行入口二次资格复核：覆盖原 when 全部条件，任�
     pilotPreset: 'pilot',
     provider: 'antigravity',
     model: 'gemini-4-hydrogen-medium',
-    routeTransport: 'cli',
     confirmBeforeSend: false,
   }).config
 

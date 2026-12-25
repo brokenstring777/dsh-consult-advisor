@@ -143,6 +143,6 @@ test('冻结守卫：七个卡住阈值按 DEFAULTS 值与哈希锁定', () => {
   assert.equal(DEFAULTS.stuckTestFailuresThreshold, 2)
 })
 
-test('冻结守卫：配置项总数仍为 61（PR 3 移除 multiBatch/refinement/auditDepth 等 9 个废弃键，未新增配置项）', () => {
-  assert.equal(Object.keys(DEFAULTS).length, 61)
+test('冻结守卫：配置项总数为 58（移除废弃配置键后未新增配置项）', () => {
+  assert.equal(Object.keys(DEFAULTS).length, 58)
 })

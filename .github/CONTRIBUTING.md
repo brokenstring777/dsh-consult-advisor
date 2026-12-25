@@ -39,7 +39,7 @@ dsh plugin --profile desktop add "link:$PWD"
 3. **All outbound sends go through `src/outbound.js`**. Redaction (`redactBeforeSend`) and credential policy (`secretPolicy`) live in that shared pipeline; do not duplicate them elsewhere.
 4. **UTF-8 truncation must be O(1)**. Use `cutToBytes` / `cutToBytesKeepingEnds` from `src/redaction.js`; never write a per-character `slice` loop.
 5. **The system prompt uses `order: 10300`** (tail) to avoid breaking the main model's prefix cache.
-6. **Single-dispatch contract**. Under the `antigravity` route, if a second real spawn or a native tool step on the advisor side is observed, the whole advice is discarded (see `src/route-observer.js`).
+6. **Tool-free advisor boundary**. The advisor uses a standard tool-free LLM route by default (`tools: []` plus a hard tool-call guard in `src/advisor-client.js`); sandboxing and retries of third-party CLI bridge plugins are owned by those plugins.
 7. **`cordis.patch.yml` stays pure ASCII** so GBK-locale shells cannot corrupt YAML quotes.
 
 ## Before opening a PR

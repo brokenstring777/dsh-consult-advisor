@@ -251,8 +251,8 @@ test('状态零污染：成功与失败路径均零写入 advisorState / remembe
   assert.equal(afterDone.rev, 0)
 })
 
-test('前置校验：缺 agent/sessionId、非顶层子代理、同主模型、路由策略拦截、空对话、无 owner 消息', async () => {
-  const h = makeHarness({ configPatch: { routeContract: 'single-dispatch', routeTransport: '' } })
+test('前置校验：缺 agent/sessionId、非顶层子代理、同主模型、空对话、无 owner 消息', async () => {
+  const h = makeHarness()
 
   // 1) 无 agent / 无 sessionId
   assert.equal((await h.askOnce({ provider: 'p', model: 'm', focus: 'hi' })).kind, 'error')
@@ -275,12 +275,6 @@ test('前置校验：缺 agent/sessionId、非顶层子代理、同主模型、�
   const sameRes = await h.askOnce({ agent: sameAgent, provider: 'openai', model: 'o3-pro', focus: 'check' })
   assert.equal(sameRes.kind, 'error')
   assert.match(sameRes.text, /same_model_as_main/)
-
-  // 4) 路由策略检查（antigravity 在 single-dispatch 下要求 cli 传输）
-  const blockedRoute = await h.askOnce({ agent: makeAgent(), provider: 'antigravity', model: 'gemini-4-neon', focus: 'check' })
-  assert.equal(blockedRoute.kind, 'error')
-  assert.match(blockedRoute.text, /antigravity_requires_cli_transport/)
-  assert.equal(h.calls.streamed.length, 0, '前置拦截必须零派发')
 
   // 5) 空对话
   const hEmpty = makeHarness({ events: [] })

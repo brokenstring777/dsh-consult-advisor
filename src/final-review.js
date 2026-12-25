@@ -33,7 +33,7 @@
 
 import { randomUUID } from 'node:crypto'
 
-import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
+import { lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { buildOutputTruncation } from './advisor-protocol.js'
 import { estimateReservationTokens } from './budget.js'
 import { isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
@@ -405,7 +405,6 @@ export function createFinalReviewHook(deps) {
     }
 
     const route = `${routeInfo.provider}/${routeInfo.model}`
-    if (advisorRouteBlockReason(routeInfo.provider, config.routeContract, config.routeTransport)) return
     if (runtime.inFlight >= config.maxConcurrentPerProfile) return
 
     // 预算闸门：越线则本轮不审（回合照常关闭，不打扰主模型）。

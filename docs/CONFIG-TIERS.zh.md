@@ -1,20 +1,20 @@
 > 文档语言口径（D3）：**中文版为权威文档**；英文 README/DESIGN/PUBLISHING/ROADMAP 只保留简明概览并指向本中文文档，不再逐段双语同步。
 
-# 配置分档（0.15.0 · PR 3 清理后）
+# 配置分档（0.15.0 · 12 键清理后）
 
-> 0.15.0 PR 3 清理后配置分档：DEFAULTS 共 61 键（27 个活跃配置 + 34 个历史兼容键）。已移除 multiBatch 3 键（multiBatchEnabled/maxBatchesPerReview/maxChunkRetries）、refinement 3 键（refineEnabled/refineThreshold/maxRefinements）、maxInputTokens、auditDepth、auditTemplate 共 9 键；旧配置携带时静默忽略、不报错、不产生行为。confirmBeforeSend 新装默认 false（常规单包静默脱敏外发；/advisor audit 始终强制确认）。桌面设置页只显示四项全局高级配置（confirmBeforeSend/redactBeforeSend/privacyTier/decisionLogEnabled）；enabled/strategy/finalReview 已隐藏，由顾问胶囊、DSH Go 面板或 /advisor 按对话控制。
-> 61 项 = `src/config.js` 中 `DEFAULTS` 的全部键；机器可读来源见 [config-tiers.json](config-tiers.json)。
+> 0.15.0 配置分档：DEFAULTS 共 58 键（25 个活跃配置 + 33 个历史兼容键）。已移除 multiBatch 3 键（multiBatchEnabled/maxBatchesPerReview/maxChunkRetries）、refinement 3 键（refineEnabled/refineThreshold/maxRefinements）、maxInputTokens、auditDepth、auditTemplate，以及第三方路由契约 3 键（routeContract/routeTransport/routeSandbox）共 12 键；旧配置携带时静默忽略、不报错、不产生行为。confirmBeforeSend 新装默认 false（常规单包静默脱敏外发；/advisor audit 始终强制确认）。桌面设置页只显示四项全局高级配置（confirmBeforeSend/redactBeforeSend/privacyTier/decisionLogEnabled）；enabled/strategy/finalReview 已隐藏，由顾问胶囊、DSH Go 面板或 /advisor 按对话控制。
+> 58 项 = `src/config.js` 中 `DEFAULTS` 的全部键；机器可读来源见 [config-tiers.json](config-tiers.json)。
 
 ## 总览
 
 | 档位 | 数量 | 说明 |
 |---|---:|---|
 | 保留——有界面 / 明确场景 | 29 | 用户可通过桌面设置页四项全局高级配置、顾问胶囊 / DSH Go 面板（按对话）操作，或对应明确的高级使用场景；本轮不改行为（confirmBeforeSend 新装默认 false）。 |
-| 保留——内部边界 | 24 | 不面向普通用户，但承担超时、预算、隔离、轮转、单派发契约等运行边界；本轮保留。 |
+| 保留——内部边界 | 21 | 不面向普通用户，但承担超时、预算、隔离、轮转等运行边界；本轮保留。 |
 | 冻结成常量（仍接受旧键） | 0 | 值固定为常量，配置里写旧键仍可解析（不报错），但不改变行为；PR 3 清理后已无配置项：auditDepth/auditTemplate 旧键静默忽略，代码恒用 blind/general 常量。 |
 | 标弃用（仍读不删） | 8 | 旧覆盖上限三项（maxOutputTokens/maxConversationBytes/maxEvents，仍作为显式覆盖上限保留）与不产生提醒信号的 5 个卡住阈值；标弃用并从新配置引导中淡出，但归一化仍读取以兼容旧配置。 |
 | 冻结待定 | 0 | 无真实收益证据前保持默认关闭/冻结；PR 3 移除 multiBatch 后已无配置项，旧 multiBatch 三键静默忽略。 |
-| **合计** | **61** | 与 DEFAULTS 键数一致 |
+| **合计** | **58** | 与 DEFAULTS 键数一致 |
 
 ## 分档明细（折叠）
 
@@ -56,7 +56,7 @@
 </details>
 
 <details>
-<summary><b>保留——内部边界</b>（24 项）— 不面向普通用户，但承担超时、预算、隔离、轮转、单派发契约等运行边界；本轮保留。</summary>
+<summary><b>保留——内部边界</b>（21 项）— 不面向普通用户，但承担超时、预算、隔离、轮转等运行边界；本轮保留。</summary>
 
 | # | 配置键 | 默认值 | 理由 |
 |---:|---|---|---|
@@ -70,27 +70,24 @@
 | 37 | `breakthroughMaxPerTurn` | `2` | 疑难会诊模式单轮咨询上限的内部边界。 |
 | 38 | `strictPhaseContract` | `false` | phase/focus 阶段契约的兼容边界：false 兼容旧调用，true 严格拦截缺失项。 |
 | 39 | `requireOwnerSource` | `true` | 独立复核证据包要求来源归属校验的内部边界。 |
-| 40 | `routeContract` | `"single-dispatch"` | 单次派发契约的内部适配边界，默认拒绝已知会二次派发的适配器。 |
-| 41 | `routeTransport` | `""` | antigravity 传输选择的内部适配边界（single-dispatch 下要求 cli）。 |
-| 42 | `routeSandbox` | `false` | 顾问路由沙箱开关的内部适配边界。 |
-| 43 | `finalReviewTimeoutMs` | `300000` | 收尾复核超时的内部边界。 |
-| 44 | `finalReviewMaxPerTurn` | `2` | 收尾复核单轮次数上限的内部边界。 |
-| 45 | `auditTimeoutMs` | `100000` | 独立复核通道超时的内部边界。 |
-| 46 | `auditMarkTtlMs` | `1800000` | 显式 audit 登记标记有效期（默认 30 分钟）的内部边界。 |
-| 47 | `decisionLogPath` | `""` | 决策日志路径内部边界；测试/合成脚本靠它强制隔离，断言不是全局日志。 |
-| 48 | `decisionLogMaxBytes` | `1048576` | 决策日志按字节轮转的内部边界。 |
-| 49 | `decisionLogMaxFiles` | `3` | 决策日志保留历史文件数的内部边界。 |
-| 50 | `budgetMaxTokensPerSession` | `0` | 会话内 token 预算内部边界（0=不限），由预算闸门读取。 |
-| 51 | `budgetMaxTokensPerDay` | `0` | 每日 token 预算内部边界（0=不限），由预算闸门读取。 |
-| 52 | `stuckConsecutiveErrorsThreshold` | `2` | 有提醒信号的卡住阈值：连续失败达到阈值才生成 consecutive_errors 提醒候选；本轮冻结默认值。 |
-| 53 | `stuckTestFailuresThreshold` | `2` | 有提醒信号的卡住阈值：自测失败达到阈值才生成 test_failures 提醒候选；本轮冻结默认值。 |
+| 40 | `finalReviewTimeoutMs` | `300000` | 收尾复核超时的内部边界。 |
+| 41 | `finalReviewMaxPerTurn` | `2` | 收尾复核单轮次数上限的内部边界。 |
+| 42 | `auditTimeoutMs` | `100000` | 独立复核通道超时的内部边界。 |
+| 43 | `auditMarkTtlMs` | `1800000` | 显式 audit 登记标记有效期（默认 30 分钟）的内部边界。 |
+| 44 | `decisionLogPath` | `""` | 决策日志路径内部边界；测试/合成脚本靠它强制隔离，断言不是全局日志。 |
+| 45 | `decisionLogMaxBytes` | `1048576` | 决策日志按字节轮转的内部边界。 |
+| 46 | `decisionLogMaxFiles` | `3` | 决策日志保留历史文件数的内部边界。 |
+| 47 | `budgetMaxTokensPerSession` | `0` | 会话内 token 预算内部边界（0=不限），由预算闸门读取。 |
+| 48 | `budgetMaxTokensPerDay` | `0` | 每日 token 预算内部边界（0=不限），由预算闸门读取。 |
+| 49 | `stuckConsecutiveErrorsThreshold` | `2` | 有提醒信号的卡住阈值：连续失败达到阈值才生成 consecutive_errors 提醒候选；本轮冻结默认值。 |
+| 50 | `stuckTestFailuresThreshold` | `2` | 有提醒信号的卡住阈值：自测失败达到阈值才生成 test_failures 提醒候选；本轮冻结默认值。 |
 
 </details>
 
 <details>
 <summary><b>冻结成常量（仍接受旧键）</b>（0 项）— 值固定为常量，配置里写旧键仍可解析（不报错），但不改变行为；PR 3 清理后已无配置项：auditDepth/auditTemplate 旧键静默忽略，代码恒用 blind/general 常量。</summary>
 
-（本档位在 PR 3 清理后已无配置项；对应旧键静默忽略，不再出现在 `DEFAULTS` 与归一化结果中。）
+（本档位已无配置项；对应旧键静默忽略，不再出现在 `DEFAULTS` 与归一化结果中。）
 
 </details>
 
@@ -99,27 +96,27 @@
 
 | # | 配置键 | 默认值 | 理由 |
 |---:|---|---|---|
-| 54 | `maxOutputTokens` | `4096` | 显式覆盖输出 Token 上限：未显式配置时插件不下发 maxTokens，使用宿主/模型默认（不做声明上限上探或硬顶回退）；宿主 prepareCall 实际生效值记入 hostMaxTokens。显式配置时原样下发；旧版持久化 2048 保留并提示可移除。保留在 DEFAULTS 不动。 |
-| 55 | `maxConversationBytes` | `120000` | 显式覆盖外发对话字节硬上限（默认 120000）：显式配置变成硬顶，默认走自适应动态预算；保留在 DEFAULTS 不动。 |
-| 56 | `maxEvents` | `4000` | 显式覆盖会话事件窗口（默认 4000）：显式旧值仍读取并提示移除；保留在 DEFAULTS 不动。 |
-| 57 | `stuckToolCallsThreshold` | `16` | 无提醒信号阈值：tool_calls 原因从不进入 stuckNudge 文案，不影响实际提醒；标弃用。 |
-| 58 | `stuckFileOpsThreshold` | `5` | 无提醒信号阈值：file_churn 原因不进入 stuckNudge 文案；标弃用。 |
-| 59 | `stuckElapsedMs` | `180000` | 无提醒信号阈值：stagnation 耗时阈值不进入 stuckNudge 文案；标弃用。 |
-| 60 | `stuckMinStepsForElapsed` | `8` | 无提醒信号阈值：仅配合耗时停滞判定，不产生提醒信号；标弃用。 |
-| 61 | `stuckNoProgressSteps` | `10` | 无提醒信号阈值：无进展步数停滞不进入 stuckNudge 文案；标弃用。 |
+| 51 | `maxOutputTokens` | `4096` | 显式覆盖输出 Token 上限：未显式配置时插件不下发 maxTokens，使用宿主/模型默认（不做声明上限上探或硬顶回退）；宿主 prepareCall 实际生效值记入 hostMaxTokens。显式配置时原样下发；旧版持久化 2048 保留并提示可移除。保留在 DEFAULTS 不动。 |
+| 52 | `maxConversationBytes` | `120000` | 显式覆盖外发对话字节硬上限（默认 120000）：显式配置变成硬顶，默认走自适应动态预算；保留在 DEFAULTS 不动。 |
+| 53 | `maxEvents` | `4000` | 显式覆盖会话事件窗口（默认 4000）：显式旧值仍读取并提示移除；保留在 DEFAULTS 不动。 |
+| 54 | `stuckToolCallsThreshold` | `16` | 无提醒信号阈值：tool_calls 原因从不进入 stuckNudge 文案，不影响实际提醒；标弃用。 |
+| 55 | `stuckFileOpsThreshold` | `5` | 无提醒信号阈值：file_churn 原因不进入 stuckNudge 文案；标弃用。 |
+| 56 | `stuckElapsedMs` | `180000` | 无提醒信号阈值：stagnation 耗时阈值不进入 stuckNudge 文案；标弃用。 |
+| 57 | `stuckMinStepsForElapsed` | `8` | 无提醒信号阈值：仅配合耗时停滞判定，不产生提醒信号；标弃用。 |
+| 58 | `stuckNoProgressSteps` | `10` | 无提醒信号阈值：无进展步数停滞不进入 stuckNudge 文案；标弃用。 |
 
 </details>
 
 <details>
 <summary><b>冻结待定</b>（0 项）— 无真实收益证据前保持默认关闭/冻结；PR 3 移除 multiBatch 后已无配置项，旧 multiBatch 三键静默忽略。</summary>
 
-（本档位在 PR 3 清理后已无配置项；对应旧键静默忽略，不再出现在 `DEFAULTS` 与归一化结果中。）
+（本档位已无配置项；对应旧键静默忽略，不再出现在 `DEFAULTS` 与归一化结果中。）
 
 </details>
 
 ## O6 公开配置面
 
-活跃配置 27 项（主区 16 + 高级 8 + 仅文档部署 3），其余 34 键为历史兼容读取、不出现在公开界面。**旧键只标不删（本轮仅物理移除 9 个明确废弃/退役键）；活跃 27 不等于源码只剩 27 个键，也不代表 34 个兼容键已可删除。**
+活跃配置 25 项（主区 16 + 高级 8 + 仅文档部署 1），其余 33 键为历史兼容读取、不出现在公开界面。**旧键只标不删（累计物理移除 12 个明确废弃/退役键）；活跃 25 不等于源码只剩 25 个键，也不代表 33 个兼容键已可删除。**
 
 > 桌面设置页（`client-src/settings-section.js`）目前只呈现四项全局高级配置：`confirmBeforeSend`、`redactBeforeSend`、`privacyTier`、`decisionLogEnabled`。`enabled`、`strategy`、`finalReview` 虽仍在 `DEFAULTS`/`CONFIG_GROUPS.main` 中保留旧键兼容读取，但已从桌面设置页与 DSH Go 原生设置页主区隐藏，日常由顾问胶囊 / DSH Go 面板 / `/advisor` 按对话控制，不再描述为桌面设置页主区字段。
 
@@ -157,23 +154,21 @@
 | `budgetMaxTokensPerSession` | 0 | 会话内 token 预算内部边界（0=不限），由预算闸门读取。 |
 | `budgetMaxTokensPerDay` | 0 | 每日 token 预算内部边界（0=不限），由预算闸门读取。 |
 
-### 仅文档部署 3 项（不进入普通设置界面）
+### 仅文档部署 1 项（不进入普通设置界面）
 
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `pilotPreset` | "" | 明确场景：没有 agent preset 的部署（如 SDK profile）用空串表示不按 preset 筛选。 |
-| `routeTransport` | "" | antigravity 传输选择的内部适配边界（single-dispatch 下要求 cli）。 |
-| `routeSandbox` | false | 顾问路由沙箱开关的内部适配边界。 |
 
-### 其余 34 项兼容/隐藏保值
+### 其余 33 项兼容/隐藏保值
 
 `provider`、`model` 是路由兼容别名，继续读写但不作为独立控件；其余兼容键按上表五档保留读取、默认值与测试覆盖，不进入公开界面。
 
-`provider`、`model`、`maxOutputTokens`、`maxResponseBytes`、`maxConversationBytes`、`maxFocusCodePoints`、`maxEvents`、`confirmationTimeoutMs`、`requestTimeoutMs`、`proactiveTimeoutMs`、`maxConcurrentPerProfile`、`contextMode`、`reviewProfile`、`maxConsultationsPerTurn`、`breakthroughMaxPerTurn`、`strictPhaseContract`、`requireOwnerSource`、`routeContract`、`finalReviewTimeoutMs`、`finalReviewMaxPerTurn`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`auditTimeoutMs`、`auditMarkTtlMs`、`decisionLogPath`、`decisionLogMaxBytes`、`decisionLogMaxFiles`、`stuckConsecutiveErrorsThreshold`、`stuckToolCallsThreshold`、`stuckFileOpsThreshold`、`stuckElapsedMs`、`stuckMinStepsForElapsed`、`stuckNoProgressSteps`、`stuckTestFailuresThreshold`
+`provider`、`model`、`maxOutputTokens`、`maxResponseBytes`、`maxConversationBytes`、`maxFocusCodePoints`、`maxEvents`、`confirmationTimeoutMs`、`requestTimeoutMs`、`proactiveTimeoutMs`、`maxConcurrentPerProfile`、`contextMode`、`reviewProfile`、`maxConsultationsPerTurn`、`breakthroughMaxPerTurn`、`strictPhaseContract`、`requireOwnerSource`、`finalReviewTimeoutMs`、`finalReviewMaxPerTurn`、`finalReviewInterimMode`、`finalReviewProactiveFallback`、`auditTimeoutMs`、`auditMarkTtlMs`、`decisionLogPath`、`decisionLogMaxBytes`、`decisionLogMaxFiles`、`stuckConsecutiveErrorsThreshold`、`stuckToolCallsThreshold`、`stuckFileOpsThreshold`、`stuckElapsedMs`、`stuckMinStepsForElapsed`、`stuckNoProgressSteps`、`stuckTestFailuresThreshold`
 
 ### PR 3 清理记录（实现记录）
 
-- **已移除 9 键**：多批 3 键 `multiBatchEnabled` / `maxBatchesPerReview` / `maxChunkRetries`；已删 refinement 3 键 `refineEnabled` / `refineThreshold` / `maxRefinements`；无效历史键 `maxInputTokens`；冻结常量 2 键 `auditDepth` / `auditTemplate`。旧 `cordis.patch.yml` 仍携带这些键时，归一化静默忽略、不报错不崩溃、不产生行为，归一化结果也不再包含它们。
+- **已移除 12 键**：多批 3 键 `multiBatchEnabled` / `maxBatchesPerReview` / `maxChunkRetries`；已删 refinement 3 键 `refineEnabled` / `refineThreshold` / `maxRefinements`；无效历史键 `maxInputTokens`；冻结常量 2 键 `auditDepth` / `auditTemplate`；第三方路由契约 3 键 `routeContract` / `routeTransport` / `routeSandbox`。旧 `cordis.patch.yml` 仍携带这些键时，归一化静默忽略、不报错不崩溃、不产生行为，归一化结果也不再包含它们。
 - **保留不动**：`maxOutputTokens`、`maxConversationBytes`、`maxEvents` 仍作为显式覆盖上限被核心链路与测试使用；7 个 `stuck*` 阈值（`stuckConsecutiveErrorsThreshold`、`stuckToolCallsThreshold`、`stuckFileOpsThreshold`、`stuckElapsedMs`、`stuckMinStepsForElapsed`、`stuckNoProgressSteps`、`stuckTestFailuresThreshold`）全部保留且值不变；`/advisor audit` 的 `auditDepth`/`auditTemplate` 固定为 blind / general 常量。
-- **分档变化**：keep 29 / keep-internal 24 / freeze-constant-legacy-key 0 / deprecated 8 / freeze-pending 0 = 61（清理前 70：keep 29 / keep-internal 26 / freeze-constant-legacy-key 2 / deprecated 12 / freeze-pending 1）。
+- **分档变化**：keep 29 / keep-internal 21 / freeze-constant-legacy-key 0 / deprecated 8 / freeze-pending 0 = 58。
 - **默认口径**：`confirmBeforeSend` 新装默认 `false`（常规单包默认不弹窗直接脱敏外发）；显式开启后常规外发逐次确认预览；`/advisor audit` 无论开关如何始终强制确认。
