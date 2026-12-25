@@ -26,7 +26,7 @@ import { readAgentModelSelection } from './tool-visibility.js'
 import { CONFIRM_LABEL } from './consent.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
-import { failureText, httpStatusOf } from './failure.js'
+import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
 import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
@@ -757,6 +757,12 @@ export function createTool(
             reason: response.reason,
             code,
             failureKind: response.failureKind,
+            ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
+            ...(response.reasoningObserved === true ? {
+              reasoningObserved: true,
+              ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+              ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+            } : {}),
             ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
             outputDiagnostics: failedDiagnostics,
             httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
@@ -802,11 +808,8 @@ export function createTool(
             ...sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage },
             ...callMeta,
           })
-          const emptyOutTokens = parsed.reason === 'empty_output' && Number.isInteger(sanitizedRecordUsage?.outputTokens) && sanitizedRecordUsage.outputTokens > 0
-            ? sanitizedRecordUsage.outputTokens
-            : 0
-          const invalidFailureText = emptyOutTokens > 0
-            ? `${failureText('unparsable_output')}（上游消耗了 ${emptyOutTokens} 个输出 token 但未返回可见正文，可能全耗在思考链中；可重试或适当降低 reasoningEffort）`
+          const invalidFailureText = parsed.reason === 'empty_output'
+            ? formatEmptyOutputFailureText(response, sanitizedRecordUsage)
             : undefined
           return buildResult('invalid_output', {
             reason: parsed.reason,

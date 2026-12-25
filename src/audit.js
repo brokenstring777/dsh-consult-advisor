@@ -51,7 +51,7 @@ import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { buildEvidencePack, droppedEvidenceIds, renderPackHeader } from './evidence-pack.js'
-import { failureText } from './failure.js'
+import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { ADVISOR_REVIEW_CLOSING_TAG, ADVISOR_REVIEW_OPENING_TAG } from './review.js'
 import { makePhaseSignal } from './runtime.js'
@@ -871,6 +871,22 @@ export function createAuditHook(deps) {
           maxResponseBytes: config.maxResponseBytes,
           hostVisibility: 'not_delivered',
         })
+        void writeDiag('audit:failed', {
+          sessionId,
+          turn,
+          route: effectiveRoute,
+          status: response.status,
+          reason: response.reason,
+          failureKind: response.failureKind,
+          httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
+          ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
+          ...(response.reasoningObserved === true ? {
+            reasoningObserved: true,
+            ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+            ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+          } : {}),
+          durationMs,
+        })
         // 取消 / 超时 / 上游失败：绝不显示通过。
         return finish(
           response.status === 'timeout' ? 'timeout' : response.status === 'cancelled' ? 'cancelled' : 'advisor_failed',
@@ -960,14 +976,33 @@ export function createAuditHook(deps) {
       coverage = effectiveReq.coverage
 
       if (!effectiveParsed.ok) {
-        return finish('invalid_output', `the advisor output did not satisfy the ${AUDIT_PROTOCOL} contract (${effectiveParsed.reason ?? 'unknown'}), so no independent opinion was obtained.`, {
-          status: 'invalid_output',
-          failureKind: 'unparsable_output',
-          durationMs,
-          payloadBytes,
-          route: effectiveRoute,
-          ...response.usage === undefined ? {} : { usage: response.usage },
-        })
+        const emptyHint = effectiveParsed.reason === 'empty_output'
+          ? formatEmptyOutputFailureText(response, response.usage)
+          : undefined
+        if (response.reasoningObserved === true) {
+          void writeDiag('audit:invalid', {
+            sessionId,
+            turn,
+            route: effectiveRoute,
+            reason: effectiveParsed.reason,
+            reasoningObserved: true,
+            ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+            ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+            durationMs,
+          })
+        }
+        return finish(
+          'invalid_output',
+          emptyHint ?? `the advisor output did not satisfy the ${AUDIT_PROTOCOL} contract (${effectiveParsed.reason ?? 'unknown'}), so no independent opinion was obtained.`,
+          {
+            status: 'invalid_output',
+            failureKind: 'unparsable_output',
+            durationMs,
+            payloadBytes,
+            route: effectiveRoute,
+            ...response.usage === undefined ? {} : { usage: response.usage },
+          },
+        )
       }
 
       // 证据不足 / 未结构化：保留可读原意，但**不交付给主模型**，也不算完成的复核。
