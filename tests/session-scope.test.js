@@ -1380,3 +1380,33 @@ test('会话投影零污染：/advisor ask 的 command/run 与 command/done(succ
     reasoningEffort: 'low',
   })
 })
+
+test('会话投影零污染：/advisor audit 模板命令的 command/run 与 command/done(success) 原样返回原状态引用且不递增 rev', () => {
+  const definition = createSessionScopeProjectionDefinition()
+  let state = definition.init()
+  state = applyCommand(state, ' session model remote/default-m')
+  state = applyCommand(state, ' session on')
+  const revBefore = state.rev
+
+  for (const args of [
+    ' audit',
+    ' audit security',
+    ' audit on architecture',
+    ' audit mark release',
+    ' audit general',
+    ' audit off',
+    ' audit status',
+  ]) {
+    const run = commandRun(args)
+    const afterRun = foldSessionScopeEvent(state, run)
+    assert.equal(afterRun, state, `command/run (${args}) 必须原样返回同一引用`)
+    const afterDone = foldSessionScopeEvent(afterRun, commandDone(run.data.commandId, 'success'))
+    assert.equal(afterDone, state, `command/done (${args}) 必须原样返回同一引用`)
+    assert.equal(afterDone.rev, revBefore, `(${args}) 不得递增 rev`)
+  }
+  assert.deepEqual(overrideFromProjectionState(state), {
+    enabled: true,
+    provider: 'remote',
+    model: 'default-m',
+  })
+})

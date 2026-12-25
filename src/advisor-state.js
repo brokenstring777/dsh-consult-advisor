@@ -1,3 +1,5 @@
+import { normalizeAuditTemplate } from './audit-protocol.js'
+
 /**
  * 会话级顾问覆盖（`/advisor session ...` 与旧 `/advisor <provider>/<model>` 写入）。
  *
@@ -138,13 +140,14 @@ export function createAuditState(options = {}) {
     return `a-${now().toString(36)}-${sequence.toString(36)}`
   }
 
-  const fresh = (sessionId, ttlMs) => {
+  const fresh = (sessionId, ttlMs, template = 'general') => {
     const at = now()
     const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.floor(ttlMs) : 0
     return {
       id: nextId(),
       sessionId,
       state: 'pending',
+      template: normalizeAuditTemplate(template) ?? 'general',
       terminal: undefined,
       terminalReason: '',
       messageId: undefined,
@@ -179,21 +182,32 @@ export function createAuditState(options = {}) {
      * 登记一次性标记：作用于**下一条人工请求**。
      * @param {string} sessionId 会话 id。
      * @param {number} ttlMs 标记有效期（毫秒，0 表示不过期）。
+     * @param {{template?: string}} [markOptions] 可选领域检查模板配置。
      * @returns {{ok: boolean, status: string, record?: object}} 结果。
      */
-    mark(sessionId, ttlMs) {
+    mark(sessionId, ttlMs, markOptions = {}) {
       const key = keyOf(sessionId)
       if (key === '') return { ok: false, status: 'no_session' }
+      const nextTemplate = normalizeAuditTemplate(markOptions?.template) ?? 'general'
       const current = records.get(key)
       if (current !== undefined) {
         if (current.state === 'pending' && !expired(current)) {
-          return { ok: true, status: 'already_pending', record: current }
+          const currentTemplate = normalizeAuditTemplate(current.template) ?? 'general'
+          if (currentTemplate === nextTemplate) {
+            return { ok: true, status: 'already_pending', record: current }
+          }
+          const at = now()
+          const ttl = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.floor(ttlMs) : 0
+          current.template = nextTemplate
+          current.markedAt = at
+          current.expiresAt = ttl > 0 ? at + ttl : 0
+          return { ok: true, status: 'updated_pending', record: current }
         }
         if (current.state === 'armed' || current.state === 'in_flight' || current.state === 'delivered') {
           return { ok: false, status: 'busy', record: current }
         }
       }
-      const record = fresh(key, ttlMs)
+      const record = fresh(key, ttlMs, nextTemplate)
       records.set(key, record)
       return { ok: true, status: 'marked', record }
     },
@@ -227,6 +241,7 @@ export function createAuditState(options = {}) {
       if (current === undefined) {
         return {
           state: 'none',
+          template: 'general',
           reason: '',
           expiresAt: 0,
           packVersion: '',
@@ -241,6 +256,7 @@ export function createAuditState(options = {}) {
       const addressed = new Set(receipts.map(receipt => receipt?.id))
       return {
         state,
+        template: normalizeAuditTemplate(current.template) ?? 'general',
         ...(current.terminal === undefined ? {} : { terminal: current.terminal }),
         reason: current.terminalReason ?? '',
         expiresAt: current.expiresAt,

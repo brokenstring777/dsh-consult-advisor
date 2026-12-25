@@ -34,6 +34,7 @@ export const PARTIAL_REASONS = Object.freeze([
   ...OUTPUT_INCOMPLETE_REASONS,
   'input_truncated', 'images_missing', 'insufficient_evidence', 'synthesis_condensed',
   'privacy_summary', 'empty_inventory', 'unverified_edited_evidence', 'capacity_exceeded',
+  'checklist_incomplete',
 ])
 
 /**

@@ -18,6 +18,7 @@
  * 所有写操作只写当前对话覆盖；全局配置不再作为默认顾问或硬刹车。
  */
 
+import { normalizeAuditTemplate } from './audit-protocol.js'
 import {
   resolveEffectiveMaxOutputTokensWithMeta,
   resolveEffectiveReasoningEffort,
@@ -153,10 +154,32 @@ function parseAskCommand(text) {
   }
 }
 
+function parseAuditCommand(text) {
+  const parts = text.split(/\s+/)
+  if ((parts[0] ?? '').toLowerCase() !== 'audit') return null
+  if (parts.length === 1) return { action: 'audit', template: 'general' }
+  const second = (parts[1] ?? '').toLowerCase()
+  if (parts.length === 2) {
+    if (second === 'on' || second === 'mark') return { action: 'audit', template: 'general' }
+    if (second === 'off' || second === 'cancel' || second === 'revoke' || second === 'clear') {
+      return { action: 'audit-revoke' }
+    }
+    if (second === 'status' || second === 'show') return { action: 'audit-status' }
+    const template = normalizeAuditTemplate(second)
+    if (template !== undefined) return { action: 'audit', template }
+    return { action: 'bad', text }
+  }
+  if (parts.length === 3 && (second === 'on' || second === 'mark')) {
+    const template = normalizeAuditTemplate(parts[2])
+    if (template !== undefined) return { action: 'audit', template }
+  }
+  return { action: 'bad', text }
+}
+
 /**
  * 解析 `/advisor` 的参数。
  * @param {string} rawInput 命令后的原文（含分隔空白）。
- * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'ask'|'ask-bad'|'audit'|'audit-revoke'|'audit-status'|'session'|'bad', provider?: string, model?: string, reasoningEffort?: string, focus?: string, error?: string, session?: object, text?: string}} 解析结果。
+ * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'ask'|'ask-bad'|'audit'|'audit-revoke'|'audit-status'|'session'|'bad', provider?: string, model?: string, reasoningEffort?: string, focus?: string, template?: string, error?: string, session?: object, text?: string}} 解析结果。
  */
 export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
@@ -167,9 +190,8 @@ export function parseAdvisorCommand(rawInput) {
   const askParsed = parseAskCommand(text)
   if (askParsed !== null) return askParsed
   // 独立复核（显式标记）：只登记、不派发、不改全局开关。
-  if (lower === 'audit' || lower === 'audit on' || lower === 'audit mark') return { action: 'audit' }
-  if (lower === 'audit off' || lower === 'audit cancel' || lower === 'audit revoke' || lower === 'audit clear') return { action: 'audit-revoke' }
-  if (lower === 'audit status' || lower === 'audit show') return { action: 'audit-status' }
+  const auditParsed = parseAuditCommand(text)
+  if (auditParsed !== null) return auditParsed
   if (lower === 'on' || lower === 'enable' || lower === 'true') return { action: 'on' }
   if (lower === 'off' || lower === 'disable' || lower === 'false' || lower === 'none') return { action: 'off' }
   if (lower === 'status' || lower === 'show') return { action: 'status' }
@@ -262,10 +284,18 @@ export function renderAdvisorStatus(state, isDefault = true) {
   }
   const audit = state.auditStatus
   const auditRegistrationState = audit && typeof audit.state === 'string' && audit.state !== '' ? audit.state : 'none'
+  const auditActive = auditRegistrationState === 'pending'
+    || auditRegistrationState === 'armed'
+    || auditRegistrationState === 'in_flight'
+    || auditRegistrationState === 'delivered'
+  const auditTemplate = auditActive && typeof audit?.template === 'string' && audit.template !== '' && audit.template !== 'general'
+    ? audit.template
+    : ''
   const auditRegistration = auditRegistrationState === 'none'
     ? 'none'
     : (auditRegistrationState === 'closed' && audit.terminal ? `closed (${audit.terminal})` : auditRegistrationState)
-  lines.push(`Explicit audit: ${auditAvailability}${auditDetail !== '' ? ` (${auditDetail})` : ''} · auditPolicy=${auditPolicy} · route=${auditRoute} · lineage=${auditFamily} · usage: /advisor audit marks the next message · registration: ${auditRegistration}`)
+  const auditTemplatePart = auditTemplate !== '' ? ` · template=${auditTemplate}` : ''
+  lines.push(`Explicit audit: ${auditAvailability}${auditDetail !== '' ? ` (${auditDetail})` : ''} · auditPolicy=${auditPolicy} · route=${auditRoute} · lineage=${auditFamily} · usage: /advisor audit marks the next message · registration: ${auditRegistration}${auditTemplatePart}`)
   if (state.recentTurnNudges && typeof state.recentTurnNudges === 'object') {
     const r = state.recentTurnNudges
     const windowSize = Number.isSafeInteger(r.windowSize) ? r.windowSize : 20
@@ -505,7 +535,7 @@ export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'status | on | off | test | reset | ask <provider>/<model> [--effort <level>] <focus> | audit [off|status] | provider/model | session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status' },
+    input: { hint: 'status | on | off | test | reset | ask <provider>/<model> [--effort <level>] <focus> | audit [general|security|architecture|release|off|status] | provider/model | session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
@@ -631,6 +661,7 @@ export function createAdvisorCommand(io) {
           route: { enabled: current.enabled, provider: current.provider, model: current.model },
           sessionId: typeof sessionId === 'string' ? sessionId : '',
           mode: parsed.action === 'audit' ? 'mark' : parsed.action === 'audit-revoke' ? 'revoke' : 'status',
+          template: parsed.template ?? 'general',
         })
       }
       if (parsed.action === 'status') {
@@ -911,7 +942,7 @@ export function createAdvisorCommand(io) {
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, <provider>/<model>, ask <provider>/<model> [--effort <level>] <focus>, session ..., or audit [off|status].`,
+        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, <provider>/<model>, ask <provider>/<model> [--effort <level>] <focus>, session ..., or audit [general|security|architecture|release|off|status].`,
       }
     },
   }

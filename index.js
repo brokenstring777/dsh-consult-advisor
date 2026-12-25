@@ -664,6 +664,7 @@ export function apply(ctx, rawConfig) {
         auditState,
         sessionId: input.sessionId,
         mode: input.mode,
+        template: input.template,
       }),
       askOnce,
     }),
