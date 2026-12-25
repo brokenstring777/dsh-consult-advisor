@@ -1,7 +1,7 @@
 /**
  * 顾问路由连通性测活（供设置页「测试应答」按钮与 `/advisor test` 共用）。
  *
- * 复用真实 `requestAdvisor` 路由（含 antigravity 单次派发与零工具契约观测），
+ * 复用真实 `requestAdvisor` 路由（标准无工具 LLM 请求），
  * 发一条极短探活提示词，返回通/不通、耗时、简短回显或稳定错误码。
  */
 
@@ -61,9 +61,6 @@ export function validateProbeReasoningEffort(value, configured = '') {
  *   provider: string,
  *   model: string,
  *   reasoningEffort?: string,
- *   routeContract?: string,
- *   routeTransport?: string,
- *   routeSandbox?: boolean,
  *   timeoutMs?: number,
  *   signal?: AbortSignal,
  * }} options 测活参数。
@@ -128,9 +125,6 @@ export async function probeAdvisorRoute(ctx, options = {}) {
       images: [],
       reviewProfile: 'probe',
       advisorMode: 'probe',
-      routeContract: options.routeContract,
-      routeTransport: options.routeTransport,
-      routeSandbox: options.routeSandbox,
       signal: window.signal,
     })
     const durationMs = Date.now() - startedAt
@@ -396,9 +390,6 @@ export function registerProbeRoute(ctx, _readConfig, options = {}) {
               model,
               reasoningEffort: effortCheck.value,
               configuredReasoningEffort: config.reasoningEffort,
-              routeContract: config.routeContract,
-              routeTransport: config.routeTransport,
-              routeSandbox: config.routeSandbox,
               signal: controller.signal,
             })
             if (!res.writableEnded) {

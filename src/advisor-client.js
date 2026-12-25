@@ -9,7 +9,6 @@ import { sumDispatchUsage } from './usage.js'
 import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context-budget.js'
 import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { IMAGE_REVIEW_RULE, NO_IMAGE_REVIEW_RULE, buildAdvisorPolicy } from './policy.js'
-import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
 import { classifyFailure, formatFailureText, httpStatusOf, parseHttpStatus, retryAfterSecondsOf, sanitizeFailureCode } from './failure.js'
 import { isSameModel } from './config.js'
 import { isPhaseTimeout } from './runtime.js'
@@ -76,11 +75,6 @@ export function stripLeadingInlineThinking(rawText) {
   }
 }
 
-// Adapters whose auxiliary path may re-dispatch below prepared.stream and whose
-// native tool isolation is unattested. Config decides the contract explicitly,
-// so adding a provider here does not silently reopen the boundary.
-export const UNVERIFIED_ROUTE_CONTRACTS = Object.freeze(['allow-unverified'])
-
 /**
  * 读取目标路由的模型元数据并解析有效容量；查询失败按未知模型回退。
  * 四个审阅通道共用这一个纯查询，避免各自复制后漂移。
@@ -99,35 +93,6 @@ export async function lookupRouteCapacity(ctx, targetRoute, config, signal) {
     ctx?.logger?.warn?.('consult-advisor: route capacity lookup failed (%s/%s): %s', targetRoute?.provider, targetRoute?.model, error?.name ?? 'error')
   }
   return resolveRouteCapacity({ modelInfo, config })
-}
-
-/**
- * 该路由是否由"可观测但可能重派发"的第三方适配器提供。
- *
- * 目前只有 dsh-agy-link 的 `antigravity`：它在 `prepared.stream` 之下仍可能
- * ACP→CLI 换路、effort 拒答重放、以及配额/鉴权失败时换账号重派发，并且自带
- * 原生工具（辅助调用强制 `--mode plan`，但只读工具未必被拒）。因此对它的
- * 单次派发与零工具只能"结构性收窄 + 事后观测强制"，不能靠信任。
- * @param {string} provider 顾问路由的 provider。
- * @returns {boolean} 是否需要按调用注入观测。
- */
-export function isObservableRoute(provider) {
-  return typeof provider === 'string' && provider.toLowerCase() === 'antigravity'
-}
-
-/**
- * 判断固定顾问路由在当前契约下是否必须拦下（零确认、零派发）。
- * @param {string} provider 顾问路由的 provider。
- * @param {string} routeContract 路由契约：`single-dispatch` 或 `allow-unverified`。
- * @param {string} [routeTransport] 顾问调用要用的传输（`cli` 表示按调用强制一次性 CLI）。
- * @returns {string|undefined} 拦截原因；undefined 表示放行。
- */
-export function advisorRouteBlockReason(provider, routeContract, routeTransport = '') {
-  if (routeContract === 'allow-unverified') return undefined
-  if (!isObservableRoute(provider)) return undefined
-  // 单次派发契约下必须按调用把传输钉成 cli：默认 acp 失败会自动换 cli，
-  // 那就是同一次工具调用里的第二次派发。
-  return routeTransport === 'cli' ? undefined : 'antigravity_requires_cli_transport'
 }
 
 /**
@@ -229,8 +194,8 @@ function isUnsupportedImageError(result) {
  * 见 `src/failure.js`。
  *
  * @param {object} ctx 宿主上下文（用到 ctx.llm）。
- * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, routeContract?: string, routeTransport?: string, routeSandbox?: boolean, reviewProfile?: string, advisorMode?: string}} request 请求参数。
- * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, observation?: object, imagesOmitted?: boolean, failureKind?: string, failureText?: string}>} 调用结果。
+ * @param {{provider: string, model: string, reasoningEffort?: string, maxTokens: number, payloadText: string, images?: object[], signal: AbortSignal, reviewProfile?: string, advisorMode?: string}} request 请求参数。
+ * @returns {Promise<{status: string, reason?: string, text?: string, usage?: object, imagesOmitted?: boolean, failureKind?: string, failureText?: string}>} 调用结果。
  */
 export async function requestAdvisor(ctx, request) {
   const activity = request.activity
@@ -286,11 +251,8 @@ async function requestWithRetry(ctx, request) {
   const imageCount = Array.isArray(request.images)
     ? request.images.filter(img => img !== null && typeof img === 'object' && img.type === 'image').length
     : 0
-  // 跨厂商兜底：若选中的顾问模型不支持图像输入（且未处于单次派发强约束的 antigravity 路由），
-  // 自动剥离图片降级纯文本重试一次，避免顾问直接报错不可用。
-  const observed = isObservableRoute(request.provider)
-  const enforce = observed && request.routeContract !== 'allow-unverified'
-  if (imageCount > 0 && !enforce && !request.signal?.aborted && isUnsupportedImageError(raw)) {
+  // 跨厂商兜底：若选中的顾问模型不支持图像输入，自动剥离图片降级纯文本重试一次，避免顾问直接报错不可用。
+  if (imageCount > 0 && !request.signal?.aborted && isUnsupportedImageError(raw)) {
     request.settleBeforeRetry(raw)
     const fallbackNote = `\n\n[Note: ${imageCount} image(s) from the conversation were omitted because this advisor model does not accept image inputs.]\n\n${NO_IMAGE_REVIEW_RULE}`
     // 去图后原先的看图规则不再成立：先摘掉它，再追加无图规则。
@@ -348,11 +310,8 @@ function decorateFailure(result) {
 async function dispatchOnce(ctx, request) {
   const {
     provider, model, maxTokens, payloadText, signal,
-    routeContract, routeTransport,
   } = request
   // 不发请求的路径先走完：这些情况不该占任何额度。
-  const routeBlock = advisorRouteBlockReason(provider, routeContract, routeTransport)
-  if (routeBlock) return { status: 'unavailable', reason: routeBlock }
   if (signal.aborted) return { status: abortStatus(signal) }
   if (isSameModel(request.mainModel, request)) return { status: 'not_applicable', reason: 'same_model_as_main' }
   const blocked = request.guard?.(request)
@@ -399,18 +358,8 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
   const activity = request.activity
   const {
     provider, model, reasoningEffort, maxTokens, payloadText, images, signal,
-    routeContract, routeTransport, routeSandbox, reviewProfile, advisorMode,
+    reviewProfile, advisorMode,
   } = request
-  const observed = isObservableRoute(provider)
-  const enforce = observed && routeContract !== 'allow-unverified'
-  const observer = observed ? createRouteObserver() : undefined
-  /** 契约越界时返回的结果（整份顾问输出作废）。 */
-  const contractViolation = streamCompleted => {
-    if (!enforce || signal.aborted) return undefined
-    const snapshot = observer.snapshot()
-    const verdict = evaluateRouteObservation(snapshot, { streamCompleted })
-    return verdict.ok ? undefined : { status: verdict.status, reason: verdict.reason, observation: snapshot }
-  }
   // O4 发包前能力门禁：默认留空走适配器默认；显式档位若超出目录声明或模型明确不支持思考则安全回退。
   let effortCapacity = request.routeCapacity
   if (effortCapacity === undefined && typeof reasoningEffort === 'string' && reasoningEffort.trim() !== '') {
@@ -498,10 +447,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       tools: [],
       purpose: 'advisor',
       signal: streamAbort.signal,
-      // 以下三项只对 antigravity 适配器有意义；其它适配器不传未知字段。
-      ...observed ? { agyOnEvent: event => { observer.onEvent(event); activity?.onEvent('agy'); request.renewReservation?.(reservationHandle) } } : {},
-      ...observed && routeTransport === 'cli' ? { agyTransport: 'cli' } : {},
-      ...observed && routeSandbox === true ? { agySandbox: true } : {},
     })
   } catch (error) {
     detachCallerAbort()
@@ -658,20 +603,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       ...usage === undefined ? {} : { usage },
     }
   }
-  const observation = observer?.snapshot()
-
   if (streamError !== undefined) {
-    // 只要将保留已收正文以 status='ok' 交付，单次派发观测契约必须按完成态校验（要求 attempts >= 1），
-    // 防止零观测非正常终态绕过 antigravity 契约；空正文错误仍走 contractViolation(false) 保留原错误码。
-    const violation = contractViolation(hasText)
-    if (violation !== undefined) {
-      return {
-        ...violation,
-        generationIntegrity: 'invalid',
-        collectionIntegrity: hasText ? 'partial' : 'empty',
-        ...reasoningMeta,
-      }
-    }
     const thrown = buildThrownFailure(streamError)
     if (hasText) {
       return {
@@ -690,7 +622,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         ...thrown.failure === undefined ? {} : { failure: thrown.failure },
         ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
-        ...observation === undefined ? {} : { observation },
       }
     }
     return {
@@ -713,20 +644,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
     || finish?.kind === 'incomplete'
   const limit = overflow ? 'response_too_large' : isMaxTokensFinish ? 'max_tokens' : undefined
   const usable = limit !== undefined && hasText
-  const willDeliverText = !sawToolCall
-    && finish?.kind !== 'tool-calls'
-    && finish?.kind !== 'aborted'
-    && (finish?.kind === 'stop' || hasText)
-  const violation = contractViolation(willDeliverText)
-  if (violation !== undefined) {
-    return {
-      ...violation,
-      generationIntegrity: 'invalid',
-      collectionIntegrity: overflow ? 'truncated' : (hasText ? 'partial' : 'empty'),
-      ...reasoningMeta,
-    }
-  }
-
   if (sawToolCall || finish?.kind === 'tool-calls') {
     return {
       status: 'invalid_output',
@@ -764,7 +681,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
         ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
-        ...observation === undefined ? {} : { observation },
       }
     }
     return {
@@ -805,7 +721,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         ...finish.failure === undefined ? {} : { failure: finish.failure },
         ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
         ...finishRetryAfterSeconds === undefined ? {} : { retryAfterSeconds: finishRetryAfterSeconds },
-        ...observation === undefined ? {} : { observation },
       }
     }
     return {
@@ -819,7 +734,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
       ...finish.failure === undefined ? {} : { failure: finish.failure },
       ...failureHttpStatus(finish.failure) === undefined ? {} : { httpStatus: failureHttpStatus(finish.failure) },
       ...finishRetryAfterSeconds === undefined ? {} : { retryAfterSeconds: finishRetryAfterSeconds },
-      ...observation === undefined ? {} : { observation },
     }
   }
   if (!limit && finish?.kind !== 'stop') {
@@ -836,7 +750,6 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         ...(Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
         ...reasoningMeta,
         ...usage === undefined ? {} : { usage },
-        ...observation === undefined ? {} : { observation },
       }
     }
     return {
@@ -865,6 +778,5 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
     } : {}),
     ...reasoningMeta,
     ...usage === undefined ? {} : { usage },
-    ...observation === undefined ? {} : { observation },
   }
 }

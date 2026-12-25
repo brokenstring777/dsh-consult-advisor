@@ -274,7 +274,6 @@ test('边界回归：默认 focus 上限 2048 码点放行、2049 码点拒发�
     provider: 'custom-claude',
     model: 'claude-opus-5-5',
     confirmBeforeSend: false,
-    routeContract: 'allow-unverified',
     decisionLogEnabled: false,
   })
   const runtime = createRuntime()

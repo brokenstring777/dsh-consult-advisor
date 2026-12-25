@@ -321,14 +321,14 @@ export function createRuntime(options = {}) {
       route: typeof meta.route === 'string' ? meta.route : '',
       phase: 'connecting', outcome: 'pending', startedAt, lastActivityAt: startedAt,
        lastStreamEventAt: undefined, streamEventCount: 0,
-      counts: { routeStart: 0, blockStart: 0, reasoningDelta: 0, textDelta: 0, blockEnd: 0, usage: 0, finish: 0, agy: 0 },
+      counts: { routeStart: 0, blockStart: 0, reasoningDelta: 0, textDelta: 0, blockEnd: 0, usage: 0, finish: 0 },
     }
     advisorActivities.set(state.requestId, state)
     const onEvent = event => {
       if (state.terminalAt !== undefined) return
       state.lastActivityAt = now()
       const type = typeof event === 'string' ? event : event?.type
-      if (type !== 'route-start' && type !== 'agy') {
+      if (type !== 'route-start') {
         state.lastStreamEventAt = state.lastActivityAt
         state.streamEventCount += 1
       }
@@ -343,7 +343,6 @@ export function createRuntime(options = {}) {
       else if (type === 'block-end') { state.counts.blockEnd += 1; state.phase = 'closing' }
       else if (type === 'usage') state.counts.usage += 1
       else if (type === 'finish') { state.counts.finish += 1; state.phase = 'closing' }
-      else if (type === 'agy') state.counts.agy += 1
     }
     const finish = result => {
       if (state.terminalAt !== undefined) return

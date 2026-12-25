@@ -10,7 +10,7 @@
  *   - 只读回显：直接返回 `{ kind: 'success'|'error', text }`，绝不调用 `agent.inject()`。
  */
 
-import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
+import { lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import {
   EVIDENCE_REQUEST_HINT,
   buildOutputTruncation,
@@ -411,19 +411,6 @@ export function createAdvisorAsk({
           reason: 'same_model_as_main',
           route,
           failureText: `临时顾问 ${route} 与当前主模型相同，禁止自问自答，未发送任何内容。`,
-        }),
-      }
-    }
-
-    const routeBlock = advisorRouteBlockReason(targetRoute.provider, askConfig.routeContract, askConfig.routeTransport)
-    if (routeBlock) {
-      return {
-        kind: 'error',
-        text: formatAskError({
-          status: 'unavailable',
-          reason: routeBlock,
-          route,
-          failureText: `顾问模型不可用（${routeBlock}），未发送任何内容。`,
         }),
       }
     }

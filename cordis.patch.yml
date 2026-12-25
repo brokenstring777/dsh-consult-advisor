@@ -26,13 +26,6 @@
         mainModels: []
         # Empty pilotPreset means no preset filter (every native top-level session).
         pilotPreset: ''
-        # single-dispatch (default) or allow-unverified (escape hatch, no enforcement).
-        routeContract: 'single-dispatch'
-        # Applies ONLY when provider is 'antigravity' (other providers do not use agy/CLI):
-        # 'cli' pins agyTransport:'cli' per advisor call.
-        routeTransport: 'cli'
-        # Optional defense in depth (antigravity ONLY): pass agySandbox:true per call.
-        routeSandbox: false
         # Omit maxOutputTokens, maxConversationBytes, and maxEvents so
         # built-in adaptive defaults apply: tool, explicit audit, and finalReview calls
         # with a verified window adapt up to 320000 bytes (proactive and unknown windows

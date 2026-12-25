@@ -317,7 +317,6 @@ test('调用 consult_advisor 与新人工消息重置全部卡住信号；达到
     pilotPreset: 'pilot',
     provider: 'antigravity',
     model: 'gemini-4-neon',
-    routeTransport: 'cli',
     strategy: 'breakthrough',
     breakthroughMaxPerTurn: 1,
   })

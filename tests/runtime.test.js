@@ -82,19 +82,17 @@ test('顾问活动终态按保留时间清理，且数量有上限', () => {
   assert.equal(runtime.activeRequestStats('s-prune').some(item => item.requestId === next.requestId), true)
 })
 
-test('顾问活动：route-start 与 agy 不伪计流事件，block.type=text 进 output，dispose 清空记录', () => {
+test('顾问活动：route-start 不伪计流事件，block.type=text 进 output，dispose 清空记录', () => {
   let now = 1000
   const runtime = createRuntime({ now: () => now })
   const activity = runtime.beginAdvisorActivity({ sessionId: 's-edge', channel: 'tool', route: 'p/m' })
   activity.onEvent('route-start')
-  now = 1100
-  activity.onEvent('agy')
   let snapshot = runtime.activeRequestStats('s-edge')[0]
   assert.equal(snapshot.counts.routeStart, 1)
-  assert.equal(snapshot.counts.agy, 1)
+  assert.equal(Object.hasOwn(snapshot.counts, 'agy'), false)
   assert.equal(snapshot.streamEventCount, 0)
   assert.equal(snapshot.lastStreamEventAt, undefined)
-  assert.equal(snapshot.lastActivityAt, 1100)
+  assert.equal(snapshot.lastActivityAt, 1000)
 
   now = 1200
   activity.onEvent({ type: 'block-start', block: { type: 'text' } })

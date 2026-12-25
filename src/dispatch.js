@@ -23,7 +23,7 @@ const fingerprint = pack => payloadHash(JSON.stringify([
  */
 export const DISPATCH_SCOPE_KEYS = Object.freeze([
   'enabled', 'strategy', 'confirmBeforeSend', 'reviewProfile',
-  'routeContract', 'routeTransport', 'routeSandbox', 'privacyTier', 'secretPolicy', 'redactBeforeSend',
+  'privacyTier', 'secretPolicy', 'redactBeforeSend',
   'contextMode', 'contextModeExplicit', 'contextStrategy', 'contextStrategyExplicit',
   'modelContextWindow',
   'outboundImagesEnabled', 'maxOutboundImages',
@@ -151,8 +151,7 @@ export async function prepareDispatch(ctx, options) {
     ...(typeof replanForRoute === 'function' ? { replanForRoute } : {}),
     ...(routeCapacity !== undefined ? { routeCapacity } : {}),
     system: buildAdvisorPolicy(reviewProfile, advisorMode),
-    routeContract: config.routeContract, routeTransport: config.routeTransport,
-    routeSandbox: config.routeSandbox, reasoningEffort: config.reasoningEffort,
+    reasoningEffort: config.reasoningEffort,
     ...(Number.isSafeInteger(maxOutputTokens) && maxOutputTokens > 0 ? { maxTokens: maxOutputTokens } : {}),
     ...(effectiveMaxCollectedChars !== undefined ? { maxCollectedChars: effectiveMaxCollectedChars } : {}),
     payloadText: outbound.payloadText, images: snapshot(outbound.images),

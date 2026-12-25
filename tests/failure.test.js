@@ -198,44 +198,6 @@ test('P1-10 回归：带 activity 句柄时 429 仍归类为限流、保留备�
   assert.equal(Object.prototype.hasOwnProperty.call(noStatus, 'httpStatus'), false)
 })
 
-test('P1-9 回归：antigravity 路由的 agyOnEvent 刷新在途活动计数而不伪计流事件', async () => {
-  let now = 1000
-  const runtime = createRuntime({ now: () => now })
-  const activity = runtime.beginAdvisorActivity({ sessionId: 's-agy', channel: 'tool', route: 'antigravity/gemini-4-neon' })
-  const ctx = {
-    get: () => undefined,
-    llm: {
-      async prepareCall(config) {
-        return {
-          config: { ...config },
-          async *stream(input) {
-            now = 2500
-            input.agyOnEvent?.({ kind: 'init' })
-            input.agyOnEvent?.({ kind: 'result' })
-            yield { type: 'block-start', index: 0, block: { type: 'text' } }
-            yield { type: 'text-delta', index: 0, text: 'ok' }
-            yield { type: 'finish', reason: { kind: 'stop' } }
-          },
-        }
-      },
-    },
-  }
-  const result = await requestAdvisor(ctx, {
-    ...BASE_REQUEST,
-    provider: 'antigravity',
-    model: 'gemini-4-neon',
-    routeContract: 'single-dispatch',
-    routeTransport: 'cli',
-    activity,
-  })
-  assert.equal(result.status, 'ok')
-  const snap = runtime.activeRequestStats('s-agy')[0]
-  assert.equal(snap.counts.agy, 2)
-  assert.equal(snap.counts.routeStart, 1)
-  assert.equal(snap.counts.blockStart, 1)
-  assert.equal(snap.streamEventCount, 3)
-})
-
 test('降级路由已移除：限流或 5xx 时仅派发一次，不再换备用路由', async () => {
   const seen = []
   const ctx = {

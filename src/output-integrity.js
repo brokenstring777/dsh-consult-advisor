@@ -47,7 +47,7 @@ export function hasSubstantiveDelivery(outcome, entry) {
   return outcome === 'advice' || outcome === 'audit'
 }
 
-/** 外部桥接输入可见性枚举（排除项说明：Agylink 桥接输入预算/省略不在插件内追踪，显式记为未观测）。 */
+/** 外部桥接输入可见性枚举（保留 'unobserved' 仅用于兼容读取历史决策日志，新记录不再产生该值）。 */
 export const BRIDGE_INPUT_VISIBILITY = Object.freeze([
   'unobserved', 'not_applicable', 'unknown',
 ])
@@ -249,7 +249,7 @@ export function clipAdvisorOutput(body, maxBodyBytes) {
 
 /**
  * 汇总单次调用的最小输出诊断结构（只含固定枚举与非负整数，绝不含正文/凭据/参数）。
- * 无法观测的阶段显式标记为 `'unknown'`；外部桥接路由（如 `antigravity`）显式记录 `bridgeInputVisibility: 'unobserved'`。
+ * 无法观测的阶段显式标记为 `'unknown'`；非空 provider 的插件外输入阶段统一记为 `'not_applicable'`。
  *
  * @param {{
  *   provider?: string,
@@ -312,9 +312,7 @@ export function buildOutputDiagnostics(input = {}) {
   }
 
   const hostVisibility = HOST_VIS_SET.has(input?.hostVisibility) ? input.hostVisibility : 'unknown'
-  const bridgeInputVisibility = provider === 'antigravity'
-    ? 'unobserved'
-    : (provider !== '' ? 'not_applicable' : 'unknown')
+  const bridgeInputVisibility = provider !== '' ? 'not_applicable' : 'unknown'
 
   const maxOutputTokens = posInt(input?.maxOutputTokens) ?? posInt(response.maxOutputTokens)
   const maxOutputTokensSource = BUDGET_SOURCE_SET.has(input?.maxOutputTokensSource)

@@ -153,7 +153,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 
 ## 核心特性
 
-- **单次临时强顾问路由（`/advisor ask`）**：`/advisor ask <provider>/<model> [--effort <level>] <焦点>`（支持 `-e`、`--effort=`、`none -> off`）针对单次焦点临时点名一个强顾问，不写入本对话开关、模型/策略/思考深度或全局配置，状态与会话投影零污染；关闭态也可显式点名，但拒绝与主模型同路由。完整复用外发脱敏、确认预览、预算守卫与零工具单次派发契约，只读回显不调用 `agent.inject()`。
+- **单次临时强顾问路由（`/advisor ask`）**：`/advisor ask <provider>/<model> [--effort <level>] <焦点>`（支持 `-e`、`--effort=`、`none -> off`）针对单次焦点临时点名一个强顾问，不写入本对话开关、模型/策略/思考深度或全局配置，状态与会话投影零污染；关闭态也可显式点名，但拒绝与主模型同路由。完整复用外发脱敏、确认预览、预算守卫与标准无工具 LLM 路由（`tools: []` 与工具调用硬拦截），只读回显不调用 `agent.inject()`。
 - **有界对话上下文 + 工具调用参数（可裁剪与压缩）**：重建用户消息、助手正文、工具调用参数与结果、未 offload 图片块及 10 类运行时通知（`schedule` / `webhook` / `tool-jobs` / `team-message` / `agent-teams` / `subagent-settled` / `agent-message` / `goal` / `tool-goal` / `user-question-reply`；排除宿主时间/记忆/目录等系统快照与 `outcome=failed` 失败提示），转录部分受 `maxConversationBytes` 转录字节预算与单条上限裁剪；`compact` 模式压缩早期只读输出但保留参数摘要。
 - **收尾复核（初答可能已显示）**（对应上游 0.8.5）：回合收尾时宿主确定性地请顾问复核一次，有建议就交回主模型补充或改写回复；无必改硬伤（`NO_CONCERNS`）时默认静默，同一轮有次数上限防自激循环。
 - **覆盖水位与策略 epoch**：只有顾问**真正成功返回**才推进覆盖基线（工具通道、收尾复核各自一条水位），失败、超时与未确认一律不推进——否则会把没看过的工作记成「顾问已看过」。中途切换策略会递增 `strategyEpoch`，在途派发随之作废、零送达，但**已经花掉的调用配额不退还**。
@@ -255,7 +255,7 @@ P0：模型不主动问时，这条路径保证顾问仍然看过交付物；有
 | `maxConversationBytes` / `maxOutputTokens` / `maxEvents` / `maxFocusCodePoints` | 否（patch） | 转录字节预算（默认 `120000`，省略且窗口可验证时 `tool`、显式 `audit` 与 `finalReview` 最高扩至 `320000`，`proactive` 与未知窗口沿用 `120000`，显式配置含 `120000` 始终作为上限） / 输出控制：**未显式配置 `maxOutputTokens` 时插件不下发 `maxTokens`、不做声明上限上探、不做硬顶回退**；`maxTokens` 未定义时预算预占按 `ceil(输入字节/3)+4096` 保守输出预留计算（不是下发上限，不按 0），结束后按真实 usage 结算；宿主 `prepareCall` 可能填入模型默认 `maxTokens`，插件把宿主实际生效值 `hostMaxTokens` 与 `hostMaxTokensSource` 写入诊断、决策日志与 last dispatch（含 proactive 截断），因此界面与文档不宣称“无上限”。**显式配置 `maxOutputTokens` 时原样下发并记录来源；显式值可能低于模型默认或导致思考过程占满额度而截断，由用户自行承担，插件不再动态上探或代改。** 本地正文上限 `maxResponseBytes` 默认 `32768` 保持不变 / 本地事件窗口上限（默认 `4000`） / `focus` 提问码点上限（默认 `2048`，范围 `256–8192`，超限显式拒发并回报精确码点数与超出量；**隐私提示**：`focus` 在 `privacyTier=summary` 下同样会外发，调大上限会放大自由文本外发面，最小化场景建议保持默认） |
 | `contextMode` / `reviewProfile` | 否（patch） | `full` / `compact`；`general` / `security`。**实际来源**：安装补丁不写死 `contextMode`；工具通道与收尾复核按 `args.context` → 显式配置的 `contextMode` → `breakthrough` 策略下 `compact` → 否则 `full`；定时巡检在未显式配置时固定 `compact` |
 | `confirmBeforeSend` | 是 | 常规单包通道确认预览（桌面设置页四项全局高级配置之一：开启时先展示预览卡，关闭后静默脱敏发送；独立复核始终强制确认）。**实际来源**：代码归一化默认 `false`，安装补丁（`cordis.patch.yml`）同为 `false`；用户明确选「不发送」后同一任务的自动通道不再追问。新装默认静默脱敏外发；**独立复核（`/advisor audit`）不受此开关限制，派发前强制整包预览确认** |
-| `routeContract` / `routeTransport` / `routeSandbox` | 否（patch） | 单次派发契约、CLI 传输钉死、沙箱开关 |
+| `routeContract` / `routeTransport` / `routeSandbox` | 已删除 | 已移除并静默忽略；顾问侧默认走标准无工具 LLM 路由，第三方 CLI 桥接插件的沙箱与重试由其自身负责 |
 | `decisionLogPath` / `decisionLogMaxBytes` / `decisionLogMaxFiles` | 否（patch） | 日志路径与轮转阈值 |
 | `budgetMaxTokensPerSession` / `budgetMaxTokensPerDay` | 是（高级选项） | 会话内 / 每日的顾问 token 上限，`0` 或留空 = 不限（只在单个 DSH 进程内协调；已真实派发的已知 token 计入）；Web 设置页放在「高级选项」 |
 | `auditPolicy` / `auditFamilyPolicy` | 是（高级选项） | 显式独立复核通道（`explicit` 仅显式标记 / `off` 关闭）与复核模型谱系策略（`prefer_different` 尽量不同 / `require_verified_different` 必须核实不同），详见[显式独立复核](#显式独立复核advisor-audit) |

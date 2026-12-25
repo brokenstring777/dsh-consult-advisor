@@ -224,7 +224,6 @@ test('focus_too_long 在同一轮内限流落盘（最多 3 条），防止循�
     provider: 'custom-claude',
     model: 'claude-opus-5-5',
     confirmBeforeSend: false,
-    routeContract: 'allow-unverified',
   })
   const tool = createTool({ llm: {} }, () => config, runtime)
   const agent = { session: { id: 's-flood', header: { origin: 'user' } } }
@@ -318,7 +317,6 @@ test('tool 通道端到端：不下发 maxTokens，记录宿主 prepareCall 填�
     reasoningEffort: 'high',
     strategy: 'breakthrough',
     confirmBeforeSend: false,
-    routeContract: 'allow-unverified',
   })
   const tool = createTool(ctx, () => config, runtime)
   const agent = { session: { id: 's-trunc', header: { origin: 'user' } } }

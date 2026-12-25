@@ -1,10 +1,10 @@
 {
   "version": "0.15.0",
   "date": "2026-12-24",
-  "note": "0.15.0 PR 3 清理后配置分档：DEFAULTS 共 61 键（27 个活跃配置 + 34 个历史兼容键）。已移除 multiBatch 3 键（multiBatchEnabled/maxBatchesPerReview/maxChunkRetries）、refinement 3 键（refineEnabled/refineThreshold/maxRefinements）、maxInputTokens、auditDepth、auditTemplate 共 9 键；旧配置携带时静默忽略、不报错、不产生行为。confirmBeforeSend 新装默认 false（常规单包静默脱敏外发；/advisor audit 始终强制确认）。桌面设置页只显示四项全局高级配置（confirmBeforeSend/redactBeforeSend/privacyTier/decisionLogEnabled）；enabled/strategy/finalReview 已隐藏，由顾问胶囊、DSH Go 面板或 /advisor 按对话控制。",
+  "note": "0.15.0 配置分档：DEFAULTS 共 58 键（25 个活跃配置 + 33 个历史兼容键）。已移除 multiBatch 3 键（multiBatchEnabled/maxBatchesPerReview/maxChunkRetries）、refinement 3 键（refineEnabled/refineThreshold/maxRefinements）、maxInputTokens、auditDepth、auditTemplate，以及第三方路由契约 3 键（routeContract/routeTransport/routeSandbox）共 12 键；旧配置携带时静默忽略、不报错、不产生行为。confirmBeforeSend 新装默认 false（常规单包静默脱敏外发；/advisor audit 始终强制确认）。桌面设置页只显示四项全局高级配置（confirmBeforeSend/redactBeforeSend/privacyTier/decisionLogEnabled）；enabled/strategy/finalReview 已隐藏，由顾问胶囊、DSH Go 面板或 /advisor 按对话控制。",
   "tiers": [
     {"id":"keep","label":"保留——有界面 / 明确场景","summary":"用户可通过桌面设置页四项全局高级配置、顾问胶囊 / DSH Go 面板（按对话）操作，或对应明确的高级使用场景；本轮不改行为（confirmBeforeSend 新装默认 false）。"},
-    {"id":"keep-internal","label":"保留——内部边界","summary":"不面向普通用户，但承担超时、预算、隔离、轮转、单派发契约等运行边界；本轮保留。"},
+    {"id":"keep-internal","label":"保留——内部边界","summary":"不面向普通用户，但承担超时、预算、隔离、轮转等运行边界；本轮保留。"},
     {"id":"freeze-constant-legacy-key","label":"冻结成常量（仍接受旧键）","summary":"值固定为常量，配置里写旧键仍可解析（不报错），但不改变行为；PR 3 清理后已无配置项：auditDepth/auditTemplate 旧键静默忽略，代码恒用 blind/general 常量。"},
     {"id":"deprecated","label":"标弃用（仍读不删）","summary":"旧覆盖上限三项（maxOutputTokens/maxConversationBytes/maxEvents，仍作为显式覆盖上限保留）与不产生提醒信号的 5 个卡住阈值；标弃用并从新配置引导中淡出，但归一化仍读取以兼容旧配置。"},
     {"id":"freeze-pending","label":"冻结待定","summary":"无真实收益证据前保持默认关闭/冻结；PR 3 移除 multiBatch 后已无配置项，旧 multiBatch 三键静默忽略。"}
@@ -44,9 +44,6 @@
     {"key":"breakthroughMaxPerTurn","default":2,"tier":"keep-internal","reason":"疑难会诊模式单轮咨询上限的内部边界。"},
     {"key":"strictPhaseContract","default":false,"tier":"keep-internal","reason":"phase/focus 阶段契约的兼容边界：false 兼容旧调用，true 严格拦截缺失项。"},
     {"key":"requireOwnerSource","default":true,"tier":"keep-internal","reason":"独立复核证据包要求来源归属校验的内部边界。"},
-    {"key":"routeContract","default":"single-dispatch","tier":"keep-internal","reason":"单次派发契约的内部适配边界，默认拒绝已知会二次派发的适配器。"},
-    {"key":"routeTransport","default":"","tier":"keep-internal","reason":"antigravity 传输选择的内部适配边界（single-dispatch 下要求 cli）。"},
-    {"key":"routeSandbox","default":false,"tier":"keep-internal","reason":"顾问路由沙箱开关的内部适配边界。"},
     {"key":"finalReview","default":true,"tier":"keep","reason":"旧全局键默认保留 `true`，仅作兼容读取（不会随对话开启静默派发）；本对话收尾复核默认关闭，已从 DSH Go 原生设置页隐藏，需在顾问胶囊 / DSH Go 面板 / `/advisor session finalReview on` 显式开启。"},
     {"key":"finalReviewTimeoutMs","default":300000,"tier":"keep-internal","reason":"收尾复核超时的内部边界。"},
     {"key":"finalReviewMaxPerTurn","default":2,"tier":"keep-internal","reason":"收尾复核单轮次数上限的内部边界。"},
@@ -72,5 +69,5 @@
     {"key":"stuckNoProgressSteps","default":10,"tier":"deprecated","reason":"无提醒信号阈值：无进展步数停滞不进入 stuckNudge 文案；标弃用。"},
     {"key":"stuckTestFailuresThreshold","default":2,"tier":"keep-internal","reason":"有提醒信号的卡住阈值：自测失败达到阈值才生成 test_failures 提醒候选；本轮冻结默认值。"}
   ],
-  "o6": {"activeCount":27,"groups":{"main":["enabled","route","reasoningEffort","strategy","finalReview","reviewEverySteps","scope","mainModels","confirmBeforeSend","privacyTier","redactBeforeSend","secretPolicy","outboundImagesEnabled","budgetMaxCallsPerSession","budgetMaxCallsPerDay","decisionLogEnabled"],"advanced":["auditPolicy","auditFamilyPolicy","modelContextWindow","contextStrategy","maxOutboundImages","maxOutboundImageBytes","budgetMaxTokensPerSession","budgetMaxTokensPerDay"],"deployment":["pilotPreset","routeTransport","routeSandbox"]},"compatCount":34,"compatRule":"其余 34 键继续兼容读取、隐藏于公开设置；不物理删除，默认值不变（confirmBeforeSend 新装默认 false）；见 CONFIG-TIERS.zh.md 的 O6 清单。"}
+  "o6": {"activeCount":25,"groups":{"main":["enabled","route","reasoningEffort","strategy","finalReview","reviewEverySteps","scope","mainModels","confirmBeforeSend","privacyTier","redactBeforeSend","secretPolicy","outboundImagesEnabled","budgetMaxCallsPerSession","budgetMaxCallsPerDay","decisionLogEnabled"],"advanced":["auditPolicy","auditFamilyPolicy","modelContextWindow","contextStrategy","maxOutboundImages","maxOutboundImageBytes","budgetMaxTokensPerSession","budgetMaxTokensPerDay"],"deployment":["pilotPreset"]},"compatCount":33,"compatRule":"其余 33 键继续兼容读取、隐藏于公开设置；不物理删除，默认值不变（confirmBeforeSend 新装默认 false）；见 CONFIG-TIERS.zh.md 的 O6 清单。"}
 }

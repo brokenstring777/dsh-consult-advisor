@@ -204,9 +204,6 @@ test('registerProbeRoute：客户端断连触发 res.close 时中止上游测活
     model: 'gpt-6.2-sol',
     reasoningEffort: '',
     fallbackRoute: '',
-    routeContract: 'allow-unverified',
-    routeTransport: '',
-    routeSandbox: false,
   }
   const dispose = registerProbeRoute(ctx, () => scopedConfig, { readSessionConfig: id => (id === 's1' ? scopedConfig : undefined) })
   assert.equal(registeredRoute.path, PROBE_ROUTE_PATH)
@@ -265,9 +262,6 @@ test('registerProbeRoute：限流前移至读 body 之前并附带 Retry-After�
     model: 'gpt-6.2-sol',
     reasoningEffort: '',
     fallbackRoute: '',
-    routeContract: 'allow-unverified',
-    routeTransport: '',
-    routeSandbox: false,
   }
   const dispose = registerProbeRoute(ctx, () => scopedConfig, {
     now: () => clock, rateMax: 1, rateWindowMs: 60_000,
@@ -410,9 +404,6 @@ test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与
     model: 'gpt-6.2-sol',
     reasoningEffort: 'medium',
     fallbackRoute: '',
-    routeContract: 'allow-unverified',
-    routeTransport: '',
-    routeSandbox: false,
   }
   const dispose = registerProbeRoute(ctx, () => scopedConfig, {
     now: () => clock, rateMax: 10, rateWindowMs: 60_000, dailyMax: 2,
@@ -526,11 +517,9 @@ test('P1 registerProbeRoute：必须带真实 sessionId；空/坏 body 与缺失
   }
   const globalConfig = {
     provider: 'global-p', model: 'global-m', reasoningEffort: '', fallbackRoute: 'backup/global-backup',
-    routeContract: 'allow-unverified', routeTransport: '', routeSandbox: false,
   }
   const sessionConfig = {
     provider: 'session-p', model: 'session-m', reasoningEffort: '', fallbackRoute: '',
-    routeContract: 'allow-unverified', routeTransport: '', routeSandbox: false,
   }
   const dispose = registerProbeRoute(ctx, () => globalConfig, {
     rateMax: 100, rateWindowMs: 60_000, dailyMax: 100,

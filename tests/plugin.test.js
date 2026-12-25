@@ -142,7 +142,6 @@ const ENABLED = {
   pilotPreset: 'pilot',
   provider: 'antigravity',
   model: 'gemini-4-hydrogen-medium',
-  routeTransport: 'cli',
 }
 
 async function activateSession(ctx, agent, provider = ENABLED.provider, model = ENABLED.model) {
@@ -272,7 +271,6 @@ test('全局 enabled 不再拦截：/advisor off 立即关闭本对话且工具�
     pilotPreset: 'pilot',
     provider: 'antigravity',
     model: 'gemini-4-hydrogen-medium',
-    routeTransport: 'cli',
   })
   const agent = await ctx.agents.add(makeAgent({ sessionId: 's1', agentPreset: 'pilot' }))
   await activateSession(ctx, agent)

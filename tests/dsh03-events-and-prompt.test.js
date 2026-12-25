@@ -612,7 +612,7 @@ test('AD-08：全局 enabled 变化不影响句柄、会话开关往返与热更
   }
   const dispose = apply(ctx, {
     enabled: ref('enabled'), pilotPreset: 'pilot', provider: ref('provider'), model: ref('model'),
-    route: ref('route'), strategy: ref('strategy'), routeTransport: 'cli',
+    route: ref('route'), strategy: ref('strategy'),
   })
   try {
     // 删除全局硬刹车后，句柄常驻；是否注入由每个会话的 activeForStep 决定。
@@ -653,7 +653,7 @@ test('AD-08：全局 enabled 变化不影响句柄、会话开关往返与热更
   assert.equal(prompt.stats().activeContexts, 0)
   const disposeReload = apply(ctx, {
     enabled: ref('enabled'), pilotPreset: 'pilot', provider: ref('provider'), model: ref('model'),
-    route: ref('route'), strategy: ref('strategy'), routeTransport: 'cli',
+    route: ref('route'), strategy: ref('strategy'),
   })
   assert.equal(prompt.stats().activeSections, 1)
   assert.equal(prompt.stats().activeContexts, 1)
@@ -682,7 +682,6 @@ test('AD-08：单侧注入抛错（context 失败 / section 失败 / dispose 失
       enabled: { get: () => state.enabled },
       provider: { get: () => state.provider },
       model: { get: () => state.model },
-      routeTransport: 'cli',
     })
     try {
       // 句柄常驻尝试在 apply 内发生：context 注入失败应反向清理刚注册的 section。

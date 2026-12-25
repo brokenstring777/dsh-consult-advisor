@@ -648,9 +648,6 @@ export function apply(ctx, rawConfig) {
           configuredReasoningEffort: typeof params?.reasoningEffort === 'string' && params.reasoningEffort !== ''
             ? params.reasoningEffort
             : config.reasoningEffort,
-          routeContract: config.routeContract,
-          routeTransport: config.routeTransport,
-          routeSandbox: config.routeSandbox,
         })
       },
       writeGlobal,

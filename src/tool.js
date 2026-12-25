@@ -12,7 +12,7 @@
  *   - 逐次确认预览（可选关闭，见 config.confirmBeforeSend）。
  */
 
-import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
+import { lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
 import { estimateReservationTokens } from './budget.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
@@ -344,15 +344,6 @@ export function createTool(
 
       if (typeof sessionId !== 'string') return buildResult('not_applicable', { reason: 'no_session' })
       runtime.syncStrategy?.(agent.session, config.strategy)
-
-      const routeBlock = advisorRouteBlockReason(sessionRoute.provider, config.routeContract, config.routeTransport)
-      if (routeBlock) {
-        return buildResult('unavailable', {
-          reason: routeBlock,
-          failureText: `顾问模型不可用（${routeBlock}），本轮没有给出意见。`,
-          route,
-        })
-      }
 
       const readRoute = current => {
         const override = advisorState?.get(sessionId)
