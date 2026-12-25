@@ -641,9 +641,14 @@ export function createAdvisorCommand(io) {
         if (Object.keys(safe).length === 0) return
         try { await io.rememberSelection(safe, sessionId) } catch { /* 记住失败不阻断本对话命令 */ }
       }
-      const modelInfo = typeof io.readModelInfo === 'function' && activeProvider && activeModel
-        ? io.readModelInfo(activeProvider, activeModel)
-        : undefined
+      let modelInfo
+      try {
+        modelInfo = typeof io.readModelInfo === 'function' && activeProvider && activeModel
+          ? await Promise.resolve(io.readModelInfo(activeProvider, activeModel))
+          : undefined
+      } catch {
+        modelInfo = undefined
+      }
       const current = {
         enabled: enabledForSession,
         enabledReason,
@@ -963,6 +968,8 @@ export function createAdvisorCommand(io) {
           route: `${parsed.provider}/${parsed.model}`,
         })
         const nextEnabled = next.enabled === true
+        const nextHasEffort = typeof next.reasoningEffort === 'string' && next.reasoningEffort !== ''
+        const clearedSetEffort = setEffortPatch !== undefined
         return {
           kind: 'success',
           text: renderAdvisorStatus({
@@ -972,11 +979,14 @@ export function createAdvisorCommand(io) {
             provider: next.provider,
             model: next.model,
             route: `${next.provider}/${next.model}`,
+            reasoningEffort: nextHasEffort
+              ? next.reasoningEffort
+              : (clearedSetEffort ? '' : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : '')),
             sessionSources: {
               enabled: typeof next.enabled === 'boolean' ? 'session' : 'default',
               strategy: typeof next.strategy === 'string' && next.strategy !== '' ? 'session' : sessionSources.strategy,
               route: 'session',
-              reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
+              reasoningEffort: nextHasEffort ? 'session' : (clearedSetEffort ? 'default' : sessionSources.reasoningEffort),
             },
           }, false),
         }

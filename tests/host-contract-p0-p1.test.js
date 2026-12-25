@@ -801,3 +801,91 @@ test('P2-6 probeRoute：会话级自定义 effort 传给 configuredReasoningEffo
   assert.equal(tested.kind, 'success', tested.text)
   assert.equal(prepared.at(-1).reasoningEffort, 'high')
 })
+
+test('真机接线 E2E：apply 下 readModelInfo 走 readModelMetadata，切模型清退 effort 且回显与 status 同步', async () => {
+  const registeredCommands = []
+  const modelInfoCalls = []
+  const llm = {
+    listProviders: () => [{ id: 'p-text', name: 'P Text' }],
+    async listModels() {
+      // 宿主真实 listModels 只有展示字段，不含 reasoning。
+      return [{ id: 'm-a', name: 'Model A' }, { id: 'm-b', name: 'Model B' }]
+    },
+    async resolveModelInfo(provider, model) {
+      modelInfoCalls.push(`${provider}/${model}`)
+      return {
+        provider,
+        id: model,
+        contextWindow: 128_000,
+        reasoning: { efforts: ['off', 'low', 'high'], defaultEffort: 'low' },
+      }
+    },
+    async prepareCall(config) {
+      return {
+        config: { ...config },
+        async *stream() {
+          yield { type: 'text-delta', index: 0, text: 'OK' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+        },
+      }
+    },
+  }
+  const ctx = {
+    llm,
+    get: () => undefined,
+    userQuestions: { async ask() { throw new Error('no prompt expected') } },
+    systemPrompt: { section() { return () => {} }, context() { return () => {} } },
+    commands: { register(def) { registeredCommands.push(def); return () => {} } },
+    tools: { include() { return () => {} }, getAll() { return [] } },
+    agents: { list: () => [], get: () => undefined },
+    on() { return () => {} },
+    logger: { info() {}, warn() {}, error() {} },
+  }
+  const disposePlugin = apply(ctx, {
+    enabled: false,
+    provider: 'p-text',
+    model: 'm-a',
+    reasoningEffort: '',
+    decisionLogEnabled: false,
+    confirmBeforeSend: false,
+  })
+  try {
+    const command = registeredCommands.find(c => c.name === 'advisor') ?? registeredCommands[0]
+    assert.ok(command)
+    const agent = {
+      id: 's-e2e-meta',
+      session: { id: 's-e2e-meta', header: { delegationDepth: 0, isSeeded: false } },
+      model: { current: () => ({ provider: 'main-model', model: 'main' }) },
+    }
+    const run = rawInput => command.handler({ agent, rawInput })
+
+    // 1) 顶层 /advisor <p>/<m>（parsed.action === 'set'）路径清退与回显同步
+    assert.equal((await run('session model p-text/m-a')).kind, 'success')
+    assert.equal((await run('session reasoningEffort xhigh')).kind, 'success')
+    const setRes = await run('p-text/m-b')
+    assert.equal(setRes.kind, 'success', setRes.text)
+    assert.ok(setRes.text.includes('model=p-text/m-b'))
+    assert.ok(!setRes.text.includes('effort=xhigh'), 'set 当次回显不得残留已清退的 effort=xhigh')
+    assert.ok(!setRes.text.includes('Effort: xhigh'))
+    assert.ok(setRes.text.includes('effort=adapter default') && setRes.text.includes('Effort: adapter default'), setRes.text)
+    const sessionAfterSet = await run('session status')
+    assert.ok(sessionAfterSet.text.includes('effort=adapter default'), sessionAfterSet.text)
+    assert.ok(!sessionAfterSet.text.includes('effort=xhigh'))
+
+    // 2) /advisor session model <p>/<m> 路径清退与回显同步
+    assert.equal((await run('session model p-text/m-b')).kind, 'success')
+    assert.equal((await run('session reasoningEffort xhigh')).kind, 'success')
+    const sessionModelRes = await run('session model p-text/m-a')
+    assert.equal(sessionModelRes.kind, 'success', sessionModelRes.text)
+    assert.ok(!sessionModelRes.text.includes('effort=xhigh'), 'session model 当次回显不得残留 effort=xhigh')
+    assert.ok(sessionModelRes.text.includes('effort=adapter default'))
+
+    // 3) /advisor status 正常展示经 resolveModelInfo 解析到的真实 modelInfo（而非 Promise 或纯列表项）
+    const status = await run('status')
+    assert.equal(status.kind, 'success')
+    assert.ok(status.text.includes('Effort: adapter default (model default: low) · declared: off, low, high'), status.text)
+    assert.ok(modelInfoCalls.includes('p-text/m-a'), 'readModelInfo 确实调用了 resolveModelInfo')
+  } finally {
+    await disposePlugin?.()
+  }
+})

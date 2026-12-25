@@ -34,7 +34,7 @@ import {
 import { armAudit, createAuditHook, createAuditObserver, createAuditPreStep } from './src/audit.js'
 import { applyDynamicChoiceFields, applyStaticChoiceFields, joinRoute, splitRoute } from './src/dsh-go/choice-fields.js'
 import { buildStatsText, createDshGoHost } from './src/dsh-go/host.js'
-import { readModelCatalog } from './src/dsh-go/model-catalog.js'
+import { readModelCatalog, readModelMetadata } from './src/dsh-go/model-catalog.js'
 import { createFinalReviewHook } from './src/final-review.js'
 import { createInsights } from './src/insights.js'
 import { mainModelSection, stuckNudge } from './src/policy.js'
@@ -624,11 +624,20 @@ export function apply(ctx, rawConfig) {
         }
       },
       readCatalog,
-      readModelInfo: (provider, model) => {
-        if (!Array.isArray(catalogGroups) || !provider || !model) return undefined
-        const group = catalogGroups.find(item => item?.id === provider)
-        if (!group || !Array.isArray(group.models)) return undefined
-        return group.models.find(item => item?.id === model || item?.model === model)
+      readModelInfo: async (provider, model) => {
+        let cached
+        if (Array.isArray(catalogGroups) && provider && model) {
+          const group = catalogGroups.find(item => item?.id === provider)
+          if (group && Array.isArray(group.models)) {
+            cached = group.models.find(item => item?.id === model || item?.model === model)
+          }
+        }
+        try {
+          const resolved = await readModelMetadata(ctx, provider, model)
+          return resolved ?? cached
+        } catch {
+          return cached
+        }
       },
       probeRoute: params => {
         const config = current().config
