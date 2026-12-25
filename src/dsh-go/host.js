@@ -45,6 +45,7 @@ const TOAST_PROVIDER_EMPTY = '该服务暂无可用模型'
 const TOAST_PROVIDER_INVALID = '请选择顾问服务'
 const TOAST_MODEL_INVALID = '请选择顾问模型'
 const TOAST_COPIED = '已复制统计'
+const TOAST_PROBE_SENT = '已发起顾问测活'
 
 /**
  * 注册 DSH Go 原生插槽。
@@ -226,6 +227,17 @@ export function createDshGoHost(deps) {
     )
   })
 
+  // 0ms 同步派发 /advisor test：绝不 await 上游网络测活（桥接回调有 3 秒硬超时）。
+  const testAdvisor = (scope, _panelId) => sessionAction(scope, config => {
+    if (typeof config.provider !== 'string' || config.provider === '' || typeof config.model !== 'string' || config.model === '') {
+      return toastOnly(TOAST_NEED_MODEL)
+    }
+    return [
+      { type: 'command', name: 'advisor', args: 'test' },
+      { type: 'toast', text: TOAST_PROBE_SENT },
+    ]
+  })
+
   const register = function register(ctx) {
     const dshGo = ctx.dshGo
     if (dshGo === undefined || dshGo === null) return () => {}
@@ -280,6 +292,7 @@ export function createDshGoHost(deps) {
             'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-stats'),
             'advisor-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-stats'),
             'open-model-picker': () => ({ open: 'panel:advisor-model' }),
+            'test-advisor': (scope, event) => testAdvisor(scope, 'advisor-stats'),
             'copy-stats': scope => {
               const config = readSessionState(scope)
               const stats = readStats(scope?.sessionId)
@@ -334,6 +347,7 @@ export function createDshGoHost(deps) {
             'toggle-final-review': (scope, event) => setFinalReview(scope, event, 'advisor-model'),
             'advisor-strategy': (scope, event) => setStrategy(scope, event, 'advisor-model'),
             'advisor-effort': (scope, event) => setReasoningEffort(scope, event, 'advisor-model'),
+            'test-advisor': (scope, event) => testAdvisor(scope, 'advisor-model'),
             'advisor-provider': async (scope, event) => {
               if (!catalogLoaded || catalogSnapshot.length === 0) await refreshCatalog()
               return sessionAction(scope, config => {

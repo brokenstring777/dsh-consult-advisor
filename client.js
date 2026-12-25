@@ -63,6 +63,8 @@ window.__ModuleLoader__.load({
         reviewTailDisposition: '独立复核回执（谱系未核实）',
         reviewTailResponded: '主模型已回应',
         reviewTailFailuresCount: '本轮另有 {n} 次未完成',
+        reviewRowTextOnly: '纯文本复核',
+        reviewRowDroppedNit: '已滤 {n} 条 nit',
         reviewTailShow: '查看建议',
         reviewTailShowReason: '查看原因',
         reviewTailHide: '收起',
@@ -112,6 +114,18 @@ window.__ModuleLoader__.load({
         redactBeforeSendHint: '把路径、邮箱、长数字等机器标识在发送前打码。',
         commandFailed: '命令执行失败，请查看 /advisor status。',
         failed: '保存失败，请重试。',
+        probeAction: '测试连通',
+        probeTesting: '测试中…',
+        probeIdle: '检测',
+        probeOk: '已连通 · {ms}',
+        probeErrAuxDisabled: '未放行辅助调用：请在模型插件设置中开启 allowAuxiliary',
+        probeErrRateLimitedRetry: '触发限流，请 {s} 秒后重试',
+        probeErrRateLimited: '触发限流，请稍后再试',
+        probeErrAuth: '鉴权失败或当前路由受限',
+        probeErrTimeout: '测活响应超时',
+        probeErrEmpty: '返回空正文，建议降低思考深度或重试',
+        probeErrNoEndpoint: '当前环境未挂载测活接口，可在对话运行 /advisor test',
+        probeErrGeneric: '测活失败：{detail}',
       },
       en: {
         nav: 'Advisor',
@@ -163,6 +177,8 @@ window.__ModuleLoader__.load({
         reviewTailDisposition: 'Audit disposition (lineage unverified)',
         reviewTailResponded: 'main model responded',
         reviewTailFailuresCount: '{n} more incomplete this turn',
+        reviewRowTextOnly: 'Text-only review',
+        reviewRowDroppedNit: '{n} nit filtered',
         reviewTailShow: 'View advice',
         reviewTailShowReason: 'View reason',
         reviewTailHide: 'Hide',
@@ -212,6 +228,18 @@ window.__ModuleLoader__.load({
         redactBeforeSendHint: 'Mask paths, emails and long numbers before sending.',
         commandFailed: 'Command failed. Check /advisor status.',
         failed: 'Could not save. Try again.',
+        probeAction: 'Test connection',
+        probeTesting: 'Testing…',
+        probeIdle: 'Run',
+        probeOk: 'Connected · {ms}',
+        probeErrAuxDisabled: 'Auxiliary calls disabled: enable allowAuxiliary in the model plugin settings',
+        probeErrRateLimitedRetry: 'Rate limited, retry in {s}s',
+        probeErrRateLimited: 'Rate limited, please try again later',
+        probeErrAuth: 'Authentication failed or route restricted',
+        probeErrTimeout: 'Probe request timed out',
+        probeErrEmpty: 'Empty reply body; try a lower thinking depth or retry',
+        probeErrNoEndpoint: 'Probe endpoint unavailable here; run /advisor test in chat',
+        probeErrGeneric: 'Probe failed: {detail}',
       },
     }
 
@@ -307,6 +335,8 @@ window.__ModuleLoader__.load({
       '.ca-reviewTitle{flex:none;font-weight:500}',
       '.ca-reviewSep{flex:none;width:2px;height:2px;margin:0 2px;border-radius:1px;background:var(--dsw-alias-label-caption,#9ca3af)}',
       '.ca-reviewRoute{flex:none;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12px}',
+      '.ca-reviewTag{flex:none;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 6px;border-radius:999px;font-size:11px;line-height:18px;color:var(--dsw-alias-label-secondary,#4b5563);background:var(--dsw-alias-bg-module-platform,rgba(127,127,127,.12))}',
+      'body[data-ds-dark-theme] .ca-reviewTag{color:#d6d3cd;background:rgba(255,255,255,.1)}',
       '.ca-reviewPreview{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:12.5px}',
       '.ca-reviewChevron{flex:none;color:var(--dsw-alias-label-secondary,#6b7280);transition:transform .12s ease}',
       '.ca-reviewBody{box-sizing:border-box;width:calc(100% - 20px);max-height:200px;margin:4px 0 6px 20px;padding:10px 12px;overflow:auto;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-markdown-code-block,rgba(127,127,127,.08));color:var(--dsw-alias-label-secondary,#374151);font-size:12.5px;line-height:18px;white-space:pre-wrap;word-break:break-word}',
@@ -370,6 +400,11 @@ window.__ModuleLoader__.load({
       // 深色主题对比度覆盖
       'body[data-ds-dark-theme] .ca-pop .ca-warnBanner{color:#fcd34d;background-color:rgba(245,158,11,.16)}',
       'body[data-ds-dark-theme] .ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#9C9A92)}',
+      '.ca-probeStatus{margin:1px 8px 4px;padding:4px 8px;border-radius:var(--dsw-radius-sm,6px);font-size:11.5px;line-height:16px;white-space:normal;word-break:break-word}',
+      '.ca-probeOk{color:var(--dsw-alias-state-success-primary,#15803d);background:rgba(16,185,129,.1)}',
+      '.ca-probeErr{color:var(--dsw-alias-state-danger,#b42318);background:rgba(239,68,68,.09)}',
+      'body[data-ds-dark-theme] .ca-probeOk{color:#34d399;background:rgba(16,185,129,.16)}',
+      'body[data-ds-dark-theme] .ca-probeErr{color:#fca5a5;background:rgba(239,68,68,.16)}',
       'body[data-ds-dark-theme] .ca-popSingle .ca-capsuleNotice.ca-hint{color:var(--dsw-alias-label-secondary,#C2C0B6);background-color:rgba(255,255,255,.06)}',
       '@media (prefers-reduced-motion:reduce){.ca-pop{animation:none}.ca-switch,.ca-switchKnob,.ca-popCell,.ca-menuBackBtn,.ca-menuOption,.ca-menuItem{transition:none}}',
       '@media (max-width:300px){.ca-pop.ca-popSingle{padding:3px;border-radius:var(--dsw-radius-md,8px)}}',
@@ -561,11 +596,18 @@ window.__ModuleLoader__.load({
       return fetchFn(resolveHttpOrigin() + PROBE_PATH, init).then(function (res) {
         if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
         if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+        var retryHeader = !res.ok && res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null
+        var retrySec = retryHeader !== null && retryHeader !== undefined && retryHeader !== '' ? Math.ceil(Number(retryHeader)) : 0
         return res.json().then(function (data) {
-          if (data && typeof data === 'object') return data
-          return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_response' }
+          var retryExtra = Number.isInteger(retrySec) && retrySec > 0 ? { retryAfterSeconds: retrySec } : {}
+          if (data && typeof data === 'object') {
+            if (res.ok) return data
+            var withMeta = typeof data.httpStatus === 'number' ? data : Object.assign({ httpStatus: res.status }, data)
+            return typeof withMeta.retryAfterSeconds === 'number' ? withMeta : Object.assign({}, withMeta, retryExtra)
+          }
+          return { ok: false, status: 'unavailable', reason: 'invalid_response', httpStatus: res.status }
         }, function () {
-          return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_json' }
+          return { ok: res.ok, status: res.ok ? 'ok' : (res.status === 401 || res.status === 403 ? 'forbidden' : 'unavailable'), reason: 'invalid_json', httpStatus: res.status }
         })
       }, function () {
         return { ok: false, status: 'no_endpoint', reason: 'network_error' }
@@ -1184,6 +1226,28 @@ window.__ModuleLoader__.load({
     // consult-advisor 输入框工具栏胶囊与单页会话控制面板（由 scripts/build-client.mjs 拼入 client.js）。
     // 顾问按对话自决：这里只读写当前对话的模型、开关与策略，不再提供全局页或全局写入口。
 
+    function formatProbeFailureText(t, res) {
+      var r = res !== null && typeof res === 'object' ? res : {}
+      var status = typeof r.status === 'string' ? r.status : ''
+      var reason = typeof r.reason === 'string' ? r.reason : ''
+      var code = typeof r.code === 'string' ? r.code : ''
+      var httpStatus = r.httpStatus
+      if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
+      if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
+        return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
+          ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
+          : t.probeErrRateLimited
+      }
+      if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
+        return t.probeErrAuth
+      }
+      if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
+      if (reason === 'empty_output_after_reasoning' || reason === 'empty_probe_output') return t.probeErrEmpty
+      if (status === 'no_endpoint') return t.probeErrNoEndpoint
+      var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
+      return t.probeErrGeneric.replace('{detail}', detail)
+    }
+
     function createAdvisorCapsule(deps) {
       var h = deps.h
       var useState = deps.useState
@@ -1356,11 +1420,31 @@ window.__ModuleLoader__.load({
         var posState = useState(null)
         var popPos = posState[0]
         var setPopPos = posState[1]
+        var probeStateHook = useState({ status: 'idle' })
+        var probeState = probeStateHook[0]
+        var setProbeState = probeStateHook[1]
 
         var wrapRef = useRef(null)
         var triggerRef = useRef(null)
         var popRef = useRef(null)
+        var probeSeqRef = useRef(0)
         var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
+        var probeDisabled = controlsDisabled || !hasModel || probeState.status === 'loading'
+
+        // 路由（模型/思考深度）或会话变化时清空旧测活结果并作废在途请求，避免旧绿灯误导。
+        useEffect(function () {
+          probeSeqRef.current += 1
+          setProbeState(function (prev) { return prev.status === 'idle' ? prev : { status: 'idle' } })
+          return function () { probeSeqRef.current += 1 }
+        }, [sessionId, provider, model, effort])
+
+        // 关闭弹出面板时作废在途测活回包并复位 loading，避免重开面板卡在「测试中…」。
+        useEffect(function () {
+          if (!open) {
+            probeSeqRef.current += 1
+            setProbeState(function (prev) { return prev.status === 'loading' ? { status: 'idle' } : prev })
+          }
+        }, [open])
 
         useEffect(function () {
           if (!remoteReady) return
@@ -1550,6 +1634,32 @@ window.__ModuleLoader__.load({
           setCatalog(function (prev) { return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined } })
           setRetryKey(retryKey + 1)
         }
+        var runProbe = function () {
+          if (probeDisabled) return
+          var seq = probeSeqRef.current + 1
+          probeSeqRef.current = seq
+          setProbeState({ status: 'loading' })
+          var request
+          try {
+            request = postProbe({ sessionId: sessionId, provider: provider, model: model, reasoningEffort: effort })
+          } catch (_error) {
+            request = Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'request_failed' })
+          }
+          Promise.resolve(request).then(function (result) {
+            if (probeSeqRef.current !== seq) return
+            if (result && result.status === 'ok' && result.ok !== false) {
+              setProbeState({ status: 'ok', durationMs: result.durationMs })
+            } else {
+              setProbeState({ status: 'error', result: result && typeof result === 'object' ? result : {} })
+            }
+          }, function () {
+            if (probeSeqRef.current !== seq) return
+            setProbeState({ status: 'error', result: { ok: false, status: 'unavailable', reason: 'probe_request_failed' } })
+          })
+        }
+        var probeValueText = probeState.status === 'loading'
+          ? t.probeTesting
+          : (probeState.status === 'ok' ? formatDurationMs(probeState.durationMs) : t.probeIdle)
 
         var sameModelWarnNode = sameModelAsMain
           ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
@@ -1632,6 +1742,28 @@ window.__ModuleLoader__.load({
             disabled: controlsDisabled,
             onClick: toggleFinalReview,
           }, h('span', { className: 'ca-switchKnob' }))))
+        homeChildren.push(h('button', {
+          key: 'probeRow',
+          type: 'button',
+          className: 'ca-popCell',
+          'data-action': 'test-advisor',
+          'aria-label': t.probeAction,
+          disabled: probeDisabled,
+          'aria-busy': probeState.status === 'loading' ? 'true' : 'false',
+          onClick: runProbe,
+        },
+        h('span', { className: 'ca-popCellLabel' }, t.probeAction),
+        h('span', { className: 'ca-popCellValue' }, probeValueText)))
+        if (probeState.status === 'ok' || probeState.status === 'error') {
+          homeChildren.push(h('div', {
+            key: 'probeStatus',
+            className: probeState.status === 'ok' ? 'ca-probeStatus ca-probeOk' : 'ca-probeStatus ca-probeErr',
+            role: probeState.status === 'error' ? 'alert' : 'status',
+            'data-probe-status': probeState.status,
+          }, probeState.status === 'ok'
+            ? t.probeOk.replace('{ms}', formatDurationMs(probeState.durationMs))
+            : formatProbeFailureText(t, probeState.result)))
+        }
         if (hint !== '') {
           homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
         }
@@ -2018,6 +2150,8 @@ window.__ModuleLoader__.load({
             // 硬套建议解析会把运行时声明当成顾问意见展示出来。
             advice: failureBody !== '' ? failureBody : adviceBody,
             decisionId: extractDecisionId(source),
+            droppedNit: Number.isInteger(source.droppedNit) && source.droppedNit > 0 ? source.droppedNit : 0,
+            reviewScope: source.reviewScope === 'text_only' ? 'text_only' : '',
           }
         },
         update: function (context) {
@@ -2277,6 +2411,14 @@ window.__ModuleLoader__.load({
         h('span', { className: 'ca-reviewTitle' }, titleText),
         data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
+        data.reviewScope === 'text_only' ? h('span', {
+          className: 'ca-reviewTag',
+          'data-advisor-review-scope': 'text_only',
+        }, lang.reviewRowTextOnly) : null,
+        typeof data.droppedNit === 'number' && data.droppedNit > 0 ? h('span', {
+          className: 'ca-reviewTag',
+          'data-advisor-dropped-nit': String(data.droppedNit),
+        }, lang.reviewRowDroppedNit.replace('{n}', String(data.droppedNit))) : null,
         auditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         auditBadge !== '' ? h('span', {
           className: (unresolved > 0 || (isDisposition && disagreed > 0)) ? 'ca-reviewFailureKind' : 'ca-reviewRoute',

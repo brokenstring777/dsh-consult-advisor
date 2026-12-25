@@ -84,11 +84,18 @@ function postProbe(payload) {
   return fetchFn(resolveHttpOrigin() + PROBE_PATH, init).then(function (res) {
     if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
     if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+    var retryHeader = !res.ok && res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null
+    var retrySec = retryHeader !== null && retryHeader !== undefined && retryHeader !== '' ? Math.ceil(Number(retryHeader)) : 0
     return res.json().then(function (data) {
-      if (data && typeof data === 'object') return data
-      return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_response' }
+      var retryExtra = Number.isInteger(retrySec) && retrySec > 0 ? { retryAfterSeconds: retrySec } : {}
+      if (data && typeof data === 'object') {
+        if (res.ok) return data
+        var withMeta = typeof data.httpStatus === 'number' ? data : Object.assign({ httpStatus: res.status }, data)
+        return typeof withMeta.retryAfterSeconds === 'number' ? withMeta : Object.assign({}, withMeta, retryExtra)
+      }
+      return { ok: false, status: 'unavailable', reason: 'invalid_response', httpStatus: res.status }
     }, function () {
-      return { ok: res.ok, status: res.ok ? 'ok' : 'unavailable', reason: 'invalid_json' }
+      return { ok: res.ok, status: res.ok ? 'ok' : (res.status === 401 || res.status === 403 ? 'forbidden' : 'unavailable'), reason: 'invalid_json', httpStatus: res.status }
     })
   }, function () {
     return { ok: false, status: 'no_endpoint', reason: 'network_error' }

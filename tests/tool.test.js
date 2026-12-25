@@ -752,7 +752,8 @@ test('O1 breakthrough 非 final：全 [nit] 静默丢弃；[blocker]+[nit] 只�
   assert.match(nitText, /NO_CONCERNS/)
   assert.doesNotMatch(nitText, /Tidy the heading/)
   const nitCardTexts = JSON.stringify(advisorCardView({ phase: 'solve' }, nitResult))
-  assert.ok(nitCardTexts.includes('顾问在本次审阅范围内未提出问题。'), nitCardTexts)
+  assert.equal(nitResult.nitFilteredCount, 2)
+  assert.ok(nitCardTexts.includes('顾问仅提出 2 条低严重度建议（[nit]），已静默过滤。'), nitCardTexts)
   assert.ok(!nitCardTexts.includes('顾问没有留下正文。'))
 
   const mixed = makeCtx({ advisorOutput: '[blocker] Fix the off-by-one in merge.\n[nit] Rename the variable.\n[concern] Check the empty input.' })

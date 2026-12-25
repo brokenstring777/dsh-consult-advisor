@@ -34,10 +34,10 @@
  * 旧观察队列，避免旧口径与新机制数据混合统计。
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { decisionsPath } from '../src/decision-log.js'
+import { createDecisionLog, decisionsPath } from '../src/decision-log.js'
 
 /** 观察起点 T0（ms epoch）：v0.12.1 装入 desktop profile 的时刻。 */
 export const T0_MS = Date.parse('2026-12-18T02:10:08.134+08:00')
@@ -287,19 +287,11 @@ export function summarizeObservation(records, options = {}) {
   }
 }
 
-function readRecords(file) {
-  if (!existsSync(file)) return []
-  const raw = readFileSync(file, 'utf8')
-  const out = []
-  for (const line of raw.split(/\r?\n/)) {
-    if (line.trim() === '') continue
-    try {
-      out.push(JSON.parse(line))
-    } catch {
-      // 损坏行跳过：只读统计不应因一行脏数据整体失败。
-    }
-  }
-  return out
+export function readObservationRecords(file) {
+  if (typeof file !== 'string' || file === '') return []
+  // 与 scripts/report.mjs 完全同源：合并 decisions.N.jsonl 轮转分片与当前文件；
+  // file 不存在但有 .1.jsonl 时 readAll() 仍会读轮转分片，全不存在时返回 []。
+  return createDecisionLog({ path: file }).readAll()
 }
 
 /** 渲染人读文本摘要。 */
@@ -356,7 +348,7 @@ if (isMain) {
   }
   const rawLog = arg('log', '')
   const logPath = rawLog !== '' ? resolve(rawLog) : decisionsPath()
-  const records = readRecords(logPath)
+  const records = readObservationRecords(logPath)
   if (records.length === 0) {
     console.error(`consult-advisor observe: no records read from ${logPath}`)
     process.exit(1)

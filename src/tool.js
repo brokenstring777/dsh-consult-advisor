@@ -935,6 +935,7 @@ export function createTool(
           ...(finalCoverage !== undefined ? { coverage: finalCoverage } : {}),
           ...(config.strategy === 'breakthrough' ? { strategy: 'breakthrough' } : {}),
           ...(breakthroughTool && noticeOnly && !partial ? { finalOutcome: 'no_concerns' } : {}),
+          ...(severityGate && severityGate.dropped > 0 ? { nitFilteredCount: severityGate.dropped } : {}),
           route: effectiveRoute,
           durationMs,
           ...sanitizedUsage === undefined ? {} : { usage: sanitizedUsage },
