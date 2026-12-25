@@ -342,6 +342,9 @@ export function buildResult(status, extra = {}) {
       result.strategy = extra.strategy
     }
     if (extra.finalOutcome === 'no_concerns') result.finalOutcome = 'no_concerns'
+    if (Number.isInteger(extra.nitFilteredCount) && extra.nitFilteredCount > 0) {
+      result.nitFilteredCount = extra.nitFilteredCount
+    }
   } else {
     result.reason = extra.reason ?? REASONS[status]
     if (typeof extra.code === 'string' && extra.code.length > 0) result.code = extra.code
@@ -386,6 +389,7 @@ export const OUTPUT_SCHEMA = {
     advice: { type: 'string' },
     strategy: { type: 'string', enum: ['minimax', 'breakthrough', 'proactive'] },
     finalOutcome: { type: 'string', enum: ['no_concerns'] },
+    nitFilteredCount: { type: 'number' },
     partial: { type: 'boolean' },
     partialReasons: { type: 'array', items: { type: 'string', enum: [...PARTIAL_REASONS] } },
     truncated: { type: 'boolean' },

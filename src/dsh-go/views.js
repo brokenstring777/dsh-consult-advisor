@@ -296,8 +296,12 @@ export function advisorCardView(args, value) {
     if (limits.advisor && !covLine) details.push('顾问判断证据不足。')
     if (limits.unspecified) details.push('证据不足，具体原因未记录。')
     if (value.partial && !details.length && !covLine) details.push('审阅不完整，仅供参考。')
-    if (details.length) children.push({ type: 'text', text: details.join(' '), tone: 'muted' })
+    const hasNitFiltered = Number.isInteger(value.nitFilteredCount) && value.nitFilteredCount > 0
     const clipped = clipAdvice(typeof value.advice === 'string' ? value.advice : '')
+    if (hasNitFiltered && clipped.text.length > 0) {
+      details.push(`已过滤 ${value.nitFilteredCount} 条低严重度建议（[nit]）。`)
+    }
+    if (details.length) children.push({ type: 'text', text: details.join(' '), tone: 'muted' })
     if (clipped.text.length > 0) {
       children.push({
         type: 'text',
@@ -305,7 +309,9 @@ export function advisorCardView(args, value) {
       })
     } else {
       const text = isFinalNoConcerns(args, value) || value?.finalOutcome === 'no_concerns'
-        ? '顾问在本次审阅范围内未提出问题。'
+        ? (hasNitFiltered
+          ? `顾问仅提出 ${value.nitFilteredCount} 条低严重度建议（[nit]），已静默过滤。`
+          : '顾问在本次审阅范围内未提出问题。')
         : '顾问没有留下正文。'
       children.push({ type: 'text', text, tone: 'muted' })
     }
@@ -416,6 +422,7 @@ export function advisorPanelView(config, stats, globalStats) {
           { label: config.enabled ? '关闭顾问' : '开启顾问', action: 'toggle-enabled', style: 'primary' },
           { label: '选择顾问模型', action: 'open-model-picker' },
           { label: '复制统计', action: 'copy-stats' },
+          { label: '测试连通', action: 'test-advisor' },
         ],
       },
       {
@@ -844,6 +851,11 @@ export function advisorModelPickerView(config, groups, options = {}) {
     value: effortValue,
     options: effortOptions,
     onChange: 'advisor-effort',
+  })
+
+  children.push({
+    type: 'actions',
+    items: [{ label: '测试连通', action: 'test-advisor' }],
   })
 
   children.push({

@@ -127,6 +127,8 @@ export function buildFinalReviewMessage(input) {
       form: 'notice',
       summary: buildReviewSummary({ outcome: input.outcome === 'partial' ? 'partial' : 'advice', route: input.route }),
       ...decisionId === '' ? {} : { decisionId },
+      ...(Number.isInteger(input?.droppedNit) && input.droppedNit > 0 ? { droppedNit: input.droppedNit } : {}),
+      ...(input?.reviewScope === 'text_only' ? { reviewScope: 'text_only' } : {}),
     },
     content: [{ type: 'text', text }],
   }
@@ -918,6 +920,8 @@ export function createFinalReviewHook(deps) {
           route: effectiveRoute,
           decisionId,
           outcome,
+          ...(gate.dropped > 0 ? { droppedNit: gate.dropped } : {}),
+          ...(textOnlyReview ? { reviewScope: 'text_only' } : {}),
         })
         // 提交消息前再复核一次：这是「返回后、注入前」那段窗口的最后一道路闸。
         const beforeInject = guard.check()

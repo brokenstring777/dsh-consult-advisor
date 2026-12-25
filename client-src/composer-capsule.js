@@ -1,6 +1,28 @@
 // consult-advisor 输入框工具栏胶囊与单页会话控制面板（由 scripts/build-client.mjs 拼入 client.js）。
 // 顾问按对话自决：这里只读写当前对话的模型、开关与策略，不再提供全局页或全局写入口。
 
+function formatProbeFailureText(t, res) {
+  var r = res !== null && typeof res === 'object' ? res : {}
+  var status = typeof r.status === 'string' ? r.status : ''
+  var reason = typeof r.reason === 'string' ? r.reason : ''
+  var code = typeof r.code === 'string' ? r.code : ''
+  var httpStatus = r.httpStatus
+  if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
+  if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
+    return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
+      ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
+      : t.probeErrRateLimited
+  }
+  if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
+    return t.probeErrAuth
+  }
+  if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
+  if (reason === 'empty_output_after_reasoning' || reason === 'empty_probe_output') return t.probeErrEmpty
+  if (status === 'no_endpoint') return t.probeErrNoEndpoint
+  var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
+  return t.probeErrGeneric.replace('{detail}', detail)
+}
+
 function createAdvisorCapsule(deps) {
   var h = deps.h
   var useState = deps.useState
@@ -173,11 +195,28 @@ function createAdvisorCapsule(deps) {
     var posState = useState(null)
     var popPos = posState[0]
     var setPopPos = posState[1]
+    var probeStateHook = useState({ status: 'idle' })
+    var probeState = probeStateHook[0]
+    var setProbeState = probeStateHook[1]
 
     var wrapRef = useRef(null)
     var triggerRef = useRef(null)
     var popRef = useRef(null)
+    var probeSeqRef = useRef(0)
     var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
+    var probeDisabled = controlsDisabled || !hasModel || probeState.status === 'loading'
+
+    // 路由（模型/思考深度）或会话变化时清空旧测活结果并作废在途请求，避免旧绿灯误导。
+    useEffect(function () {
+      probeSeqRef.current += 1
+      setProbeState(function (prev) { return prev.status === 'idle' ? prev : { status: 'idle' } })
+      return function () { probeSeqRef.current += 1 }
+    }, [sessionId, provider, model, effort])
+
+    // 关闭弹出面板时作废在途测活回包（卸载时由上方 effect cleanup 兜底）。
+    useEffect(function () {
+      if (!open) probeSeqRef.current += 1
+    }, [open])
 
     useEffect(function () {
       if (!remoteReady) return
@@ -367,6 +406,32 @@ function createAdvisorCapsule(deps) {
       setCatalog(function (prev) { return { status: 'loading', groups: prev && Array.isArray(prev.groups) ? prev.groups : [], error: undefined } })
       setRetryKey(retryKey + 1)
     }
+    var runProbe = function () {
+      if (probeDisabled) return
+      var seq = probeSeqRef.current + 1
+      probeSeqRef.current = seq
+      setProbeState({ status: 'loading' })
+      var request
+      try {
+        request = postProbe({ sessionId: sessionId, provider: provider, model: model, reasoningEffort: effort })
+      } catch (_error) {
+        request = Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'request_failed' })
+      }
+      Promise.resolve(request).then(function (result) {
+        if (probeSeqRef.current !== seq) return
+        if (result && result.status === 'ok' && result.ok !== false) {
+          setProbeState({ status: 'ok', durationMs: result.durationMs })
+        } else {
+          setProbeState({ status: 'error', result: result && typeof result === 'object' ? result : {} })
+        }
+      }, function () {
+        if (probeSeqRef.current !== seq) return
+        setProbeState({ status: 'error', result: { ok: false, status: 'unavailable', reason: 'probe_request_failed' } })
+      })
+    }
+    var probeValueText = probeState.status === 'loading'
+      ? t.probeTesting
+      : (probeState.status === 'ok' ? formatDurationMs(probeState.durationMs) : t.probeIdle)
 
     var sameModelWarnNode = sameModelAsMain
       ? h('div', { className: 'ca-warnBanner ca-capsuleNotice', role: 'alert', 'data-same-model-warning': 'true' },
@@ -449,6 +514,28 @@ function createAdvisorCapsule(deps) {
         disabled: controlsDisabled,
         onClick: toggleFinalReview,
       }, h('span', { className: 'ca-switchKnob' }))))
+    homeChildren.push(h('button', {
+      key: 'probeRow',
+      type: 'button',
+      className: 'ca-popCell',
+      'data-action': 'test-advisor',
+      'aria-label': t.probeAction,
+      disabled: probeDisabled,
+      'aria-busy': probeState.status === 'loading' ? 'true' : 'false',
+      onClick: runProbe,
+    },
+    h('span', { className: 'ca-popCellLabel' }, t.probeAction),
+    h('span', { className: 'ca-popCellValue' }, probeValueText)))
+    if (probeState.status === 'ok' || probeState.status === 'error') {
+      homeChildren.push(h('div', {
+        key: 'probeStatus',
+        className: probeState.status === 'ok' ? 'ca-probeStatus ca-probeOk' : 'ca-probeStatus ca-probeErr',
+        role: probeState.status === 'error' ? 'alert' : 'status',
+        'data-probe-status': probeState.status,
+      }, probeState.status === 'ok'
+        ? t.probeOk.replace('{ms}', formatDurationMs(probeState.durationMs))
+        : formatProbeFailureText(t, probeState.result)))
+    }
     if (hint !== '') {
       homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
     }

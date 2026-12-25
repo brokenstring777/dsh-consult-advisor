@@ -222,6 +222,8 @@ function createAdvisorReviewDefinition() {
         // 硬套建议解析会把运行时声明当成顾问意见展示出来。
         advice: failureBody !== '' ? failureBody : adviceBody,
         decisionId: extractDecisionId(source),
+        droppedNit: Number.isInteger(source.droppedNit) && source.droppedNit > 0 ? source.droppedNit : 0,
+        reviewScope: source.reviewScope === 'text_only' ? 'text_only' : '',
       }
     },
     update: function (context) {
@@ -481,6 +483,14 @@ function createAdvisorReviewComponents(deps) {
     h('span', { className: 'ca-reviewTitle' }, titleText),
     data.route ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     data.route ? h('span', { className: 'ca-reviewRoute', title: data.route }, data.route) : null,
+    data.reviewScope === 'text_only' ? h('span', {
+      className: 'ca-reviewTag',
+      'data-advisor-review-scope': 'text_only',
+    }, lang.reviewRowTextOnly) : null,
+    typeof data.droppedNit === 'number' && data.droppedNit > 0 ? h('span', {
+      className: 'ca-reviewTag',
+      'data-advisor-dropped-nit': String(data.droppedNit),
+    }, lang.reviewRowDroppedNit.replace('{n}', String(data.droppedNit))) : null,
     auditBadge !== '' ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     auditBadge !== '' ? h('span', {
       className: (unresolved > 0 || (isDisposition && disagreed > 0)) ? 'ca-reviewFailureKind' : 'ca-reviewRoute',
