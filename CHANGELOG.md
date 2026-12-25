@@ -2,6 +2,26 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
+## Unreleased
+
+### 新增能力
+- 单次临时强顾问路由 `/advisor ask <provider>/<model> [--effort <level>] <焦点>`（支持 `-e`、`--effort=`、`none -> off`）：不写入本对话开关、模型/策略/思考深度与全局配置，状态与会话投影零污染；关闭态也可显式点名，但拒绝与主模型同路由。完整复用外发脱敏、确认预览、预算守卫与零工具单次派发契约，只读回显不调用 `agent.inject()`。
+- `/advisor audit` 二期领域检查清单模板：支持 `/advisor audit [general|security|architecture|release]`（含 `on` / `mark` 形态，`pending` 态可原地切模板）；`security` / `architecture` / `release` 各 5 项检查清单注入 `stage` 尾注槽位，不触碰 system prompt 前缀且受改稿 `requiredTail` 保护；漏报必检项自动补齐 `unknown (omitted by advisor)` 并标记 `checklist_incomplete`。
+- 顾问只读追问 / 证据补交轻协议（`[NEED_EVIDENCE]`）：非 `summary` 档允许在回复末尾附最多 3 条结构化只读证据追问（`target` / `why` / `check`），顾问仍零工具且绝不自动续跑；与 O1 严重度门限联动、不静默吞掉，在工具结果与 DSH Go 工具卡结构化呈现，`decisions.jsonl` 零正文落盘。
+
+### 界面与 DSH Go 手机端
+- 桌面端输入框胶囊主屏新增「测试连通」一键原位测活（关闭顾问亦可测活；切换模型/思考深度或关闭弹窗时自动复位；7 级可读失败映射与 `Retry-After` 展示）；DSH Go `advisor-model` 与 `advisor-stats` 双面板同步新增「测试连通」，以 0ms 同步派发 `/advisor test` 并严守 3 秒桥接超时。
+- B3 审阅反馈细节微调：工具结果与 DSH Go 卡片克制展示 O1 过滤掉的 `[nit]` 条数；终审折叠行按需展示 `纯文本复核`（O8）与 `已滤 N 条 nit`（O1）轻徽标，不改变 120 字符 `summary` 格式，历史消息零渲染。
+
+### Provider 适配硬化与护栏
+- 思考流块（`reasoning-delta` / `thinking-delta` / `block-start|end`）纯计数观测与前导 `<think>` / `<thinking>` 剥离；未闭合思考链撞输出上限时清空可见正文并标记 `unclosedThinking`，杜绝半截思考链被当建议或送入 `audit` JSON 解析；零思考链原文写入日志。
+- 单包原子 `tool-call` 流事件硬拦截，进一步加固零工具契约。
+- 429 限流提取 `Retry-After`（秒 / 毫秒 / 时长 / HTTP-date / 响应头，夹紧 `[1, 3600]`）与限流消息精准分类；统一 `tool` / `final-review` / `proactive` / `audit` / `advisor-ask` 五通道空正文排查提示；修复 `probeAdvisorRoute` 空回复假绿问题。
+
+### 观测脚本
+- `scripts/report.mjs` 新增 O1 分通道 `[nit]` 过滤统计（`severity.byChannel`）、O8 纯文本长答终审统计（`textOnlyFinalReview`）与 `stuck-nudge-v2` 轻摘要（`--version` 过滤时标注 `unscopedByVersion`）。
+- `scripts/observe-nudges.mjs` 新增独立的 `stuck-nudge-v2` 汇总块（不污染冻结的旧 T0 观察队列），并改为复用 `createDecisionLog().readAll()` 合并读取轮转分片。
+
 ## 0.15.1 (2026-12-24)
 
 ### 行为与配置
