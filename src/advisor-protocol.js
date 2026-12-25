@@ -21,6 +21,21 @@ export { LOCAL_CLIP_MARKER }
 /** 顾问正文返回上限（字节）。约 300 词的建议远小于这个值。 */
 export const MAX_BODY_BYTES = 16384
 
+/** 单次顾问回复允许附带的只读证据追问条数上限。 */
+export const MAX_EVIDENCE_REQUESTS = 3
+
+/** 单条只读证据追问的单个字段字符上限（target / why / check）。 */
+export const MAX_EVIDENCE_FIELD_CHARS = 240
+
+/**
+ * 轻量只读追问尾注（仅经 user 消息 `slots` 注入，绝不进 system prompt，保住前缀缓存）。
+ */
+export const EVIDENCE_REQUEST_HINT = [
+  '[Read-only evidence request (optional): ONLY if a specific missing read-only fact would change your conclusion or prevents a judgment, append up to 3 lines at the end:',
+  '[NEED_EVIDENCE] <target> | why=<why it changes the judgment> | check=<minimal read-only check>',
+  'Only request read-only evidence (file contents, read-only command output, logs, test results). Never ask to modify files/state or send secrets/credentials. Omit [NEED_EVIDENCE] if current evidence is enough.]',
+].join('\n')
+
 export const INPUT_TRUNCATION_CAUSES = Object.freeze([
   'message_clip', 'args_clip', 'budget_trim', 'edited_clip',
 ])
@@ -340,6 +355,13 @@ function stripMarkdownRefDefinitions(text, isFindingLabel) {
         continue
       }
     }
+    if (defEndLine === i && normalizeRefLabel(rawLabel) === 'need_evidence' && /\S/.test(afterColon)) {
+      // 保留 `[NEED_EVIDENCE]: ...` 冒号变体供协议解析，同时去掉冒号破坏 CommonMark 引用定义，
+      // 并登记标签以继续清除任何 `![NEED_EVIDENCE]` 快捷图片。
+      kept.push(line.replace(/\]:[ \t]*/, '] '))
+      labels.add(normalizeRefLabel(rawLabel))
+      continue
+    }
 
     // 判定目标 URL 是否在同一行或下一行（允许最多一行换行后跟非空目标）。
     let consumeUntil = -1
@@ -546,6 +568,152 @@ export function sanitizeAdvisorResponse(text, isFindingLabel) {
   return out
 }
 
+const EVIDENCE_FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/
+const EVIDENCE_REQUEST_LINE_RE = /^[ \t]*(?:[-*•·+][ \t]+)?(?:\d+[.)][ \t]+)?(?:\*\*|__)?[ \t]*\[NEED_EVIDENCE\](?:\*\*|__)?(?:[ \t]*[:：][ \t]*|[ \t]+|$)(.*)$/i
+
+function clipEvidenceField(text, maxChars) {
+  if (text.length <= maxChars) return text
+  let cut = Math.max(1, maxChars - 1)
+  const last = text.charCodeAt(cut - 1)
+  if (last >= 0xd800 && last <= 0xdbff && cut > 1) cut -= 1
+  return `${text.slice(0, cut).trimEnd()}…`
+}
+
+function cleanEvidenceField(raw, maxChars) {
+  if (typeof raw !== 'string') return ''
+  const cleaned = sanitizeAdvisorResponse(raw).replace(/\s+/g, ' ').trim()
+  if (cleaned === '') return ''
+  return clipEvidenceField(cleaned, maxChars)
+}
+
+/**
+ * 容错解析顾问回复末尾的 `[NEED_EVIDENCE]` 只读追问行（纯函数）。
+ *
+ * - 严格忽略 Markdown 代码围栏（`` ``` `` / `~~~`）内部示例；
+ * - 容忍常见列表前缀、大小写与冒号变体，支持 `reason=`、`cmd=`/`command=`、`target=` 别名；
+ * - 缺失非空 `target` 的畸形行跳过且原样保留在 `bodyWithoutRequests`，不吞掉顾问文字；
+ * - 字段经 `sanitizeAdvisorResponse` 净化、压缩单行空白并裁剪至上限；
+ * - 按 `target.toLowerCase()` 去重，最多保留 `MAX_EVIDENCE_REQUESTS` 条，超出的合法行一并从正文剥离并计入 `overflowCount`。
+ * @param {string} text 已净化（或原始）的顾问正文。
+ * @param {{maxRequests?: number, maxFieldChars?: number}} [options] 可选上限覆写。
+ * @returns {{requests: Array<{target: string, why?: string, check?: string}>, bodyWithoutRequests: string, overflowCount: number}}
+ */
+export function parseEvidenceRequests(text, options = {}) {
+  if (typeof text !== 'string' || text.length === 0) {
+    return { requests: [], bodyWithoutRequests: '', overflowCount: 0 }
+  }
+  const maxRequests = Number.isSafeInteger(options?.maxRequests) && options.maxRequests > 0
+    ? options.maxRequests
+    : MAX_EVIDENCE_REQUESTS
+  const maxFieldChars = Number.isSafeInteger(options?.maxFieldChars) && options.maxFieldChars > 0
+    ? options.maxFieldChars
+    : MAX_EVIDENCE_FIELD_CHARS
+
+  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '')
+  const lines = normalized.split('\n')
+  const keptLines = []
+  const requests = []
+  const seenTargets = new Set()
+  let overflowCount = 0
+  let removedLines = 0
+  let fenceChar = ''
+  let fenceLen = 0
+
+  for (const line of lines) {
+    if (fenceChar !== '') {
+      keptLines.push(line)
+      const closeMatch = EVIDENCE_FENCE_OPEN_RE.exec(line)
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen && closeMatch[2].trim() === '') {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+    const openMatch = EVIDENCE_FENCE_OPEN_RE.exec(line)
+    if (openMatch) {
+      const marker = openMatch[1]
+      const info = openMatch[2] ?? ''
+      if (marker[0] !== '`' || !info.includes('`')) {
+        fenceChar = marker[0]
+        fenceLen = marker.length
+        keptLines.push(line)
+        continue
+      }
+    }
+
+    const match = EVIDENCE_REQUEST_LINE_RE.exec(line)
+    if (!match) {
+      keptLines.push(line)
+      continue
+    }
+
+    const rest = match[1] ?? ''
+    const segments = rest.split('|')
+    let rawTarget = ''
+    let rawWhy = ''
+    let rawCheck = ''
+    let lastKey = ''
+
+    for (const rawSeg of segments) {
+      const seg = rawSeg.trim()
+      if (seg === '') continue
+      const targetMatch = /^target\s*=\s*(.*)$/i.exec(seg)
+      if (targetMatch) {
+        if (rawTarget === '') rawTarget = targetMatch[1].trim()
+        lastKey = 'target'
+        continue
+      }
+      const whyMatch = /^(?:why|reason)\s*=\s*(.*)$/i.exec(seg)
+      if (whyMatch) {
+        if (rawWhy === '') rawWhy = whyMatch[1].trim()
+        lastKey = 'why'
+        continue
+      }
+      const checkMatch = /^(?:check|cmd|command)\s*=\s*(.*)$/i.exec(seg)
+      if (checkMatch) {
+        if (rawCheck === '') rawCheck = checkMatch[1].trim()
+        lastKey = 'check'
+        continue
+      }
+      if (rawTarget === '') {
+        rawTarget = seg
+        lastKey = 'target'
+      } else if (lastKey === 'check') {
+        rawCheck = rawCheck === '' ? seg : `${rawCheck} | ${seg}`
+      }
+    }
+
+    const target = cleanEvidenceField(rawTarget, maxFieldChars)
+    if (target === '') {
+      // 缺失非空 target 的畸形行：跳过且原样保留在正文，不吞掉顾问文字。
+      keptLines.push(line)
+      continue
+    }
+
+    removedLines += 1
+    const dedupeKey = target.toLowerCase()
+    if (seenTargets.has(dedupeKey)) continue
+    seenTargets.add(dedupeKey)
+
+    if (requests.length >= maxRequests) {
+      overflowCount += 1
+      continue
+    }
+
+    const why = cleanEvidenceField(rawWhy, maxFieldChars)
+    const check = cleanEvidenceField(rawCheck, maxFieldChars)
+    const item = { target }
+    if (why !== '') item.why = why
+    if (check !== '') item.check = check
+    requests.push(item)
+  }
+
+  const bodyWithoutRequests = removedLines > 0
+    ? keptLines.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+    : normalized.trim()
+  return { requests, bodyWithoutRequests, overflowCount }
+}
+
 /**
  * 解析顾问输出。
  *
@@ -571,17 +739,27 @@ export function parseAdvisorOutput(text, options = {}) {
   // 排序只改变交付，不改变基于原文顺序的裁决、证据缺口或完成度判断。
   const original = clipToBytes(body, maxBodyBytes)
   const clipped = options?.clipForDelivery?.(body, original) ?? original
+  const parsedEvidence = parseEvidenceRequests(clipped.text)
+  const hasEvidenceRequests = parsedEvidence.requests.length > 0
+  const verdict = hasEvidenceRequests && parsedEvidence.bodyWithoutRequests === ''
+    ? 'insufficient_evidence'
+    : classify(original.text)
   return {
     ok: true,
     text: clipped.text,
     ...(clipped === original ? {} : { assessmentText: original.text }),
-    verdict: classify(original.text),
+    verdict,
     truncated: clipped.truncated,
     outputBytesBefore: clipped.outputBytesBefore,
     bodyBytesAfterClip: clipped.bodyBytesAfterClip,
     markerBytes: clipped.markerBytes,
     outputBytesAfter: clipped.outputBytesAfter,
     maxBodyBytes: clipped.maxBodyBytes,
+    ...(hasEvidenceRequests ? {
+      evidenceRequests: parsedEvidence.requests,
+      bodyWithoutRequests: parsedEvidence.bodyWithoutRequests,
+      evidenceRequestsOverflow: parsedEvidence.overflowCount,
+    } : {}),
   }
 }
 

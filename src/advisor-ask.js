@@ -11,7 +11,13 @@
  */
 
 import { advisorRouteBlockReason, lookupRouteCapacity, requestAdvisor } from './advisor-client.js'
-import { buildOutputTruncation, parseAdvisorOutput, partialReasonsOf } from './advisor-protocol.js'
+import {
+  EVIDENCE_REQUEST_HINT,
+  buildOutputTruncation,
+  parseAdvisorOutput,
+  parseEvidenceRequests,
+  partialReasonsOf,
+} from './advisor-protocol.js'
 import { estimateReservationTokens } from './budget.js'
 import { REASONING_EFFORT_LEVELS, isNativeTopLevel, isSameModel } from './config.js'
 import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
@@ -219,6 +225,13 @@ function formatAskError({
   return lines.join('\n')
 }
 
+function formatEvidenceRequestLine(item, index) {
+  const parts = [item.target]
+  if (typeof item.why === 'string' && item.why !== '') parts.push(`why: ${item.why}`)
+  if (typeof item.check === 'string' && item.check !== '') parts.push(`check: ${item.check}`)
+  return `${index + 1}. ${parts.join(' — ')}`
+}
+
 function formatAskSuccess({
   route,
   durationMs,
@@ -232,6 +245,7 @@ function formatAskSuccess({
   truncated,
   noConcerns,
   advice,
+  evidenceRequests,
   usage,
 }) {
   const headParts = ['Advisor ask (one-shot; conversation default advisor unchanged)', route]
@@ -264,12 +278,22 @@ function formatAskSuccess({
   }
 
   lines.push('')
-  if (noConcerns) {
+  const hasEvidenceRequests = Array.isArray(evidenceRequests) && evidenceRequests.length > 0
+  if (noConcerns && !hasEvidenceRequests) {
     lines.push(Array.isArray(partialReasons) && partialReasons.length > 0
       ? 'NO_CONCERNS (within partial scope; not a full clearance).'
       : 'NO_CONCERNS (advisor reported no substantive concerns).')
   } else {
-    lines.push(advice)
+    if (typeof advice === 'string' && advice.trim() !== '') {
+      lines.push(advice)
+    }
+    if (hasEvidenceRequests) {
+      if (typeof advice === 'string' && advice.trim() !== '') lines.push('')
+      lines.push('Requested read-only evidence (optional):')
+      evidenceRequests.forEach((item, idx) => {
+        lines.push(formatEvidenceRequestLine(item, idx))
+      })
+    }
   }
   return lines.join('\n')
 }
@@ -597,6 +621,9 @@ export function createAdvisorAsk({
         phase: 'solve',
         advisorMode: 'breakthrough',
         focusText,
+        ...(askConfig.privacyTier !== 'summary'
+          ? { slots: [{ name: 'evidence-request', text: EVIDENCE_REQUEST_HINT }] }
+          : {}),
         sourceMeta: sourceMetaOf(snap),
         privacyTier: askConfig.privacyTier,
         outboundImagesEnabled: askConfig.outboundImagesEnabled,
@@ -992,9 +1019,18 @@ export function createAdvisorAsk({
         maxOutputTokensSource: resolvedMaxOutputTokensSource,
         maxResponseBytes: askConfig.maxResponseBytes,
       })
+      const { requests: evidenceRequests, bodyWithoutRequests } = parseEvidenceRequests(parsed.text)
+      const hasEvidenceRequests = evidenceRequests.length > 0
       const partial = partialReasons.length > 0
-      const noConcerns = isNoConcerns(parsed.text)
-      const verdict = partial ? 'insufficient_evidence' : (noConcerns ? 'on_track' : parsed.verdict)
+      const noConcerns = !hasEvidenceRequests && isNoConcerns(parsed.text)
+      const deliveredAdvice = hasEvidenceRequests
+        ? (isNoConcerns(bodyWithoutRequests) ? '' : bodyWithoutRequests)
+        : parsed.text
+      const verdict = partial
+        ? 'insufficient_evidence'
+        : noConcerns
+          ? 'on_track'
+          : (hasEvidenceRequests && deliveredAdvice.trim() === '' ? 'insufficient_evidence' : parsed.verdict)
       const outputDiagnostics = buildOutputDiagnostics({
         provider: effectiveProvider,
         response,
@@ -1021,7 +1057,7 @@ export function createAdvisorAsk({
         proactive: false,
         channel: 'tool',
         ...(noConcerns && !partial ? { finalOutcome: 'no_concerns' } : {}),
-        advice: noConcerns ? undefined : parsed.text,
+        advice: noConcerns ? undefined : deliveredAdvice,
         ...callMeta,
       })
       void writeDiag('usage', {
@@ -1035,6 +1071,7 @@ export function createAdvisorAsk({
         outputDiagnostics,
         coverageStatus: finalCoverage?.status,
         durationMs,
+        ...(hasEvidenceRequests ? { evidenceRequestCount: evidenceRequests.length } : {}),
         ...(totalUsage === undefined ? {} : { usage: totalUsage }),
       })
 
@@ -1052,7 +1089,8 @@ export function createAdvisorAsk({
           outputTruncation,
           truncated: parsed.truncated === true || response.truncated === true,
           noConcerns,
-          advice: parsed.text,
+          advice: deliveredAdvice,
+          ...(hasEvidenceRequests ? { evidenceRequests } : {}),
           usage: totalUsage,
         }),
       }

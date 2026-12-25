@@ -17,7 +17,14 @@
 
 import { BREAKTHROUGH_ADOPTION_GUARD, COMPACTED_EVIDENCE_NOTE, FINAL_ADOPTION_CHECK, FINAL_DELIVERY_CHECK } from './policy.js'
 import { FAILURE_KIND, failureText } from './failure.js'
-import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } from './advisor-protocol.js'
+import {
+  INPUT_TRUNCATION_CAUSES,
+  MAX_EVIDENCE_FIELD_CHARS,
+  MAX_EVIDENCE_REQUESTS,
+  OUTPUT_TRUNCATION_CAUSES,
+  PARTIAL_REASONS,
+  sanitizeAdvisorResponse,
+} from './advisor-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
 import {
@@ -197,11 +204,64 @@ function formatOutputTruncationDetail(info) {
   return ` — ${parts.join('; ')}.`
 }
 
+function clipEvidenceText(text, maxChars = MAX_EVIDENCE_FIELD_CHARS) {
+  if (text.length <= maxChars) return text
+  let cut = Math.max(1, maxChars - 1)
+  const last = text.charCodeAt(cut - 1)
+  if (last >= 0xd800 && last <= 0xdbff && cut > 1) cut -= 1
+  return `${text.slice(0, cut).trimEnd()}…`
+}
+
+function cleanEvidenceText(value) {
+  if (typeof value !== 'string') return ''
+  const cleaned = sanitizeAdvisorResponse(value).replace(/\s+/g, ' ').trim()
+  if (cleaned === '') return ''
+  return clipEvidenceText(cleaned, MAX_EVIDENCE_FIELD_CHARS)
+}
+
+function sanitizeEvidenceRequests(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const target = cleanEvidenceText(item.target)
+    if (target === '') continue
+    const key = target.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const entry = { target }
+    const why = cleanEvidenceText(item.why)
+    if (why !== '') entry.why = why
+    const check = cleanEvidenceText(item.check)
+    if (check !== '') entry.check = check
+    out.push(entry)
+    if (out.length >= MAX_EVIDENCE_REQUESTS) break
+  }
+  return out.length > 0 ? out : undefined
+}
+
+function formatEvidenceRequestsBlock(requests) {
+  if (!Array.isArray(requests) || requests.length === 0) return ''
+  const lines = [
+    '[Advisor requested read-only evidence — optional; gather only read-only facts and re-consult within your existing turn budget if needed. Do not mutate files or send secrets.]',
+  ]
+  for (let i = 0; i < requests.length; i += 1) {
+    const item = requests[i]
+    const parts = [item.target]
+    if (typeof item.why === 'string' && item.why !== '') parts.push(`why: ${item.why}`)
+    if (typeof item.check === 'string' && item.check !== '') parts.push(`check: ${item.check}`)
+    lines.push(`${i + 1}. ${parts.join(' — ')}`)
+  }
+  return lines.join('\n')
+}
+
 // verdict 可能是本地降级的结果，只有顾问明确表示证据不足时才归因于模型。
 export function reviewLimits(value) {
   const reasons = new Set([...(value.partialReasons ?? []), ...(value.coverage?.gaps ?? [])])
   if (value.coverage?.emptyInventory) reasons.add('empty_inventory')
   if (hasInputTruncation(value)) reasons.add('input_truncated')
+  const hasEvidenceRequests = Array.isArray(value.evidenceRequests) && value.evidenceRequests.length > 0
   return {
     input: ['privacy_summary', 'empty_inventory', 'images_missing', 'input_truncated'].filter(key => reasons.has(key)),
     output: value.truncated === true
@@ -209,7 +269,7 @@ export function reviewLimits(value) {
       || OUTPUT_INCOMPLETE_REASONS.some(key => reasons.has(key))
       || reasons.has('synthesis_truncated'),
     advisor: reasons.has('insufficient_evidence'),
-    unspecified: value.verdict === 'insufficient_evidence' && reasons.size === 0 && !value.truncated,
+    unspecified: value.verdict === 'insufficient_evidence' && reasons.size === 0 && !value.truncated && !hasEvidenceRequests,
   }
 }
 
@@ -345,6 +405,8 @@ export function buildResult(status, extra = {}) {
     if (Number.isInteger(extra.nitFilteredCount) && extra.nitFilteredCount > 0) {
       result.nitFilteredCount = extra.nitFilteredCount
     }
+    const evidenceRequests = sanitizeEvidenceRequests(extra.evidenceRequests)
+    if (evidenceRequests !== undefined) result.evidenceRequests = evidenceRequests
   } else {
     result.reason = extra.reason ?? REASONS[status]
     if (typeof extra.code === 'string' && extra.code.length > 0) result.code = extra.code
@@ -390,6 +452,19 @@ export const OUTPUT_SCHEMA = {
     strategy: { type: 'string', enum: ['minimax', 'breakthrough', 'proactive'] },
     finalOutcome: { type: 'string', enum: ['no_concerns'] },
     nitFilteredCount: { type: 'number' },
+    evidenceRequests: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['target'],
+        properties: {
+          target: { type: 'string' },
+          why: { type: 'string' },
+          check: { type: 'string' },
+        },
+      },
+    },
     partial: { type: 'boolean' },
     partialReasons: { type: 'array', items: { type: 'string', enum: [...PARTIAL_REASONS] } },
     truncated: { type: 'boolean' },
@@ -489,6 +564,7 @@ export const OUTPUT_SCHEMA = {
 export function isFinalNoConcerns(args, value) {
   return args?.phase === 'final' && value?.status === 'ok' && value.verdict === 'on_track'
     && value.advice === '' && !value.partial && !value.truncated && !hasInputTruncation(value)
+    && !(Array.isArray(value.evidenceRequests) && value.evidenceRequests.length > 0)
 }
 
 /**
@@ -512,10 +588,12 @@ export function renderResult(args, value) {
     const meta = [value.route, typeof value.durationMs === 'number' ? `${Math.round(value.durationMs / 1000)}s` : undefined]
       .filter(Boolean).join(' · ')
     const coverageLine = formatCoverageHeader(value.coverage) + formatCoverageDetails(value)
-    const noConcerns = isFinalNoConcerns(args, value)
+    const evidenceRequests = sanitizeEvidenceRequests(value.evidenceRequests) ?? []
+    const hasEvidenceRequests = evidenceRequests.length > 0
+    const noConcerns = !hasEvidenceRequests && (isFinalNoConcerns(args, value)
       || (args?.phase !== 'final' && value.finalOutcome === 'no_concerns' && value.advice === ''
-        && value.partial !== true && value.truncated !== true && !hasInputTruncation(value))
-    const noticeOnly = noConcerns || (value.partial === true && !value.advice.trim())
+        && value.partial !== true && value.truncated !== true && !hasInputTruncation(value)))
+    const noticeOnly = !hasEvidenceRequests && (noConcerns || (value.partial === true && !value.advice.trim()))
     const finalAdvice = args?.phase === 'final' && value.advice.trim() !== ''
     // O1：breakthrough 非 final 的建议正文附带防退化采纳护栏；minimax 与 final 渲染不变。
     const breakthroughAdvice = args?.phase !== 'final' && value.strategy === 'breakthrough'
@@ -539,7 +617,11 @@ export function renderResult(args, value) {
     const payloadNote = hasInputTruncation(value)
       ? `\n\n(the request package sent to the advisor was cut off at the size limit, so its advice may rest on incomplete input${formatInputTruncationDetail(value.inputTruncation) || ' — truncation cause unknown; details not recorded.'})`
       : ''
-    const body = `${value.advice}${footer}${payloadNote}`
+    const evidenceBlock = hasEvidenceRequests ? formatEvidenceRequestsBlock(evidenceRequests) : ''
+    const mainBody = evidenceBlock !== ''
+      ? (value.advice.trim() !== '' ? `${value.advice}\n\n${evidenceBlock}` : evidenceBlock)
+      : value.advice
+    const body = `${mainBody}${footer}${payloadNote}`
     const delivery = finalAdvice ? `\n\n${FINAL_DELIVERY_CHECK}` : ''
     const baseText = `${header}\n\n${body}${delivery}`
     // 仅在渲染正文**已经超过** DSH 工具结果修剪器默认阈值（8192 码点）时才追加紧凑尾锚点，
