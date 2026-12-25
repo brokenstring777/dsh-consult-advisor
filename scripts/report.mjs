@@ -40,6 +40,7 @@ import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } fr
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from '../src/evidence-inventory.js'
 import { hasSubstantiveDelivery, HOST_VISIBILITY } from '../src/output-integrity.js'
 import { UNKNOWN_PLUGIN_VERSION } from '../src/plugin-version.js'
+import { summarizeStuckNudgeV2 } from './observe-nudges.mjs'
 
 /** 报告固定列出的四个通道（空通道也要出行，显示零样本而不是零故障率）。 */
 const REPORT_CHANNELS = Object.freeze(['tool', 'proactive', 'finalReview', 'audit'])
@@ -212,6 +213,15 @@ export function summarize(rawRecords, options = {}) {
   const gates = { severity: 0, fallback: 0, silent: 0, invalid: 0, partial: 0, none: 0 }
   let severityDecisions = 0
   let droppedLow = 0
+  // O1 分通道 [nit] 过滤统计：至少固定列出 tool（会诊静默门）与 finalReview，
+  // 其他通道只有带 severity 元数据时才自动归桶。
+  const makeSeverityChannelBucket = () => ({
+    decisions: 0, blocker: 0, concern: 0, nit: 0, unknown: 0, droppedLow: 0, nitOnlySilent: 0,
+  })
+  const severityByChannel = new Map([
+    ['tool', makeSeverityChannelBucket()],
+    ['finalReview', makeSeverityChannelBucket()],
+  ])
 
   for (const decision of decisions) {
     const channel = decision.channel ?? 'tool'
@@ -361,10 +371,23 @@ export function summarize(rawRecords, options = {}) {
     const meta = decision.severity
     if (meta !== null && typeof meta === 'object') {
       severityDecisions += 1
+      if (!severityByChannel.has(channel)) severityByChannel.set(channel, makeSeverityChannelBucket())
+      const channelSeverity = severityByChannel.get(channel)
+      channelSeverity.decisions += 1
       for (const key of ['blocker', 'concern', 'nit', 'unknown']) {
-        if (Number.isFinite(meta[key])) severity[key] += meta[key]
+        if (Number.isFinite(meta[key])) {
+          severity[key] += meta[key]
+          channelSeverity[key] += meta[key]
+        }
       }
-      if (Number.isFinite(meta.dropped)) droppedLow += meta.dropped
+      if (Number.isFinite(meta.dropped)) {
+        droppedLow += meta.dropped
+        channelSeverity.droppedLow += meta.dropped
+      }
+      // 纯 [nit] 被严重度门限过滤并静默：没有打扰主模型。
+      if (meta.gate === 'severity' && meta.injected === false && meta.dropped > 0) {
+        channelSeverity.nitOnlySilent += 1
+      }
       const gateName = typeof meta.gate === 'string' && Object.prototype.hasOwnProperty.call(gates, meta.gate)
         ? meta.gate
         : 'none'
@@ -631,6 +654,36 @@ export function summarize(rawRecords, options = {}) {
   const channels = {}
   for (const [channel, bucket] of byChannel) channels[channel] = serializeBucket(bucket)
 
+  // O8 纯文本长答终审：与 src/final-review.js 的落盘字段一致（channel=finalReview, workUnit=activity）。
+  const textOnlyFinalReview = {
+    calls: 0, dispatched: 0, succeeded: 0, failed: 0, advice: 0, partial: 0, gated: 0, noConcerns: 0, tokens: 0,
+    shareOfFinalReview: null,
+  }
+  for (const decision of decisions) {
+    if (decision.channel !== 'finalReview' || decision.workUnit !== 'activity') continue
+    textOnlyFinalReview.calls += 1
+    if (decision.dispatched !== false) textOnlyFinalReview.dispatched += 1
+    if (decision.status === 'ok') {
+      textOnlyFinalReview.succeeded += 1
+      if (decision.outcome === 'advice') textOnlyFinalReview.advice += 1
+      else if (decision.outcome === 'partial') textOnlyFinalReview.partial += 1
+      else if (decision.outcome === 'gated') textOnlyFinalReview.gated += 1
+      else if (decision.outcome === 'no_concerns') textOnlyFinalReview.noConcerns += 1
+      if (decision.usageUnknown !== true && Number.isFinite(decision.tokens)) textOnlyFinalReview.tokens += decision.tokens
+    } else {
+      textOnlyFinalReview.failed += 1
+    }
+  }
+  textOnlyFinalReview.shareOfFinalReview = (channels.finalReview?.calls ?? 0) > 0
+    ? textOnlyFinalReview.calls / channels.finalReview.calls
+    : null
+
+  // stuck-nudge-v2 轻摘要：stuck-event 不带 pluginVersion，版本过滤时仍统计全日志并显式标注。
+  const stuckNudgeV2 = {
+    ...summarizeStuckNudgeV2(rawRecords),
+    unscopedByVersion: versionFilter !== null,
+  }
+
   const strategies = {}
   for (const [strategyName, bucket] of byStrategy) strategies[strategyName] = serializeBucket(bucket)
 
@@ -813,7 +866,10 @@ export function summarize(rawRecords, options = {}) {
       droppedLow,
       gates,
       fallbackRate: severityDecisions === 0 ? null : gates.fallback / severityDecisions,
+      byChannel: Object.fromEntries(severityByChannel),
     },
+    textOnlyFinalReview,
+    stuckNudgeV2,
     audit: auditSummary,
     delivery,
     fallbacks: fallbackRecords.length,
@@ -914,6 +970,19 @@ export function renderMarkdown(data, file) {
     `| 因低严重度被丢弃 | ${data.severity.droppedLow} | 被门限静默丢弃、**没有**交回主模型的条数 |`,
     `| 门限生效的决策数 | ${data.severity.decisions} | 带严重度元数据的 decision 条数 |`,
     `| 门限路径分布 | severity=${data.severity.gates.severity}, fallback=${data.severity.gates.fallback}, silent=${data.severity.gates.silent}, invalid=${data.severity.gates.invalid}, partial=${data.severity.gates.partial ?? 0} | 各门限路径的决策数（fallback 占比 ${pct(data.severity.fallbackRate)}） |`,
+    '',
+    '### 分通道 [nit] 过滤（O1）',
+    '',
+    '| 通道 | 带严重度决策 | blocker | concern | nit | unknown | droppedLow | 纯 [nit] 转静默（nitOnlySilent） |',
+    '|---|---|---|---|---|---|---|---|',
+  )
+  for (const [channelName, entry] of Object.entries(data.severity.byChannel ?? {})) {
+    const safeChannel = ALLOWED_REPORT_CHANNELS.has(channelName) ? channelName : escapeMdCell(channelName)
+    lines.push(`| ${safeChannel} | ${entry.decisions} | ${entry.blocker} | ${entry.concern} | ${entry.nit} | ${entry.unknown} | ${entry.droppedLow} | ${entry.nitOnlySilent} |`)
+  }
+  lines.push(
+    '',
+    '- `tool` 为 O1 会诊静默门，`finalReview` 为终审通道；`droppedLow` 是因低严重度被门限丢弃的条数，`nitOnlySilent` 是纯 `[nit]` 被严重度门限过滤并静默（未打扰主模型）的次数。',
     '',
     '## 建议送达后的行为',
     '',
@@ -1027,9 +1096,31 @@ export function renderMarkdown(data, file) {
     const stage = t.firstSolveByStage
     if (stage) lines.push(`- 首次 solve 派发时机（已完成步数 / 总步数）：前段 ${stage.early} 轮，中段 ${stage.middle} 轮，后段 ${stage.late} 轮；缺少轨迹或总步数为零的回合不分段。`)
   }
+  const v2 = data.stuckNudgeV2
+  if (v2 && v2.events > 0) {
+    const countsText = counts => {
+      const parts = Object.entries(counts ?? {}).map(([key, value]) => `${escapeMdCell(key)}=${value}`)
+      return parts.length === 0 ? '无' : parts.join(', ')
+    }
+    lines.push('', '## 卡住提醒 v2（stuck-nudge-v2）', '')
+    if (v2.unscopedByVersion === true) {
+      lines.push('- `stuck-event` 不带 `pluginVersion`，以下为全日志 v2 汇总，不按版本号过滤。')
+    }
+    lines.push(
+      `- 总事件 ${v2.events}，独立样本 ${v2.independentSamples}，会话 ${v2.sessions}；类型 A=${v2.byType.A}, B=${v2.byType.B}, AB=${v2.byType.AB}, other=${v2.byType.other}。`,
+      `- 阶梯触达：L0=${v2.ladder.L0}, L1=${v2.ladder.L1}, L2=${v2.ladder.L2}。`,
+      `- 跟随率：派发 ${v2.dispatched}/${v2.events}（${pct(v2.followRate)}）；独立样本派发 ${v2.independentDispatched}/${v2.independentSamples}（${pct(v2.independentFollowRate)}）。`,
+      `- 信号分布：${countsText(v2.bySignalKind)}。`,
+      `- 可用建议 usableAdvice=${v2.usableAdvice}；f3=${v2.f3}, e8=${v2.e8}, lateFollow=${v2.lateFollow}；删失原因：${countsText(v2.byCensorReason)}。`,
+    )
+  }
   if (data.finalReviewIncrement !== null) {
+    const o8 = data.textOnlyFinalReview ?? {
+      calls: 0, dispatched: 0, succeeded: 0, failed: 0, advice: 0, partial: 0, gated: 0, noConcerns: 0, tokens: 0, shareOfFinalReview: null,
+    }
     lines.push('', '## 终审增量', '',
-      `- 收尾复核：${data.finalReviewIncrement.calls} 次调用，${data.finalReviewIncrement.advice} 次给出建议并交回，${data.finalReviewIncrement.gated} 次被严重度门限静默，消耗 ${data.finalReviewIncrement.tokens} token。`)
+      `- 收尾复核：${data.finalReviewIncrement.calls} 次调用，${data.finalReviewIncrement.advice} 次给出建议并交回，${data.finalReviewIncrement.gated} 次被严重度门限静默，消耗 ${data.finalReviewIncrement.tokens} token。`,
+      `- O8 纯文本长答终审（workUnit=activity）：${o8.calls} 次调用（占终审 ${pct(o8.shareOfFinalReview)}），成功 ${o8.succeeded} / 失败 ${o8.failed}，有建议 ${o8.advice}，残缺 ${o8.partial}，门限静默 ${o8.gated}，静默 ${o8.noConcerns}，消耗 ${o8.tokens} token。`)
   }
   return `${lines.join('\n')}\n`
 }

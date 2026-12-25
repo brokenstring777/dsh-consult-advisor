@@ -2,6 +2,9 @@ import './helpers/tmp-home.js'
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { apply } from '../index.js'
 import { createAdvisorAsk } from '../src/advisor-ask.js'
@@ -777,4 +780,99 @@ test('插件集成：通过 apply() 注册的 /advisor ask 端到端可用，零
   } finally {
     dispose()
   }
+})
+
+test('C3 诊断衔接：仅结构化思考块无正文走统一排查文案且零思考原文泄漏', async () => {
+  const SECRET_COT = 'SECRET_REASONING_TRACE_7f3a_should_never_leak'
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-ask-c3-'))
+  const diagFile = join(dir, 'route-diag.log')
+  const prevDiag = process.env.CONSULT_ADVISOR_DIAG
+  const prevDiagFile = process.env.CONSULT_ADVISOR_DIAG_FILE
+  process.env.CONSULT_ADVISOR_DIAG = '1'
+  process.env.CONSULT_ADVISOR_DIAG_FILE = diagFile
+  try {
+    const h = makeHarness({
+      streamImpl: async function* () {
+        yield { type: 'block-start', index: 0, block: { type: 'reasoning' } }
+        yield { type: 'reasoning-delta', index: 0, delta: SECRET_COT }
+        yield { type: 'block-end', index: 0, block: { type: 'reasoning' } }
+        yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 120, reasoningTokens: 88, totalTokens: 308 } }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    })
+    const res = await h.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'reasoning only' })
+    assert.equal(res.kind, 'error')
+    assert.match(res.text, /empty_output/)
+    assert.match(res.text, /观测到 \d+ 字符思考输出/)
+    assert.match(res.text, /含 88 个思考 token/)
+    assert.match(res.text, /上游消耗了 120 个输出 token/)
+    assert.match(res.text, /reasoningEffort/)
+    assert.equal(res.text.includes(SECRET_COT), false, '错误文案不得包含思考原文')
+
+    const diag = readFileSync(diagFile, 'utf8')
+    assert.match(diag, /route_invalid/)
+    assert.match(diag, /"reasoningObserved":true/)
+    assert.match(diag, /"reasoningChars":\d+/)
+    assert.equal(diag.includes(SECRET_COT), false, '诊断日志不得包含思考原文')
+  } finally {
+    if (prevDiag === undefined) delete process.env.CONSULT_ADVISOR_DIAG
+    else process.env.CONSULT_ADVISOR_DIAG = prevDiag
+    if (prevDiagFile === undefined) delete process.env.CONSULT_ADVISOR_DIAG_FILE
+    else process.env.CONSULT_ADVISOR_DIAG_FILE = prevDiagFile
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('C3 诊断衔接：429 带 Retry-After 时错误文案透出退避秒数并记入 route_failure', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-ask-c3-429-'))
+  const diagFile = join(dir, 'route-diag.log')
+  const prevDiag = process.env.CONSULT_ADVISOR_DIAG
+  const prevDiagFile = process.env.CONSULT_ADVISOR_DIAG_FILE
+  process.env.CONSULT_ADVISOR_DIAG = '1'
+  process.env.CONSULT_ADVISOR_DIAG_FILE = diagFile
+  try {
+    const h = makeHarness({
+      streamImpl: async function* () {
+        yield {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: {
+              status: 429,
+              message: 'Too Many Requests',
+              headers: new Headers({ 'Retry-After': '18' }),
+            },
+          },
+        }
+      },
+    })
+    const res = await h.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'rate limited' })
+    assert.equal(res.kind, 'error')
+    assert.match(res.text, /建议约 18 秒后重试或切换顾问路由/)
+    assert.match(res.text, /rate_limited/)
+
+    const diag = readFileSync(diagFile, 'utf8')
+    assert.match(diag, /route_failure/)
+    assert.match(diag, /"retryAfterSeconds":18/)
+  } finally {
+    if (prevDiag === undefined) delete process.env.CONSULT_ADVISOR_DIAG
+    else process.env.CONSULT_ADVISOR_DIAG = prevDiag
+    if (prevDiagFile === undefined) delete process.env.CONSULT_ADVISOR_DIAG_FILE
+    else process.env.CONSULT_ADVISOR_DIAG_FILE = prevDiagFile
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('C3 文案收紧：partial && NO_CONCERNS 标注仅限残缺范围，不冒充完整放行', async () => {
+  const h = makeHarness({
+    streamImpl: async function* () {
+      yield { type: 'text-delta', index: 0, text: 'NO_CONCERNS' }
+      yield { type: 'finish', reason: { kind: 'max-tokens' } }
+    },
+  })
+  const res = await h.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'partial no concerns' })
+  assert.equal(res.kind, 'success')
+  assert.match(res.text, /Partial review:.*max_tokens/)
+  assert.match(res.text, /NO_CONCERNS \(within partial scope; not a full clearance\)\./)
+  assert.doesNotMatch(res.text, /NO_CONCERNS \(advisor reported no substantive concerns\)\./)
 })

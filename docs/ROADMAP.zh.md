@@ -31,7 +31,7 @@
 
 ## 宿主版本支持策略（DSH 0.3.x / 0.2.x）
 
-- **`0.12.x` / `0.13.x` / `0.14.x` / `0.15.x`（`main` 分支，当前 npm `latest` 为 `0.15.0`）**：面向 DeepSeek Harness `0.3.x`（`>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.3` 验证；0.4 alpha 兼容不在本版承诺内），适配局部 `AgentToolRegistry`、`remote.models.catalog()`、Cordis `AggregateError` 事件语义与 `sessionProjections.getProjections()`；`0.12.0` 为该线首个正式版，`0.13.0` 引入会话级覆盖与配置面收口，`0.14.0` 引入可用性修复、胶囊双 Tab 与全局关闭守卫，`0.15.0` 落地每对话单独配置与默认关、插件层不设输出默认上限、`finalReview` 本对话开关、移除 `fallbackRoute`、胶囊重做与精简设置入口，以及修复 #40 脱敏正则回溯卡死。
+- **`0.12.x` / `0.13.x` / `0.14.x` / `0.15.x`（`main` 分支，当前 npm `latest` 为 `0.15.1`）**：面向 DeepSeek Harness `0.3.x`（`>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.3` 验证；0.4 alpha 兼容不在本版承诺内），适配局部 `AgentToolRegistry`、`remote.models.catalog()`、Cordis `AggregateError` 事件语义与 `sessionProjections.getProjections()`；`0.12.0` 为该线首个正式版，`0.13.0` 引入会话级覆盖与配置面收口，`0.14.0` 引入可用性修复、胶囊双 Tab 与全局关闭守卫，`0.15.0` 落地每对话单独配置与默认关、插件层不设输出默认上限、`finalReview` 本对话开关、移除 `fallbackRoute`、胶囊重做与精简设置入口，以及修复 #40 脱敏正则回溯卡死；`0.15.1` 已落地 O1 会诊静默门/严重度过滤、O8 纯文本长答终审、DSH Go 双面板直连对话真实生效态与思考深度/协作模式控制，以及 MiniMax Code 兼容恢复。
 - **`0.11.x`（DSH `0.2.x` 维护线）**：继续服务 DeepSeek Harness `0.2.x`（`>=0.2.2-rc.1 <0.3.0-0`）现役用户，承接必要稳定性、安全与观测修复；`0.11.4` 为最后一个兼容 0.2.x 的版本。`0.12.x` 不支持 DSH 0.2.x。
 - **旧线维护期复核**：待 DSH `0.3.0` 正式稳定版发布后 30 天复核 `0.11.x` 维护窗口与归档节奏。
 
