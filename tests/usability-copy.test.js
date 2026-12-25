@@ -191,7 +191,7 @@ test('可用性文档：README 口径统一、版本更新、依赖事实修正�
   assert.match(en, /Multi-batch chunked review has been removed/)
   assert.doesNotMatch(en, /feasible multi-batch plans always require confirmation|multi-batch plan always requires/)
   assert.doesNotMatch(roadmap, /三条入口（设置页 \/ 模型菜单 \/ `\/advisor`）写同一份活配置/)
-  assert.match(roadmap, /当前 npm `latest` 为 `0\.15\.0`/)
+  assert.match(roadmap, /当前 npm `latest` 为 `0\.15\.1`/)
   assert.doesNotMatch(design, /这些都还没暴露到设置页/)
   assert.match(design, /删除了全局硬刹车/)
   assert.match(zh, /finalReview.*本对话开关.*默认关闭/s)

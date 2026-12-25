@@ -18,7 +18,7 @@ import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { prepareDispatch } from './dispatch.js'
-import { failureText, httpStatusOf } from './failure.js'
+import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
@@ -265,7 +265,9 @@ function formatAskSuccess({
 
   lines.push('')
   if (noConcerns) {
-    lines.push('NO_CONCERNS (advisor reported no substantive concerns).')
+    lines.push(Array.isArray(partialReasons) && partialReasons.length > 0
+      ? 'NO_CONCERNS (within partial scope; not a full clearance).'
+      : 'NO_CONCERNS (advisor reported no substantive concerns).')
   } else {
     lines.push(advice)
   }
@@ -891,6 +893,12 @@ export function createAdvisorAsk({
           reason: response.reason,
           code,
           failureKind: response.failureKind,
+          ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
+          ...(response.reasoningObserved === true ? {
+            reasoningObserved: true,
+            ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+            ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+          } : {}),
           ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
           outputDiagnostics: failedDiagnostics,
           httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
@@ -941,14 +949,23 @@ export function createAdvisorAsk({
           ...(sanitizedRecordUsage === undefined ? {} : { usage: sanitizedRecordUsage }),
           ...callMeta,
         })
-        const emptyOutTokens = parsed.reason === 'empty_output'
-          && Number.isInteger(sanitizedRecordUsage?.outputTokens)
-          && sanitizedRecordUsage.outputTokens > 0
-          ? sanitizedRecordUsage.outputTokens
-          : 0
-        const invalidFailureText = emptyOutTokens > 0
-          ? `${failureText('unparsable_output')}（上游消耗了 ${emptyOutTokens} 个输出 token 但未返回可见正文，可能全耗在思考链中；可重试或适当降低 reasoningEffort）`
+        // C3：统一由 failure.js 生成空正文排查文案（思考链字符数 / reasoningTokens / 未闭合思考链 / 输出 token 全口径，零思考原文）。
+        const invalidFailureText = parsed.reason === 'empty_output'
+          ? formatEmptyOutputFailureText(response, sanitizedRecordUsage)
           : undefined
+        void writeDiag('route_invalid', {
+          command: 'ask',
+          sessionId,
+          route,
+          reason: parsed.reason,
+          failureKind: 'unparsable_output',
+          ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
+          ...(response.reasoningObserved === true ? {
+            reasoningObserved: true,
+            ...(Number.isInteger(response.reasoningChars) && response.reasoningChars > 0 ? { reasoningChars: response.reasoningChars } : {}),
+            ...(response.unclosedThinking === true ? { unclosedThinking: true } : {}),
+          } : {}),
+        })
         return {
           kind: 'error',
           text: formatAskError({

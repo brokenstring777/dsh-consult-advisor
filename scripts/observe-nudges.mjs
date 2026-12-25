@@ -67,6 +67,69 @@ export function excludedPrefixOf(sessionId) {
   return ''
 }
 
+/**
+ * 独立汇总 stuck-nudge-v2 的 stuck-event 观察记录（纯数字/固定键，无正文）。
+ * 与冻结的旧 T0 观察队列完全隔离：不按 T0 截断，只看 mechanismVersion === 'stuck-nudge-v2'，
+ * 并剔除 sessionId 命中合成会话前缀的记录（v2 日志通常只带 sessionHash）。
+ * @param {object[]} records 决策日志记录。
+ * @param {{prefixes?: readonly string[]}} [options]
+ * @returns {object} v2 汇总。
+ */
+export function summarizeStuckNudgeV2(records, options = {}) {
+  const prefixes = Array.isArray(options.prefixes) ? options.prefixes : EXCLUDED_SESSION_PREFIXES
+  const list = Array.isArray(records) ? records : []
+  const out = {
+    events: 0,
+    independentSamples: 0,
+    sessions: 0,
+    byType: { A: 0, B: 0, AB: 0, other: 0 },
+    bySignalKind: {},
+    ladder: { L0: 0, L1: 0, L2: 0 },
+    dispatched: 0,
+    followRate: null,
+    independentDispatched: 0,
+    independentFollowRate: null,
+    f3: 0,
+    e8: 0,
+    lateFollow: 0,
+    usableAdvice: 0,
+    byCensorReason: {},
+  }
+  const sessionHashes = new Set()
+  for (const r of list) {
+    if (r?.kind !== 'stuck-event' || r?.mechanismVersion !== 'stuck-nudge-v2') continue
+    if (typeof r?.sessionId === 'string' && prefixes.some(p => r.sessionId.startsWith(p))) continue
+    out.events += 1
+    if (r.independentSample === true) out.independentSamples += 1
+    if (typeof r.sessionHash === 'string' && r.sessionHash !== '') sessionHashes.add(r.sessionHash)
+    const typeKey = r.type === 'A' || r.type === 'B' || r.type === 'AB' ? r.type : 'other'
+    out.byType[typeKey] += 1
+    if (Array.isArray(r.signalKinds)) {
+      for (const kind of r.signalKinds) {
+        if (typeof kind === 'string' && kind !== '') {
+          out.bySignalKind[kind] = (out.bySignalKind[kind] ?? 0) + 1
+        }
+      }
+    }
+    for (const level of ['L0', 'L1', 'L2']) {
+      if (Number.isSafeInteger(r.reminderSteps?.[level])) out.ladder[level] += 1
+    }
+    if (r.advisorDispatched === true) out.dispatched += 1
+    if (r.independentSample === true && r.advisorDispatched === true) out.independentDispatched += 1
+    if (r.f3 === true) out.f3 += 1
+    if (r.e8 === true) out.e8 += 1
+    if (r.lateFollow === true) out.lateFollow += 1
+    if (r.usableAdvice === true) out.usableAdvice += 1
+    if (typeof r.censorReason === 'string' && r.censorReason !== '') {
+      out.byCensorReason[r.censorReason] = (out.byCensorReason[r.censorReason] ?? 0) + 1
+    }
+  }
+  out.sessions = sessionHashes.size
+  out.followRate = out.events > 0 ? out.dispatched / out.events : null
+  out.independentFollowRate = out.independentSamples > 0 ? out.independentDispatched / out.independentSamples : null
+  return out
+}
+
 function emptyKindCounts() {
   return { decision: 0, response: 0, delivery: 0, turn: 0, other: 0 }
 }
@@ -220,6 +283,7 @@ export function summarizeObservation(records, options = {}) {
     verdict,
     verdictDetail: detail,
     recoveryReReminders: 'guarded-by-tests-not-derivable-from-turn-summary',
+    stuckNudgeV2: summarizeStuckNudgeV2(list, { prefixes }),
   }
 }
 
@@ -260,6 +324,26 @@ export function renderObservationText(summary, logPath) {
     `verdict: ${summary.verdict} (${summary.verdictDetail})`,
     `recovery re-reminders: ${summary.recoveryReReminders}`,
   ]
+  const v2 = summary.stuckNudgeV2 ?? summarizeStuckNudgeV2([])
+  lines.push('')
+  if (v2.events === 0) {
+    lines.push('stuck-nudge-v2: 0 events')
+  } else {
+    const rateText = rate => (rate === null ? 'n/a' : `${(rate * 100).toFixed(1)}%`)
+    const countsText = counts => {
+      const parts = Object.entries(counts ?? {}).map(([key, value]) => `${key}=${value}`)
+      return parts.length === 0 ? 'none' : parts.join(', ')
+    }
+    lines.push(
+      `stuck-nudge-v2: ${v2.events} events (independent samples=${v2.independentSamples}, sessions=${v2.sessions})`,
+      `  types: A=${v2.byType.A} B=${v2.byType.B} AB=${v2.byType.AB} other=${v2.byType.other}`,
+      `  ladder reached: L0=${v2.ladder.L0} L1=${v2.ladder.L1} L2=${v2.ladder.L2}`,
+      `  signals: ${countsText(v2.bySignalKind)}`,
+      `  follow: dispatched=${v2.dispatched}/${v2.events} (${rateText(v2.followRate)}); independent dispatched=${v2.independentDispatched}/${v2.independentSamples} (${rateText(v2.independentFollowRate)})`,
+      `  outcomes: f3=${v2.f3} e8=${v2.e8} lateFollow=${v2.lateFollow} usableAdvice=${v2.usableAdvice}`,
+      `  censor reasons: ${countsText(v2.byCensorReason)}`,
+    )
+  }
   return lines.join('\n')
 }
 
