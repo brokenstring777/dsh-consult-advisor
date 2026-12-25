@@ -62,7 +62,7 @@ export const DIAGNOSTIC_PARTIAL_REASONS = Object.freeze([
   'max_tokens', 'collection_limit', 'local_clip',
   ...OUTPUT_INCOMPLETE_REASONS,
   'input_truncated', 'images_missing', 'insufficient_evidence',
-  'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
+  'capacity_exceeded', 'refs_dropped', 'checklist_incomplete', 'unverified_edited_evidence',
   'synthesis_condensed', 'privacy_summary', 'empty_inventory',
 ])
 

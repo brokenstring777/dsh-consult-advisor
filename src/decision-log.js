@@ -40,6 +40,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { DISPOSITIONS, RESPONSE } from './adoption.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-protocol.js'
+import { AUDIT_TEMPLATES } from './audit-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
 import { BATCH_SKIP_REASONS } from './result.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from './evidence-inventory.js'
@@ -109,6 +110,8 @@ const SEVERITY_GATE_VALUES = Object.freeze(['severity', 'fallback', 'silent', 'i
 const AUDIT_PROTOCOLS = new Set(['solve', 'audit', 'checkpoint', 'silent-review'])
 /** 阶段。 */
 const AUDIT_STAGES = new Set(['blind', 'compare'])
+/** 领域检查清单模板白名单。 */
+const AUDIT_TEMPLATE_SET = new Set(AUDIT_TEMPLATES)
 /** 隔离口径：如实标注，绝不写「双方独立形成」这种结论。 */
 const AUDIT_ISOLATION = new Set(['input_isolated', 'assisted_main', 'anchored_source', 'selected_evidence', 'user_edited', 'unknown'])
 /** 谱系：首版只有 unknown（本机拿不到家族证明）。 */
@@ -117,7 +120,8 @@ const AUDIT_FAMILY = new Set(['same', 'different', 'unknown'])
 const AUDIT_PARTIAL = new Set([
   'max_tokens', 'collection_limit', 'local_clip', ...OUTPUT_INCOMPLETE_REASONS,
   'input_truncated', 'images_missing',
-  'insufficient_evidence', 'capacity_exceeded', 'refs_dropped', 'unverified_edited_evidence',
+  'insufficient_evidence', 'capacity_exceeded', 'refs_dropped', 'checklist_incomplete',
+  'unverified_edited_evidence',
   'synthesis_condensed', 'privacy_summary', 'empty_inventory',
 ])
 /** 终态原因码（`delivered` / `resolved` / `unresolved` 与全部「未执行」原因）。 */
@@ -673,6 +677,7 @@ export function normalizeAuditMeta(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return meta
   if (typeof value.protocol === 'string' && AUDIT_PROTOCOLS.has(value.protocol)) meta.protocol = value.protocol
   if (typeof value.stage === 'string' && AUDIT_STAGES.has(value.stage)) meta.stage = value.stage
+  if (typeof value.template === 'string' && AUDIT_TEMPLATE_SET.has(value.template)) meta.template = value.template
   if (typeof value.isolation === 'string' && AUDIT_ISOLATION.has(value.isolation)) meta.isolation = value.isolation
   if (typeof value.family === 'string' && AUDIT_FAMILY.has(value.family)) meta.family = value.family
   if (typeof value.packVersion === 'string' && PACK_VERSION_RE.test(value.packVersion)) meta.packVersion = value.packVersion

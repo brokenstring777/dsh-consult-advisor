@@ -35,6 +35,94 @@ export const AUDIT_UNCERTAINTY = Object.freeze(['low', 'medium', 'high', 'unknow
 /** 模板检查项的结论。 */
 export const AUDIT_CHECK_STATES = Object.freeze(['met', 'gap', 'unknown', 'na'])
 
+/** 领域检查清单模板枚举（`general` 保持首版自由泛化行为）。 */
+export const AUDIT_TEMPLATES = Object.freeze(['general', 'security', 'architecture', 'release'])
+
+/** 领域检查清单定义（每个领域 5 项，远低于 `AUDIT_CAPACITY.checks = 8`）。 */
+export const AUDIT_TEMPLATE_CHECKLISTS = Object.freeze({
+  general: Object.freeze([]),
+  security: Object.freeze([
+    Object.freeze({
+      key: 'auth_boundary',
+      focus: 'Authentication/authorization boundaries, permission checks, and privilege-escalation surface.',
+    }),
+    Object.freeze({
+      key: 'input_injection',
+      focus: 'External input validation and command/SQL/path-traversal/template/prompt injection risks.',
+    }),
+    Object.freeze({
+      key: 'secret_exposure',
+      focus: 'Secret, credential, or sensitive-data leakage in code, logs, exceptions, or outbound paths.',
+    }),
+    Object.freeze({
+      key: 'fail_closed_defaults',
+      focus: 'Whether error, null/empty, missing-config, or timeout paths fail closed.',
+    }),
+    Object.freeze({
+      key: 'trust_and_supply_chain',
+      focus: 'Untrusted cross-boundary data sanitization, external dependencies, and least-privilege execution.',
+    }),
+  ]),
+  architecture: Object.freeze([
+    Object.freeze({
+      key: 'module_boundaries',
+      focus: 'Module responsibility boundaries, dependency direction, and abstraction leaks.',
+    }),
+    Object.freeze({
+      key: 'state_invariants',
+      focus: 'State-machine transitions, concurrency races, idempotency, and cleanup/release paths.',
+    }),
+    Object.freeze({
+      key: 'compatibility_contract',
+      focus: 'Backward compatibility, data/protocol schema evolution, and degradation semantics.',
+    }),
+    Object.freeze({
+      key: 'failure_isolation',
+      focus: 'Error propagation, timeout/cancellation boundaries, and state consistency under partial failure.',
+    }),
+    Object.freeze({
+      key: 'verification_leverage',
+      focus: 'Whether key invariants have independent verification hooks rather than brittle implementation checks.',
+    }),
+  ]),
+  release: Object.freeze([
+    Object.freeze({
+      key: 'version_and_artifacts',
+      focus: 'Version numbers, packaged artifact manifest, entry exports, and index consistency.',
+    }),
+    Object.freeze({
+      key: 'rollback_and_migration',
+      focus: 'Upgrade migration, persisted-state compatibility, and rollback safety.',
+    }),
+    Object.freeze({
+      key: 'breaking_changes',
+      focus: 'Default behavior changes, deprecated key handling, and breaking impact surface.',
+    }),
+    Object.freeze({
+      key: 'ci_and_regression_gates',
+      focus: 'Critical regression tests, static checks, security scans, and guard coverage.',
+    }),
+    Object.freeze({
+      key: 'docs_and_changelog',
+      focus: 'External documentation and changelog match actual code behavior with no leftover placeholders.',
+    }),
+  ]),
+})
+
+/**
+ * 归一化领域检查清单模板名（大小写不敏感）；非法值返回 `undefined`。
+ * @param {unknown} value 原始模板名。
+ * @returns {'general'|'security'|'architecture'|'release'|undefined} 标准模板名或 undefined。
+ */
+export function normalizeAuditTemplate(value) {
+  if (typeof value !== 'string') return undefined
+  const normalized = value.trim().toLowerCase()
+  return AUDIT_TEMPLATES.includes(normalized) ? normalized : undefined
+}
+
+/** 渲染领域检查清单时的关注优先级：`gap` → `unknown` → `met` → `na`。 */
+const CHECK_STATE_ORDER = Object.freeze({ gap: 0, unknown: 1, met: 2, na: 3 })
+
 /** 主模型对一条风险的处置动作。 */
 export const AUDIT_DISPOSITION_ACTIONS = Object.freeze(['accept', 'partial', 'maintain', 'defer'])
 
@@ -60,6 +148,28 @@ export const AUDIT_STAGE_BLIND_NOTE = [
   'State your preferred reading and the strongest competing explanation, the evidence for and against each, the risks that must not be missed, the decisive gaps, what would overturn your reading, and any time window or irreversible point that changes what should happen now.',
   'A point the pack cannot settle stays unresolved: say what would settle it instead of guessing.',
 ].join('\n')
+
+/**
+ * 构造 A1 盲答阶段尾注：
+ * - `general`（或未指定）逐字返回 `AUDIT_STAGE_BLIND_NOTE`，零变化；
+ * - 领域模板（`security` / `architecture` / `release`）在其后追加 `[Domain checklist: <template>]` 段落，
+ *   位于 `stage` 槽位中，不触碰 system prompt 前缀缓存且受改稿 `requiredTail` 保护。
+ * @param {string} [template='general'] 领域检查模板。
+ * @returns {string} 阶段尾注文本。
+ */
+export function buildAuditStageNote(template = 'general') {
+  const normalized = normalizeAuditTemplate(template) ?? 'general'
+  if (normalized === 'general') return AUDIT_STAGE_BLIND_NOTE
+  const items = AUDIT_TEMPLATE_CHECKLISTS[normalized]
+  return [
+    AUDIT_STAGE_BLIND_NOTE,
+    '',
+    `[Domain checklist: ${normalized}]`,
+    `Evaluate every one of the ${items.length} required checklist items below and report each in the JSON "checks" array as {key, state:'met'|'gap'|'unknown'|'na', refs:EID[]}:`,
+    ...items.map(item => `- ${item.key}: ${item.focus}`),
+    'Mark an item "unknown" whenever the evidence pack cannot verify it — never guess "met". Any item marked "gap" must be traceable in "risks" or supported by valid evidence refs from this pack.',
+  ].join('\n')
+}
 
 /** A1 的输出契约（同样放尾注）：单个 JSON 对象，字段与枚举固定。 */
 export const AUDIT_OUTPUT_CONTRACT = [
@@ -157,6 +267,9 @@ export function parseAuditOpinion(text, options = {}) {
   const evidenceIds = new Set(
     (Array.isArray(options?.evidenceIds) ? options.evidenceIds : []).filter(id => typeof id === 'string'),
   )
+  const template = normalizeAuditTemplate(options?.template) ?? 'general'
+  const checklist = AUDIT_TEMPLATE_CHECKLISTS[template] ?? []
+  const checklistByLower = new Map(checklist.map(item => [item.key.toLowerCase(), item.key]))
   const limits = { ...AUDIT_CAPACITY, ...(options?.limits ?? {}) }
   const maxBodyBytes = Number.isSafeInteger(options?.maxBodyBytes) && options.maxBodyBytes > 0
     ? options.maxBodyBytes
@@ -168,6 +281,8 @@ export function parseAuditOpinion(text, options = {}) {
     status: 'invalid',
     reason,
     structured: false,
+    template,
+    missingChecks: [],
     risks: [],
     partialReasons: [],
     clipped: false,
@@ -178,15 +293,17 @@ export function parseAuditOpinion(text, options = {}) {
   })
 
   if (stripped.length === 0) return invalid('empty_output')
-  if (!stripped.startsWith('{')) return unstructured(stripped, maxBodyBytes)
+  if (!stripped.startsWith('{')) return unstructured(stripped, maxBodyBytes, template)
 
   let parsed
   try {
     parsed = JSON.parse(stripped)
   } catch {
-    return unstructured(stripped, maxBodyBytes)
+    return unstructured(stripped, maxBodyBytes, template)
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return unstructured(stripped, maxBodyBytes)
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return unstructured(stripped, maxBodyBytes, template)
+  }
 
   if (parsed.v !== 1) return invalid('bad_version')
   if (parsed.stage !== 'blind') return invalid('bad_stage')
@@ -282,6 +399,7 @@ export function parseAuditOpinion(text, options = {}) {
   }
 
   const checks = []
+  const seenCheckKeys = new Set()
   for (const entry of Array.isArray(parsed.checks) ? parsed.checks : []) {
     if (checks.length >= limits.checks) {
       partialReasons.add('capacity_exceeded')
@@ -291,15 +409,34 @@ export function parseAuditOpinion(text, options = {}) {
     const key = markClipped(readField(entry.key, limits.fieldChars))
     if (!key.present || key.text.trim() === '') return invalid('empty_check_key')
     if (!AUDIT_CHECK_STATES.includes(entry.state)) return invalid('bad_check_state')
+    const lowerKey = key.text.trim().toLowerCase()
+    if (seenCheckKeys.has(lowerKey)) continue
+    seenCheckKeys.add(lowerKey)
+    const canonicalKey = checklistByLower.get(lowerKey) ?? key.text
     const refs = readRefs(entry.refs, evidenceIds)
     if (refs.dropped > 0) partialReasons.add('refs_dropped')
-    checks.push({ key: key.text, state: entry.state, refs: refs.refs })
+    checks.push({ key: canonicalKey, state: entry.state, refs: refs.refs })
+  }
+
+  const missingChecks = []
+  if (checklist.length > 0) {
+    for (const item of checklist) {
+      if (!seenCheckKeys.has(item.key.toLowerCase())) {
+        missingChecks.push(item.key)
+        checks.push({ key: item.key, state: 'unknown', refs: [], missing: true })
+      }
+    }
+    if (parsed.status === 'opinion' && missingChecks.length > 0) {
+      partialReasons.add('checklist_incomplete')
+    }
   }
 
   return {
     ok: true,
     status: parsed.status,
     structured: true,
+    template,
+    missingChecks,
     opinion: { judgment: judgment.text, alternatives, risks, missing, uncertainty, externalCheck, checks },
     risks,
     partialReasons: [...partialReasons],
@@ -317,9 +454,10 @@ export function parseAuditOpinion(text, options = {}) {
  * 未结构化输出：保留可读原意，但**不算完成的复核**。
  * @param {string} text 去围栏后的原文。
  * @param {number} [maxBodyBytes=MAX_BODY_BYTES] 字节上限。
+ * @param {string} [template='general'] 领域检查模板。
  * @returns {object} 解析结果。
  */
-function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
+function unstructured(text, maxBodyBytes = MAX_BODY_BYTES, template = 'general') {
   const body = sanitizeAdvisorResponse(text).trim()
   if (body.length === 0) {
     return {
@@ -327,6 +465,8 @@ function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
       status: 'invalid',
       reason: 'empty_output',
       structured: false,
+      template,
+      missingChecks: [],
       risks: [],
       partialReasons: [],
       clipped: false,
@@ -345,6 +485,8 @@ function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
     status: 'unstructured',
     reason: 'unstructured_output',
     structured: false,
+    template,
+    missingChecks: [],
     risks: [],
     partialReasons: [],
     clipped: clipped.truncated,
@@ -360,12 +502,17 @@ function unstructured(text, maxBodyBytes = MAX_BODY_BYTES) {
 /**
  * 把结构化意见渲染成可读正文（审阅行与注入消息共用）。
  * @param {object} parsed `parseAuditOpinion` 的结果（必须是结构化意见）。
+ * @param {{template?: string}} [options] 可选渲染选项（默认回退 parsed.template 或 general）。
  * @returns {string} 可读正文。
  */
-export function renderAuditOpinionText(parsed) {
+export function renderAuditOpinionText(parsed, options = {}) {
   const opinion = parsed?.opinion
   if (opinion === undefined || opinion === null) return String(parsed?.text ?? '')
+  const template = normalizeAuditTemplate(options?.template ?? parsed?.template) ?? 'general'
   const lines = []
+  if (template !== 'general') {
+    lines.push(`Audit template: ${template}`)
+  }
   lines.push(`Independent judgment: ${opinion.judgment}`)
   if (Array.isArray(opinion.alternatives) && opinion.alternatives.length > 0) {
     lines.push('Competing explanations:')
@@ -399,7 +546,21 @@ export function renderAuditOpinionText(parsed) {
     lines.push(`Checks the main model should run: ${opinion.externalCheck.join('; ')}`)
   }
   if (Array.isArray(opinion.checks) && opinion.checks.length > 0) {
-    lines.push(`Checklist: ${opinion.checks.map(check => `${check.key}=${check.state}`).join('; ')}`)
+    if (template === 'general') {
+      lines.push(`Checklist: ${opinion.checks.map(check => `${check.key}=${check.state}`).join('; ')}`)
+    } else {
+      const ordered = [...opinion.checks].sort(
+        (a, b) => (CHECK_STATE_ORDER[a.state] ?? 99) - (CHECK_STATE_ORDER[b.state] ?? 99),
+      )
+      lines.push('Checklist:')
+      for (const check of ordered) {
+        const refsPart = Array.isArray(check.refs) && check.refs.length > 0
+          ? ` (refs ${check.refs.join(', ')})`
+          : ''
+        const omittedPart = check.missing === true ? ' (omitted by advisor)' : ''
+        lines.push(`- ${check.key}=${check.state}${refsPart}${omittedPart}`)
+      }
+    }
   }
   return lines.join('\n')
 }

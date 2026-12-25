@@ -37,7 +37,10 @@ import { buildOutputTruncation } from './advisor-protocol.js'
 import {
   AUDIT_OUTPUT_CONTRACT,
   AUDIT_PROTOCOL,
-  AUDIT_STAGE_BLIND_NOTE,
+  AUDIT_TEMPLATE_CHECKLISTS,
+  AUDIT_TEMPLATES,
+  buildAuditStageNote,
+  normalizeAuditTemplate,
   parseAuditOpinion,
   parseMainDisposition,
   renderAuditOpinionText,
@@ -129,11 +132,13 @@ function firstLine(text, max = 140) {
 export function buildAuditSummary(input) {
   const route = typeof input?.route === 'string' && input.route !== '' ? input.route : 'unknown'
   const outcome = typeof input?.outcome === 'string' && input.outcome !== '' ? input.outcome : 'audit'
-  // 关键状态（outcome / stage / unresolved / disagreed）放在 route 之前，防止长路由名触发 120 字符截断时切掉未决计数。
+  const template = normalizeAuditTemplate(input?.template)
+  // 关键状态（outcome / stage / unresolved / disagreed / template）放在 route 之前，防止长路由名触发 120 字符截断时切掉关键字段。
   const parts = [`outcome=${outcome}`]
   if (typeof input?.stage === 'string' && input.stage !== '') parts.push(`stage=${input.stage}`)
   if (Number.isFinite(input?.unresolved)) parts.push(`unresolved=${Math.max(0, Math.floor(input.unresolved))}`)
   if (Number.isFinite(input?.disagreed) && input.disagreed > 0) parts.push(`disagreed=${Math.floor(input.disagreed)}`)
+  if (template !== undefined && template !== 'general') parts.push(`template=${template}`)
   parts.push(`route=${route}`)
   const text = `Advisor independent audit (${parts.join(', ')})`
   return text.length <= AUDIT_SUMMARY_MAX_CHARS
@@ -166,7 +171,7 @@ function resolveIsolation(runtime, session, pack) {
  * @param {readonly string[]} dropped 被窗口裁剪丢弃的证据号。
  * @returns {string} 提示文本。
  */
-function buildAuditConfirmNotice(pack, dropped) {
+function buildAuditConfirmNotice(pack, dropped, template = 'general') {
   const ex = pack?.excluded ?? {}
   const omitted = []
   if (ex.earlierUser > 0) omitted.push(`更早人工消息 ${ex.earlierUser} 条`)
@@ -178,7 +183,12 @@ function buildAuditConfirmNotice(pack, dropped) {
   if (ex.images > 0) omitted.push(`图片 ${ex.images} 张`)
   const cut = Array.isArray(dropped) && dropped.length > 0 ? `；窗口裁剪丢弃：${dropped.join(', ')}` : ''
   const excludedPart = omitted.length > 0 ? `未入包：${omitted.join('、')}${cut}。` : (cut ? `${cut.slice(1)}。` : '')
-  return `【独立复核证据包（共 ${pack?.items?.length ?? 0} 条，仅含首尾两条人工消息 + 本轮工具结果；谱系未核实）】${excludedPart}\n`
+  const normalizedTemplate = normalizeAuditTemplate(template) ?? 'general'
+  const checklistCount = AUDIT_TEMPLATE_CHECKLISTS[normalizedTemplate]?.length ?? 0
+  const templatePart = normalizedTemplate !== 'general' && checklistCount > 0
+    ? `模板：${normalizedTemplate}（${checklistCount} 项领域检查清单）；`
+    : ''
+  return `【独立复核证据包（${templatePart}共 ${pack?.items?.length ?? 0} 条，仅含首尾两条人工消息 + 本轮工具结果；谱系未核实）】${excludedPart}\n`
 }
 
 /**
@@ -226,6 +236,7 @@ export function buildAuditMessage(input) {
         outcome: 'audit',
         stage: 'blind',
         unresolved,
+        template: input?.template,
       }),
       ...decisionId === '' ? {} : { decisionId },
     },
@@ -360,34 +371,38 @@ function appendNotice(session, message) {
  * @returns {{kind: 'success'|'error', text: string}} 命令结果。
  */
 export function armAudit(deps) {
-  const { config, route, auditState, sessionId, mode } = deps
+  const { config, route, auditState, sessionId, mode, template } = deps
   if (typeof sessionId !== 'string' || sessionId === '') {
     return { kind: 'error', text: 'Advisor audit: no session to scope this mark to.' }
   }
 
   if (mode === 'status') {
     const status = auditState.statusOf(sessionId)
+    const activeTemplate = normalizeAuditTemplate(status.template)
+    const templateTag = activeTemplate !== undefined && activeTemplate !== 'general'
+      ? ` [template: ${activeTemplate}]`
+      : ''
     if (status.state === 'none') {
       return { kind: 'success', text: 'Independent audit: not marked. Run `/advisor audit` to mark the next message.' }
     }
     if (status.state === 'pending') {
       const minutes = status.expiresAt > 0 ? Math.max(1, Math.round((status.expiresAt - Date.now()) / 60000)) : 0
       const expiry = minutes > 0 ? ` It expires in about ${minutes} min.` : ''
-      return { kind: 'success', text: `Independent audit: marked for your next message.${expiry} Run \`/advisor audit off\` to cancel.` }
+      return { kind: 'success', text: `Independent audit: marked for your next message${templateTag}.${expiry} Run \`/advisor audit off\` to cancel.` }
     }
     if (status.state === 'expired') {
       return { kind: 'success', text: 'Independent audit: the mark expired before a message arrived; nothing was sent.' }
     }
     if (status.state === 'armed') {
-      return { kind: 'success', text: 'Independent audit: registered for this turn; it runs when the turn closes.' }
+      return { kind: 'success', text: `Independent audit: registered for this turn${templateTag}; it runs when the turn closes.` }
     }
     if (status.state === 'in_flight') {
-      return { kind: 'success', text: 'Independent audit: running.' }
+      return { kind: 'success', text: `Independent audit: running${templateTag}.` }
     }
     if (status.state === 'delivered') {
       return {
         kind: 'success',
-        text: `Independent audit: delivered, waiting for the main model's per-item disposition (${status.riskCount - status.unresolved} of ${status.riskCount} addressed).`,
+        text: `Independent audit: delivered${templateTag}, waiting for the main model's per-item disposition (${status.riskCount - status.unresolved} of ${status.riskCount} addressed).`,
       }
     }
     const reason = status.reason !== '' ? ` (${status.reason})` : ''
@@ -403,6 +418,13 @@ export function armAudit(deps) {
     return { kind: 'success', text: 'Independent audit: nothing to cancel.' }
   }
 
+  if (template !== undefined && normalizeAuditTemplate(template) === undefined) {
+    return {
+      kind: 'error',
+      text: `Advisor audit: unknown template "${String(template)}". Use one of: ${AUDIT_TEMPLATES.join(', ')}.`,
+    }
+  }
+  const normalizedTemplate = normalizeAuditTemplate(template) ?? 'general'
   if (config.auditPolicy === 'off') {
     return { kind: 'error', text: 'Advisor audit: this channel is turned off (auditPolicy: off).' }
   }
@@ -412,7 +434,7 @@ export function armAudit(deps) {
   if (!route || route.provider === '' || route.model === '') {
     return { kind: 'error', text: 'Advisor audit: no advisor model is configured.' }
   }
-  const result = auditState.mark(sessionId, config.auditMarkTtlMs)
+  const result = auditState.mark(sessionId, config.auditMarkTtlMs, { template: normalizedTemplate })
   if (!result.ok) {
     if (result.status === 'busy') {
       return {
@@ -424,12 +446,29 @@ export function armAudit(deps) {
     }
     return { kind: 'error', text: 'Advisor audit: could not register the mark for this session.' }
   }
-  const again = result.status === 'already_pending'
+  const checklistCount = AUDIT_TEMPLATE_CHECKLISTS[normalizedTemplate]?.length ?? 0
+  if (result.status === 'already_pending') {
+    return {
+      kind: 'success',
+      text: normalizedTemplate === 'general'
+        ? 'Independent audit: already marked for your next message.'
+        : `Independent audit: already marked for your next message [template: ${normalizedTemplate}].`,
+    }
+  }
+  if (result.status === 'updated_pending') {
+    return {
+      kind: 'success',
+      text: normalizedTemplate === 'general'
+        ? 'Independent audit: updated pending mark to the general template for your next message.'
+        : `Independent audit: updated pending mark to template "${normalizedTemplate}" (${checklistCount}-item domain checklist) for your next message.`,
+    }
+  }
+  const templateIntro = normalizedTemplate === 'general'
+    ? ''
+    : ` [template: ${normalizedTemplate}, ${checklistCount}-item domain checklist]`
   return {
     kind: 'success',
-    text: again
-      ? 'Independent audit: already marked for your next message.'
-      : 'Independent audit: marked. It runs once when your next message\'s turn closes and always shows a full-pack confirmation preview before sending. The evidence pack includes only the first task message, your next message, and this turn\'s tool results (middle turns are excluded; restate any multi-turn context in your message).',
+    text: `Independent audit: marked${templateIntro}. It runs once when your next message's turn closes and always shows a full-pack confirmation preview before sending. The evidence pack includes only the first task message, your next message, and this turn's tool results (middle turns are excluded; restate any multi-turn context in your message).`,
   }
 }
 
@@ -502,10 +541,13 @@ export function createAuditHook(deps) {
     // 同步补标本次 payload，兼容未接收三参的外部 mock auditState。
     try { auditState.blockTurn?.(sessionId, turn, payload) } catch {}
 
+    const template = normalizeAuditTemplate(record.template) ?? 'general'
+
     /** 本次 audit 的元数据（只含枚举、计数与短哈希，绝不含正文）。 */
     const meta = {
       protocol: 'audit',
       stage: 'blind',
+      ...(template === 'general' ? {} : { template }),
       isolation: 'unknown',
       family: 'unknown',
       packVersion: '',
@@ -578,7 +620,7 @@ export function createAuditHook(deps) {
       const config = readConfig(sessionId)
       const routeInfo = routeOf(sessionId)
       route = `${routeInfo.provider}/${routeInfo.model}`
-      void writeDiag('audit:start', { sessionId, turn, route })
+      void writeDiag('audit:start', { sessionId, turn, route, template })
 
       // ---- 闸门（顺序即优先级）：任何一道不过都结成终态，并让用户看见 ----
       if (inFlight.has(sessionId)) {
@@ -718,7 +760,7 @@ export function createAuditHook(deps) {
           sourceMeta: sourceMetaOf(snap),
           slots: [
             { name: 'pack-header', text: renderPackHeader(rebuiltPack) },
-            { name: 'stage', text: AUDIT_STAGE_BLIND_NOTE },
+            { name: 'stage', text: buildAuditStageNote(template) },
             { name: 'contract', text: AUDIT_OUTPUT_CONTRACT },
           ],
           privacyTier: config.privacyTier,
@@ -744,6 +786,7 @@ export function createAuditHook(deps) {
         sessionId,
         turn,
         route,
+        template,
         packVersion: pack.version,
         evidence: pack.items.length,
         excluded: pack.excluded,
@@ -777,7 +820,7 @@ export function createAuditHook(deps) {
         // 独立复核逐包确认下限：无论全局 confirmBeforeSend 如何，派发前必须展示整包预览（含遗漏计数）并确认；
         // 用户拒绝或无确认入口时本轮终止且可见，绝不回退为静默外发。
         requireConfirm: true,
-        confirmNotice: buildAuditConfirmNotice(pack, dropped),
+        confirmNotice: buildAuditConfirmNotice(pack, dropped, template),
         reserve: reservation => (typeof runtime.reserveDispatch === 'function'
           ? runtime.reserveDispatch({
             sessionId,
@@ -930,11 +973,12 @@ export function createAuditHook(deps) {
       const parsed = parseAuditOpinion(response.text, {
         evidenceIds,
         maxBodyBytes: config.maxResponseBytes,
+        template,
       })
       // P1-6: 结构化意见渲染为可读正文后同样严格受 maxResponseBytes 约束并做逐字节核算，
       // 防止合法大 JSON 绕过本地上限、输出超限且诊断误报 localDelivery='complete'。
       const renderedClipped = parsed.ok && parsed.structured
-        ? clipAdvisorOutput(renderAuditOpinionText(parsed), config.maxResponseBytes)
+        ? clipAdvisorOutput(renderAuditOpinionText(parsed, { template }), config.maxResponseBytes)
         : undefined
       const effectiveParsed = renderedClipped !== undefined
         ? {
@@ -1008,7 +1052,7 @@ export function createAuditHook(deps) {
       // 证据不足 / 未结构化：保留可读原意，但**不交付给主模型**，也不算完成的复核。
       if (effectiveParsed.status === 'insufficient' || effectiveParsed.status === 'unstructured') {
         const text = effectiveParsed.status === 'insufficient'
-          ? (renderedClipped?.text ?? renderAuditOpinionText(effectiveParsed))
+          ? (renderedClipped?.text ?? renderAuditOpinionText(effectiveParsed, { template }))
           : effectiveParsed.text
         const partialNote = meta.partial.length > 0 ? ` (partial: ${meta.partial.join(', ')})` : ''
         const lead = effectiveParsed.status === 'insufficient'
@@ -1026,7 +1070,7 @@ export function createAuditHook(deps) {
       }
 
       // ---- 交付准备：真正提交成功之后才标 delivered，避免交回失败或作废时残留风险条目 ----
-      const opinionText = renderedClipped?.text ?? renderAuditOpinionText(effectiveParsed)
+      const opinionText = renderedClipped?.text ?? renderAuditOpinionText(effectiveParsed, { template })
       const riskIds = effectiveParsed.risks.map(risk => risk.id)
       meta.risks = riskIds.length
       meta.unresolved = riskIds.length
@@ -1053,13 +1097,14 @@ export function createAuditHook(deps) {
       const partialBanner = isPartialAudit
         ? `[Partial audit: ${meta.partial.join(', ')}. Output or evidence was incomplete — do not treat this result as complete clearance.]`
         : ''
+      const auditLabel = template !== 'general' ? `Independent audit [${template}]` : 'Independent audit'
       const headline = isPartialAudit
         ? (riskIds.length === 0
-          ? `Independent audit (partial: ${meta.partial.join(', ')}): no risk item parsed, but this audit is incomplete and does not constitute clearance.`
-          : `Independent audit (partial: ${meta.partial.join(', ')}): ${riskIds.length} item(s) to compare — ${effectiveParsed.risks[0].id} [${effectiveParsed.risks[0].severity}] ${firstLine(effectiveParsed.risks[0].consequence)}`)
+          ? `${auditLabel} (partial: ${meta.partial.join(', ')}): no risk item parsed, but this audit is incomplete and does not constitute clearance.`
+          : `${auditLabel} (partial: ${meta.partial.join(', ')}): ${riskIds.length} item(s) to compare — ${effectiveParsed.risks[0].id} [${effectiveParsed.risks[0].severity}] ${firstLine(effectiveParsed.risks[0].consequence)}`)
         : (riskIds.length === 0
-          ? 'Independent audit: the advisor raised no risk item to compare.'
-          : `Independent audit: ${riskIds.length} item(s) to compare — ${effectiveParsed.risks[0].id} [${effectiveParsed.risks[0].severity}] ${firstLine(effectiveParsed.risks[0].consequence)}`)
+          ? `${auditLabel}: the advisor raised no risk item to compare.`
+          : `${auditLabel}: ${riskIds.length} item(s) to compare — ${effectiveParsed.risks[0].id} [${effectiveParsed.risks[0].severity}] ${firstLine(effectiveParsed.risks[0].consequence)}`)
       const advice = [
         headline,
         ...(partialBanner !== '' ? [partialBanner] : []),
@@ -1074,6 +1119,7 @@ export function createAuditHook(deps) {
         route: effectiveRoute,
         decisionId,
         unresolved: riskIds.length,
+        template,
       })
 
       const beforeSubmit = check()
