@@ -133,7 +133,20 @@ function register(ctx) {
     }
     try {
       return Promise.resolve(ns.execute(sessionId, line, [])).then(function (result) {
-        if (result && result.ok === true) return { ok: true, value: result.value }
+        if (result && result.ok === true) {
+          var value = result.value
+          if (value === undefined) return { ok: false, reason: 'unknown_command' }
+          var inner = value !== null && typeof value === 'object' && value.result !== null && typeof value.result === 'object' ? value.result : null
+          var innerKind = inner !== null ? inner.kind : undefined
+          var valueKind = value !== null && typeof value === 'object' ? value.kind : undefined
+          if (innerKind === 'error' || (innerKind !== undefined && innerKind !== 'success') || valueKind === 'error') {
+            var detail = inner !== null && typeof inner.text === 'string' && inner.text !== ''
+              ? inner.text
+              : (value !== null && typeof value === 'object' && typeof value.text === 'string' && value.text !== '' ? value.text : 'command_failed')
+            return { ok: false, reason: detail }
+          }
+          return { ok: true, value: value }
+        }
         var reason = result && result.error && typeof result.error.message === 'string' ? result.error.message : 'command_failed'
         return { ok: false, reason: reason }
       }).catch(function () { return { ok: false, reason: 'command_failed' } })

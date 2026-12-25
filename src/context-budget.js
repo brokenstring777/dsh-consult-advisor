@@ -193,6 +193,15 @@ export function resolveRouteCapacity(input = {}) {
     : catalogReasoning.supportedEfforts
   const reasoningExplicitlyUnsupported = !supportsReasoning
     && (routeReasoning.reasoningExplicitlyUnsupported || catalogReasoning.reasoningExplicitlyUnsupported)
+  const extractModalities = source => (Array.isArray(source?.inputModalities) && source.inputModalities.length > 0
+    ? source.inputModalities.map(item => (typeof item === 'string' ? item.trim().toLowerCase() : '')).filter(Boolean)
+    : null)
+  const routeModalities = extractModalities(input?.preparedConfig)
+  const catalogModalities = extractModalities(input?.modelInfo)
+  const inputModalities = routeModalities !== null && routeModalities.length > 0
+    ? routeModalities
+    : (catalogModalities !== null && catalogModalities.length > 0 ? catalogModalities : null)
+  const supportsImages = inputModalities === null ? undefined : inputModalities.includes('image')
   return Object.freeze({
     contextWindow,
     maxOutputTokens,
@@ -204,6 +213,7 @@ export function resolveRouteCapacity(input = {}) {
     defaultReasoningEffort,
     supportedEfforts,
     reasoningExplicitlyUnsupported,
+    ...(inputModalities === null ? {} : { inputModalities: Object.freeze(inputModalities), supportsImages }),
   })
 }
 

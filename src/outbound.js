@@ -159,11 +159,15 @@ export async function readSessionSnapshot(ctx, runtime, session, signal, observe
  * - 本次没有图片送达，但对话里存在图片（被闸门丢弃、summary 档去图、去图重试）→ 无图规则；
  * - 纯文字/代码且没有图片被省略 → 空串（零额外噪音）；
  * - audit 通道保持既有 evidence-pack 规则不变。
- * @param {{advisorMode?: string, imagesDelivered?: boolean, imagesMissing?: boolean, conversationHadImages?: boolean}} input 本次外发图片状态。
+ * @param {{advisorMode?: string, imagesDelivered?: boolean, imagesMissing?: boolean, conversationHadImages?: boolean, modelAcceptsImages?: boolean}} input 本次外发图片状态。
  * @returns {string} 规则文本或空串。
  */
 export function imageGuidanceRule(input) {
   if (input?.advisorMode === 'audit') return ''
+  if (input?.modelAcceptsImages === false) {
+    if (input?.imagesDelivered === true || input?.imagesMissing === true || input?.conversationHadImages === true) return NO_IMAGE_REVIEW_RULE
+    return ''
+  }
   if (input?.imagesDelivered === true) return IMAGE_REVIEW_RULE
   if (input?.imagesMissing === true || input?.conversationHadImages === true) return NO_IMAGE_REVIEW_RULE
   return ''
@@ -797,6 +801,10 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     modelInfo: options.modelInfo,
     config: options,
   })
+  // 仅在宿主明确声明纯文本（inputModalities 不含 image）时剥图；未声明时保持原行为。
+  const modelAcceptsImages = options.modelAcceptsImages !== undefined
+    ? options.modelAcceptsImages
+    : routeCapacity?.supportsImages
   const budgetPlan = computeEvidenceBudget({
     capacity: routeCapacity,
     systemText,
@@ -813,12 +821,14 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     const emptyTrim = { messages: [], omitted: sanitized.length, truncated: sanitized.length > 0, images: [] }
     const imagesMissing = preImageGate.dropped > 0
       || sanitized.some(m => m.offloadedImages > 0 || m.strippedImages > 0)
+      || (modelAcceptsImages === false && (preImageGate.images.length > 0 || conversationHadImagesBeforeBudget))
     const conversationHadImages = sanitized.some(m => (Array.isArray(m.images) && m.images.length > 0) || m.offloadedImages > 0 || m.strippedImages > 0)
     const imageRule = imageGuidanceRule({
       advisorMode: options.advisorMode,
       imagesDelivered: false,
       imagesMissing: imagesMissing || preImageGate.images.length > 0,
       conversationHadImages,
+      modelAcceptsImages,
     })
     const payloadText = renderConversation(emptyTrim, options.phase, note, {
       maxOutputTokens: options.maxOutputTokens,
@@ -945,15 +955,18 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       maxBytes: options.maxOutboundImageBytes,
     })
 
-    const imagesMissing = currentTrim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0)
-      || imageGate.dropped > 0
+    const deliverableImages = modelAcceptsImages === false ? [] : imageGate.images
     const conversationHadImages = currentTrim.messages.some(message => (Array.isArray(message.images) && message.images.length > 0) || message.offloadedImages > 0 || message.strippedImages > 0)
       || sanitized.some(message => (Array.isArray(message.images) && message.images.length > 0) || message.offloadedImages > 0 || message.strippedImages > 0)
+    const imagesMissing = currentTrim.messages.some(message => message.offloadedImages > 0 || message.strippedImages > 0)
+      || imageGate.dropped > 0
+      || (modelAcceptsImages === false && conversationHadImages)
     const imageRule = imageGuidanceRule({
       advisorMode: options.advisorMode,
-      imagesDelivered: imageGate.images.length > 0,
+      imagesDelivered: deliverableImages.length > 0,
       imagesMissing,
       conversationHadImages,
+      modelAcceptsImages,
     })
     const renderPayload = useSections => renderConversation(currentTrim, options.phase, note, {
       evidenceFirst: useSections,
@@ -966,7 +979,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       imageRule,
     })
     const totalTokens = text => estimateTokensForBytes(utf8Bytes(systemText) + utf8Bytes(text))
-      + imageGate.images.length * 1000 + (options.maxOutputTokens ?? UNBOUNDED_OUTPUT_RESERVATION_TOKENS) + budgetPlan.safetyMargin
+      + deliverableImages.length * 1000 + (options.maxOutputTokens ?? UNBOUNDED_OUTPUT_RESERVATION_TOKENS) + budgetPlan.safetyMargin
     let payloadText = renderPayload(evidenceFirst)
     let renderedTotalTokens = totalTokens(payloadText)
     // 分区是可选展示，不能只因标题和编号挤掉证据或触发分批。原时序仍超窗才重分配。
@@ -1019,6 +1032,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
       coverageInput,
       itemBreakdown,
       imageGate,
+      images: deliverableImages,
       imagesMissing,
       clippedMessages,
       compactedMessages,
@@ -1066,7 +1080,7 @@ export function prepareAdvisorOutbound(messages, options = {}) {
     sanitizedMessages: sanitized,
     trim,
     itemBreakdown: rendered.itemBreakdown,
-    images: rendered.imageGate.images,
+    images: rendered.images,
     payloadText: rendered.payloadText,
     payloadTruncated: rendered.payloadTruncated,
     ...(rendered.inputTruncation !== undefined ? { inputTruncation: rendered.inputTruncation } : {}),

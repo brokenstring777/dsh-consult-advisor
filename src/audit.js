@@ -532,14 +532,20 @@ export function createAuditHook(deps) {
       record = auditState.claim(sessionId, turn, payload)
     } catch (error) {
       // 认领结果未知：按安全优先锁死本轮与本次 payload，避免 Cordis 0.3 继续调度普通终审造成双重终态。
-      try { auditState.blockTurn?.(sessionId, turn, payload) } catch {}
-      try { onClaimUncertain?.(sessionId, turn, payload) } catch {}
+      try { auditState.blockTurn?.(sessionId, turn, payload) } catch (blockError) {
+        ctx.logger?.warn?.('consult-advisor: audit blockTurn failed during uncertain claim (%s): %s', sessionId, blockError?.name ?? 'error')
+      }
+      try { onClaimUncertain?.(sessionId, turn, payload) } catch (hookError) {
+        ctx.logger?.warn?.('consult-advisor: onClaimUncertain hook failed (%s): %s', sessionId, hookError?.name ?? 'error')
+      }
       ctx.logger?.warn?.('consult-advisor: 独立复核认领异常（结果未知，已屏蔽本轮普通终审）：%s', String(error))
       return
     }
     if (record === undefined) return
     // 同步补标本次 payload，兼容未接收三参的外部 mock auditState。
-    try { auditState.blockTurn?.(sessionId, turn, payload) } catch {}
+    try { auditState.blockTurn?.(sessionId, turn, payload) } catch (blockError) {
+      ctx.logger?.warn?.('consult-advisor: audit blockTurn failed (%s): %s', sessionId, blockError?.name ?? 'error')
+    }
 
     const template = normalizeAuditTemplate(record.template) ?? 'general'
 
@@ -751,6 +757,7 @@ export function createAuditHook(deps) {
           contextStrategyExplicit: config.contextStrategyExplicit,
           modelContextWindow: config.modelContextWindow,
           routeCapacity,
+          modelAcceptsImages: routeCapacity?.supportsImages,
           secretPolicy: config.secretPolicy,
           redactBeforeSend: config.redactBeforeSend,
           maxConversationBytes: config.maxConversationBytes,
@@ -815,6 +822,7 @@ export function createAuditHook(deps) {
         mainModel,
         outbound,
         maxOutputTokens: effectiveMaxOutputTokens,
+        routeCapacity: primaryCapacity,
         signal: guard.signal,
         versionCheck: check,
         advisorMode: 'audit',

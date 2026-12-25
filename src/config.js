@@ -298,7 +298,8 @@ export function normalizeConfig(raw) {
       config.model = config.route.slice(slash + 1).trim()
     }
   }
-  config.reasoningEffort = text(read('reasoningEffort', DEFAULTS.reasoningEffort))
+  const rawEffort = text(read('reasoningEffort', DEFAULTS.reasoningEffort)).toLowerCase()
+  config.reasoningEffort = REASONING_EFFORT_LEVELS.includes(rawEffort) ? rawEffort : ''
   const rawStrategy = read('strategy', DEFAULTS.strategy)
   config.strategy = STRATEGIES.includes(rawStrategy) ? rawStrategy : DEFAULTS.strategy
   const rawSteps = read('reviewEverySteps', DEFAULTS.reviewEverySteps)

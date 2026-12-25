@@ -250,6 +250,7 @@ export function createProactivePreStep(deps) {
         contextStrategyExplicit: config.contextStrategyExplicit,
         modelContextWindow: config.modelContextWindow,
         routeCapacity,
+        modelAcceptsImages: routeCapacity?.supportsImages,
         reviewProfile: config.reviewProfile,
         secretPolicy: config.secretPolicy,
         redactBeforeSend: config.redactBeforeSend,
@@ -332,7 +333,7 @@ export function createProactivePreStep(deps) {
 
       const prepared = await prepareDispatch(ctx, {
         agent, config, readConfig: () => readConfig(sessionId), route: routeInfo, readRoute: () => routeOf(sessionId),
-        mainModel: modelSelection, outbound, maxOutputTokens: effectiveMaxOutputTokens,
+        mainModel: modelSelection, outbound, maxOutputTokens: effectiveMaxOutputTokens, routeCapacity: primaryCapacity,
         signal: guard.signal, versionCheck: guard.check,
         // 巡检确认窗设通道上限：不超过 proactiveTimeoutMs，避免 pre-step 无限阻塞主循环。
         confirmationTimeoutMs: Math.min(

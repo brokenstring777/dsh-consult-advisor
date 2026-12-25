@@ -636,7 +636,9 @@ export function apply(ctx, rawConfig) {
           provider: params.provider,
           model: params.model,
           reasoningEffort: params.reasoningEffort,
-          configuredReasoningEffort: config.reasoningEffort,
+          configuredReasoningEffort: typeof params?.reasoningEffort === 'string' && params.reasoningEffort !== ''
+            ? params.reasoningEffort
+            : config.reasoningEffort,
           routeContract: config.routeContract,
           routeTransport: config.routeTransport,
           routeSandbox: config.routeSandbox,

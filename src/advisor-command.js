@@ -46,6 +46,39 @@ function normalizeLockedReasoningEffort(value) {
   return REASONING_EFFORT_LEVELS.includes(normalized) ? normalized : undefined
 }
 
+/**
+ * 切换顾问模型时检查旧思考档位是否仍被新模型声明支持。
+ * 仅在拿到明确能力声明（非空 reasoning.efforts 或明确不支持思考）且不兼容时返回清除补丁。
+ */
+async function incompatibleModelEffortPatch(io, provider, model, currentEffort) {
+  if (typeof currentEffort !== 'string' || currentEffort.trim() === '' || typeof io.readModelInfo !== 'function') return undefined
+  let info
+  try {
+    info = await Promise.resolve(io.readModelInfo(provider, model))
+  } catch {
+    return undefined
+  }
+  if (info === null || typeof info !== 'object') return undefined
+  const efforts = Array.isArray(info.reasoning?.efforts)
+    ? [...new Set(info.reasoning.efforts.map(entry => {
+      const raw = typeof entry === 'string' ? entry : (entry !== null && typeof entry === 'object' ? entry.id : '')
+      const lower = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+      return lower === 'none' ? 'off' : lower
+    }).filter(Boolean))]
+    : []
+  const explicitlyUnsupported = info.reasoning === false
+    || info.supportsThinking === false
+    || info.thinking === false
+    || info.reasoningExplicitlyUnsupported === true
+  if (efforts.length === 0 && !explicitlyUnsupported) return undefined
+  const currentLower = currentEffort.trim().toLowerCase()
+  const normalizedCurrent = currentLower === 'none' ? 'off' : currentLower
+  const supported = efforts.length > 0
+    ? efforts.includes(normalizedCurrent)
+    : normalizedCurrent === 'off'
+  return supported ? undefined : { reasoningEffort: undefined }
+}
+
 function encodeSessionScopeSnapshot(snapshot) {
   try {
     return buildSessionScopeSnapshotMarker(snapshot)
@@ -718,7 +751,7 @@ export function createAdvisorCommand(io) {
             ...(lockedEffort !== undefined ? { reasoningEffort: lockedEffort } : {}),
           }
           : undefined
-        const patch = spec.kind === 'enabled'
+        let patch = spec.kind === 'enabled'
           ? (spec.value === true
             ? { enabled: true, ...lockedSnapshot }
             : { enabled: false })
@@ -727,6 +760,14 @@ export function createAdvisorCommand(io) {
               : spec.kind === 'finalReview' ? { finalReview: spec.value === null ? undefined : spec.value }
                 : spec.value === undefined ? { provider: undefined, model: undefined }
                   : { provider: spec.value.provider, model: spec.value.model }
+        let clearedIncompatibleEffort = false
+        if (spec.kind === 'model' && spec.value !== undefined) {
+          const effortPatch = await incompatibleModelEffortPatch(io, spec.value.provider, spec.value.model, reasoningEffortForSession)
+          if (effortPatch !== undefined) {
+            patch = { ...patch, ...effortPatch }
+            clearedIncompatibleEffort = true
+          }
+        }
         const next = io.writeSession(sessionId, patch)
         if (spec.kind === 'strategy') {
           await rememberPatch({ strategy: spec.value })
@@ -748,7 +789,7 @@ export function createAdvisorCommand(io) {
         const nextHasEffort = typeof next.reasoningEffort === 'string' && next.reasoningEffort !== ''
         const nextEffort = nextHasEffort
           ? next.reasoningEffort
-          : (spec.kind === 'reasoningEffort' && spec.value === null ? '' : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''))
+          : ((spec.kind === 'reasoningEffort' && spec.value === null) || clearedIncompatibleEffort ? '' : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''))
         const nextHasFinalReview = typeof next.finalReview === 'boolean'
         const nextFinalReview = nextHasFinalReview ? next.finalReview : false
         const updated = {
@@ -912,10 +953,10 @@ export function createAdvisorCommand(io) {
         if (typeof sessionId !== 'string') {
           return { kind: 'error', text: 'Advisor: no session to scope this model to.' }
         }
-        const next = io.writeSession(sessionId, {
-          provider: parsed.provider,
-          model: parsed.model,
-        })
+        const setEffortPatch = await incompatibleModelEffortPatch(io, parsed.provider, parsed.model, reasoningEffortForSession)
+        const next = io.writeSession(sessionId, setEffortPatch !== undefined
+          ? { provider: parsed.provider, model: parsed.model, ...setEffortPatch }
+          : { provider: parsed.provider, model: parsed.model })
         await rememberPatch({
           provider: parsed.provider,
           model: parsed.model,

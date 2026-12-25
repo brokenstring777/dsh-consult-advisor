@@ -186,6 +186,9 @@ function createAdvisorCapsule(deps) {
     var failState = useState(false)
     var failed = failState[0]
     var setFailed = failState[1]
+    var failReasonState = useState('')
+    var failReason = failReasonState[0]
+    var setFailReason = failReasonState[1]
     var busyState = useState(false)
     var busy = busyState[0]
     var setBusy = busyState[1]
@@ -346,13 +349,19 @@ function createAdvisorCapsule(deps) {
     var runCommand = function (line, after) {
       if (controlsDisabled) return
       setFailed(false)
+      setFailReason('')
       setBusy(true)
       executeAdvisorCommand(sessionId, line).then(function (result) {
         setBusy(false)
-        if (!result || result.ok !== true) setFailed(true)
+        if (!result || result.ok !== true) {
+          var reason = result && typeof result.reason === 'string' && result.reason !== '' && result.reason !== 'command_failed' ? result.reason : ''
+          setFailReason(reason)
+          setFailed(true)
+        }
         if (typeof after === 'function') after(result)
       }).catch(function () {
         setBusy(false)
+        setFailReason('')
         setFailed(true)
       })
     }
@@ -382,8 +391,10 @@ function createAdvisorCapsule(deps) {
     }
     var chooseModel = function (entry) {
       if (!entry || typeof entry.provider !== 'string' || typeof entry.id !== 'string') return
-      runCommand('/advisor session model ' + entry.provider + '/' + entry.id, function () {
-        setPane('home'); setQuery(''); setSelectedTab(null)
+      runCommand('/advisor session model ' + entry.provider + '/' + entry.id, function (result) {
+        if (result && result.ok === true) {
+          setPane('home'); setQuery(''); setSelectedTab(null)
+        }
       })
     }
     var openEffortPicker = function () {
@@ -543,9 +554,6 @@ function createAdvisorCapsule(deps) {
       homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
     }
     homeChildren.push(sameModelWarnNode)
-    if (failed) {
-      homeChildren.push(h('div', { key: 'failed', className: 'ca-warnBanner ca-capsuleNotice', role: 'alert' }, t.commandFailed || 'Command failed. Check /advisor status.'))
-    }
     if (confirmBeforeSend && enabled) {
       homeChildren.push(h('div', { key: 'confirm', className: 'ca-capsuleNotice ca-hint' }, t.enableConfirmNotice))
     }
@@ -649,6 +657,14 @@ function createAdvisorCapsule(deps) {
         : (pane === 'strategy'
           ? strategyPaneChildren
           : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)]))
+    if (failed) {
+      popupChildren = popupChildren.concat([h('div', {
+        key: 'commandFailed',
+        className: 'ca-warnBanner ca-capsuleNotice',
+        role: 'alert',
+        'data-command-error': failReason || 'command_failed',
+      }, failReason !== '' ? failReason : (t.commandFailed || 'Command failed. Check /advisor status.'))])
+    }
 
     var trigger = h('button', {
       key: 'trigger',
@@ -666,7 +682,7 @@ function createAdvisorCapsule(deps) {
       ref: triggerRef,
       onClick: function () {
         if (open) { setOpen(false); setPane('home'); setQuery(''); setSelectedTab(null); return }
-        setOpen(true); setPane('home'); setFailed(false); setHint('')
+        setOpen(true); setPane('home'); setFailed(false); setFailReason(''); setHint('')
       },
     },
     h('span', { className: 'ca-capsuleIcon', 'aria-hidden': 'true' }, renderBotIcon()),
