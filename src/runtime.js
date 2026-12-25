@@ -1729,6 +1729,8 @@ export function createRuntime(options = {}) {
      *   channel?: string,
      *   advice?: string,
      *   severity?: object,
+     *   failureKind?: string,
+     *   failureCode?: string,
      *   turn?: number,
      * }} entry 本次调用摘要。
      */
@@ -1826,6 +1828,8 @@ export function createRuntime(options = {}) {
         severity: entry.severity,
         // 失败类别（固定枚举，不含上游原文）。
         failureKind: entry.failureKind,
+        // 失败短码（严格机器码；decision-log 写入边界再次白名单化）。
+        failureCode: entry.failureCode,
         turn: entry.turn,
         // 策略、协议、兼容与触发元数据（均为固定枚举或非负整数，不含任何正文）。
         strategy: entry.strategy,

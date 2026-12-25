@@ -726,6 +726,7 @@ export function createFinalReviewHook(deps) {
             finalOutcome: 'failed',
             dispatched: recordDispatched,
             failureKind: response.failureKind,
+            failureCode: response.failureCode,
             coverage: response.effectiveRequest?.coverage ?? prepared.request.coverage ?? effectiveOutbound.coverage,
             ...((response.effectiveRequest?.payloadTruncated === true || prepared.request.payloadTruncated === true)
               && (response.effectiveRequest?.inputTruncation ?? prepared.request.inputTruncation) !== undefined
@@ -745,6 +746,7 @@ export function createFinalReviewHook(deps) {
             status: response.status,
             reason: response.reason,
             failureKind: response.failureKind,
+            ...(response.failureCode === undefined ? {} : { code: response.failureCode }),
             httpStatus: response.httpStatus ?? httpStatusOf(response.failure),
             ...(response.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: response.retryAfterSeconds }),
             ...(response.reasoningObserved === true ? {

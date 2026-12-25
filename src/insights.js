@@ -180,6 +180,7 @@ export function createInsights(deps) {
    *   advice?: string,
    *   severity?: object,
    *   failureKind?: string,
+   *   failureCode?: string,
    *   turn?: number,
    * }} entry 本次介入的元数据。
    * @returns {string} 决策 id（未写盘时也返回，便于上层关联）。
@@ -266,6 +267,8 @@ export function createInsights(deps) {
       ...entry?.audit === undefined ? {} : { audit: entry.audit },
       // 失败类别：固定枚举之一（见 src/failure.js），不含上游原文。
       ...entry?.failureKind === undefined ? {} : { failureKind: entry.failureKind },
+      // 失败短码：只透传，由 decision-log 写入边界按严格机器码正则白名单化后再落盘。
+      ...entry?.failureCode === undefined ? {} : { failureCode: entry.failureCode },
       ...strategy === undefined ? {} : { strategy },
       ...protocol === undefined ? {} : { protocol },
       ...phase === undefined ? {} : { phase },

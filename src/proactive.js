@@ -458,6 +458,7 @@ export function createProactivePreStep(deps) {
           failureKind: superseded
             ? (afterResponse.status === 'timeout' ? 'timeout' : 'cancelled')
             : response?.failureKind,
+          failureCode: superseded ? undefined : response?.failureCode,
           ...(failedOutputTruncation === undefined ? {} : { outputTruncation: failedOutputTruncation }),
           outputDiagnostics: failedDiagnostics,
           ...response?.usage === undefined ? {} : { usage: response.usage },
@@ -472,6 +473,7 @@ export function createProactivePreStep(deps) {
           status: failStatus,
           reason: superseded ? afterResponse.reason : response?.reason,
           failureKind: response?.failureKind,
+          ...(!superseded && response?.failureCode !== undefined ? { code: response.failureCode } : {}),
           ...(!superseded && response?.retryAfterSeconds !== undefined ? { retryAfterSeconds: response.retryAfterSeconds } : {}),
           ...(!superseded && response?.reasoningObserved === true ? {
             reasoningObserved: true,

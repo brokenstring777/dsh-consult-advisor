@@ -749,6 +749,7 @@ export function createTool(
             durationMs,
             proactive: false,
             failureKind: response.failureKind,
+            failureCode: response.failureCode ?? code,
             coverage: effectiveReq.coverage ?? outbound.coverage,
             ...(effectiveReq.payloadTruncated === true && effectiveReq.inputTruncation !== undefined
               ? { inputTruncation: effectiveReq.inputTruncation }

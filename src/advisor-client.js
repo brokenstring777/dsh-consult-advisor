@@ -10,7 +10,7 @@ import { resolveEffectiveReasoningEffort, resolveRouteCapacity } from './context
 import { readModelMetadata } from './dsh-go/model-catalog.js'
 import { IMAGE_REVIEW_RULE, NO_IMAGE_REVIEW_RULE, buildAdvisorPolicy } from './policy.js'
 import { createRouteObserver, evaluateRouteObservation } from './route-observer.js'
-import { classifyFailure, formatFailureText, httpStatusOf, parseHttpStatus, retryAfterSecondsOf } from './failure.js'
+import { classifyFailure, formatFailureText, httpStatusOf, parseHttpStatus, retryAfterSecondsOf, sanitizeFailureCode } from './failure.js'
 import { isSameModel } from './config.js'
 import { isPhaseTimeout } from './runtime.js'
 
@@ -321,6 +321,8 @@ function decorateFailure(result) {
     httpStatus: failureHttpStatus(result.failure) ?? parseHttpStatus(result.httpStatus),
     failure: result.failure,
   })
+  // 失败短码只透传严格机器码（#61）：优先显式 code，其次失败对象上的 code；自由正文一律丢弃。
+  const failureCode = sanitizeFailureCode(result.code) ?? sanitizeFailureCode(result.failure?.code)
   const retryAfterSeconds = (Number.isInteger(result.retryAfterSeconds)
     && result.retryAfterSeconds > 0
     && result.retryAfterSeconds <= 3600)
@@ -328,6 +330,7 @@ function decorateFailure(result) {
     : retryAfterSecondsOf(result.failure)
   return {
     ...result,
+    ...(failureCode === undefined ? {} : { failureCode }),
     ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
     failureKind: kind,
     failureText: formatFailureText(kind, {
@@ -336,6 +339,7 @@ function decorateFailure(result) {
       reasoningObserved: result.reasoningObserved,
       reasoningChars: result.reasoningChars,
       usage: result.usage,
+      failureCode,
     }),
   }
 }

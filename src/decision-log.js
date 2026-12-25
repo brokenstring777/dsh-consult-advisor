@@ -207,6 +207,8 @@ export const TURN_SKIP_REASONS = Object.freeze([
 const LOG_SKIP_REASONS = new Set(TURN_SKIP_REASONS)
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 const HASH_RE = /^[0-9a-f]{6,64}$/
+/** 失败短码严格白名单：仅 1–64 位机器码，拒绝空格/换行/路径等自由文本。 */
+const FAILURE_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/
 
 const MAX_LOG_TOKENS = 100_000_000
 const MAX_LOG_DURATION_MS = 86_400_000
@@ -440,6 +442,9 @@ export function sanitizeLogEntry(entry, ts) {
     if (entry.audit !== undefined) out.audit = normalizeAuditMeta(entry.audit)
     const failureKind = enumOf(entry.failureKind, LOG_FAILURE_KINDS)
     if (failureKind !== undefined) out.failureKind = failureKind
+    if (typeof entry.failureCode === 'string' && FAILURE_CODE_RE.test(entry.failureCode)) {
+      out.failureCode = entry.failureCode
+    }
     const strategy = enumOf(entry.strategy, LOG_STRATEGIES)
     if (strategy !== undefined) out.strategy = strategy
     if (entry.sessionScope === true) out.sessionScope = true
