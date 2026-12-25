@@ -13,7 +13,7 @@
 - **收尾复核（初答可能已显示）**（对应上游 0.8.5）：回合收尾时宿主确定性地请顾问复核一次，有建议就交回主模型补充或改写回复；无必改硬伤（`NO_CONCERNS`）时默认静默。
 - **审阅专用提示词族**：审阅与工具询问分成两套提示词；中途审阅与收尾复核共用同一段逐字不变的 system prompt，阶段说明写在转录之后（保住 provider 前缀缓存）。
 - 对话上下文（按字节预算裁剪、`compact` 可压缩早期只读输出）+ 工具调用参数外发，统一脱敏与凭据策略。
-- 单次派发契约：观测到第二次真实 spawn 或顾问侧原生工具步骤就作废整份建议。
+- 顾问无工具调用边界：默认走标准无工具 LLM 路由（`tools: []` 与 `tool-call` 硬拦截）；第三方 CLI 桥接插件的沙箱与重试由其自身负责。
 - 跨厂商多模态降级、连通性测活、轻量运行统计。
 - **决策日志**：每次介入的元数据落盘（只记次数、耗时、Token 与建议哈希，不记正文），可跨会话汇总。
 - **采纳推断**：送达之后主模型做了什么，决定这条建议算不算数（写类操作 / 收尾审阅后的改写 / 未观察到信号）。
@@ -27,12 +27,12 @@
 - **显式独立复核与可靠性收敛**（0.10.0）：新增 `/advisor audit` 显式盲审通道（确定性首尾+本轮证据包、强制整包确认预览、未决分歧可见与无效回执拦截）；统一真实派发预算计数（单进程范围）与评测指标口径。
 - **动态上下文预算、证据覆盖与输出截断治理**（0.11.0）：以按请求容量预算替代固定单条硬截、引入冻结证据清单与注水法分配、受控显式多批分块以及可配置的输出截断可见性。（历史：多批分块、综合调用与 `multiBatchEnabled` 等三键已于 0.15.0 PR 3 整体移除，工具通道只走单包路径，保留单包动态预算、预算优先保真、覆盖率摘要与输入截断提示。）
 - **DSH 0.3.x 适配与终审可靠性收敛**（0.12.0）：完成 DeepSeek Harness 0.3.x 运行时适配，收敛双通道终审交付边界与采纳判定，并补全思考模型动态输出预算与诊断提示。
-- **主干已落地（PR #54–#59，待发版）**：`/advisor ask <provider>/<model> [--effort <level>] <焦点>` 单次临时强顾问路由（零状态污染、只读回显）；`/advisor audit [general|security|architecture|release]` 命令行领域检查清单（仅 `stage` 尾注、`checklist_incomplete` 护栏）；顾问侧只读追问 / 证据补交轻协议 `[NEED_EVIDENCE]`（非 `summary` 档最多 3 条、零工具零自动续跑、`decisions.jsonl` 零正文）；桌面胶囊与 DSH Go 双面板一键「测试连通」（0ms 派发 `/advisor test`、空回复不假绿）；高频 Provider 思考块纯计数观测与未闭合思考链护栏、429 `Retry-After` 提取与多通道空正文排查、单包 `tool-call` 硬拦截；O1/O8/`stuck-nudge-v2` 观测与轮转分片读取。
+- **0.15.2 已落地（PR #54–#64）**：`/advisor ask <provider>/<model> [--effort <level>] <焦点>` 单次临时强顾问路由（零状态污染、只读回显）；`/advisor audit [general|security|architecture|release]` 命令行领域检查清单（仅 `stage` 尾注、`checklist_incomplete` 护栏）；顾问侧只读追问 / 证据补交轻协议 `[NEED_EVIDENCE]`（非 `summary` 档最多 3 条、零工具零自动续跑、`decisions.jsonl` 零正文）；桌面胶囊与 DSH Go 双面板一键「测试连通」（0ms 派发 `/advisor test`、空回复不假绿）；高频 Provider 思考块纯计数观测与未闭合思考链护栏、429 `Retry-After` 提取与多通道空正文排查、单包 `tool-call` 硬拦截；O1/O8/`stuck-nudge-v2` 观测与轮转分片读取；修复 #61 图片附件宽高白名单与机器码 `failureCode` 安全透传、DSH `0.3.0-rc.5` 宿主契约 P0/P1 修复（胶囊命令失败可见、真实 `resolveModelInfo` 推理门禁与切模型清退、纯文本模型多模态感知、`UNSUPPORTED_CONTENT` 去图重试、DSH Go 2500ms 目录超时与 `guardAsync`），以及移除第三方 `antigravity` 私有路由契约与 3 键耦合（`DEFAULTS` 收敛至 58 键，保留轻量 `agy_tool` 拆包）。
 - 零依赖模块化前端 + 完整离线单测。
 
 ## 宿主版本支持策略（DSH 0.3.x / 0.2.x）
 
-- **`0.12.x` / `0.13.x` / `0.14.x` / `0.15.x`（`main` 分支，当前 npm `latest` 为 `0.15.1`）**：面向 DeepSeek Harness `0.3.x`（`>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.3` 验证；0.4 alpha 兼容不在本版承诺内），适配局部 `AgentToolRegistry`、`remote.models.catalog()`、Cordis `AggregateError` 事件语义与 `sessionProjections.getProjections()`；`0.12.0` 为该线首个正式版，`0.13.0` 引入会话级覆盖与配置面收口，`0.14.0` 引入可用性修复、胶囊双 Tab 与全局关闭守卫，`0.15.0` 落地每对话单独配置与默认关、插件层不设输出默认上限、`finalReview` 本对话开关、移除 `fallbackRoute`、胶囊重做与精简设置入口，以及修复 #40 脱敏正则回溯卡死；`0.15.1` 已落地 O1 会诊静默门/严重度过滤、O8 纯文本长答终审、DSH Go 双面板直连对话真实生效态与思考深度/协作模式控制，以及 MiniMax Code 兼容恢复。
+- **`0.12.x` / `0.13.x` / `0.14.x` / `0.15.x`（`main` 分支，当前 npm `latest` 为 `0.15.2`）**：面向 DeepSeek Harness `0.3.x`（`>=0.3.0-rc.1 <0.4.0-0`，已在 `0.3.0-rc.3` 与 `0.3.0-rc.5` 验证；0.4 alpha 兼容不在本版承诺内），适配局部 `AgentToolRegistry`、`remote.models.catalog()`、Cordis `AggregateError` 事件语义与 `sessionProjections.getProjections()`；`0.12.0` 为该线首个正式版，`0.13.0` 引入会话级覆盖与配置面收口，`0.14.0` 引入可用性修复、胶囊双 Tab 与全局关闭守卫，`0.15.0` 落地每对话单独配置与默认关、插件层不设输出默认上限、`finalReview` 本对话开关、移除 `fallbackRoute`、胶囊重做与精简设置入口，以及修复 #40 脱敏正则回溯卡死；`0.15.1` 已落地 O1 会诊静默门/严重度过滤、O8 纯文本长答终审、DSH Go 双面板直连对话真实生效态与思考深度/协作模式控制，以及 MiniMax Code 兼容恢复。`0.15.2` 精炼摘要：`/advisor ask` 单次临时强顾问路由、`/advisor audit` 领域检查清单、`[NEED_EVIDENCE]` 只读追问轻协议、桌面与 DSH Go 一键测活、O1/O8 徽标、Provider 思考块与 429 `Retry-After` 硬化、观测脚本适配与轮转分片读取、修复 #61 图片附件宽高与机器码 `failureCode`、DSH `0.3.0-rc.5` 宿主契约 P0/P1 修复，以及移除第三方 `antigravity` 私有契约与 3 键耦合（`DEFAULTS` 收敛至 58 键）。
 - **`0.11.x`（DSH `0.2.x` 维护线）**：继续服务 DeepSeek Harness `0.2.x`（`>=0.2.2-rc.1 <0.3.0-0`）现役用户，承接必要稳定性、安全与观测修复；`0.11.4` 为最后一个兼容 0.2.x 的版本。`0.12.x` 不支持 DSH 0.2.x。
 - **旧线维护期复核**：待 DSH `0.3.0` 正式稳定版发布后 30 天复核 `0.11.x` 维护窗口与归档节奏。
 

@@ -2,10 +2,10 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
-## Unreleased
+## 0.15.2 (2026-12-26)
 
 ### 新增能力
-- 单次临时强顾问路由 `/advisor ask <provider>/<model> [--effort <level>] <焦点>`（支持 `-e`、`--effort=`、`none -> off`）：不写入本对话开关、模型/策略/思考深度与全局配置，状态与会话投影零污染；关闭态也可显式点名，但拒绝与主模型同路由。完整复用外发脱敏、确认预览、预算守卫与零工具单次派发契约，只读回显不调用 `agent.inject()`。
+- 单次临时强顾问路由 `/advisor ask <provider>/<model> [--effort <level>] <焦点>`（支持 `-e`、`--effort=`、`none -> off`）：不写入本对话开关、模型/策略/思考深度与全局配置，状态与会话投影零污染；关闭态也可显式点名，但拒绝与主模型同路由。完整复用外发脱敏、确认预览、预算守卫与标准无工具 LLM 路由（`tools: []` 与工具调用硬拦截），只读回显不调用 `agent.inject()`。
 - `/advisor audit` 二期领域检查清单模板：支持 `/advisor audit [general|security|architecture|release]`（含 `on` / `mark` 形态，`pending` 态可原地切模板）；`security` / `architecture` / `release` 各 5 项检查清单注入 `stage` 尾注槽位，不触碰 system prompt 前缀且受改稿 `requiredTail` 保护；漏报必检项自动补齐 `unknown (omitted by advisor)` 并标记 `checklist_incomplete`。
 - 顾问只读追问 / 证据补交轻协议（`[NEED_EVIDENCE]`）：非 `summary` 档允许在回复末尾附最多 3 条结构化只读证据追问（`target` / `why` / `check`），顾问仍零工具且绝不自动续跑；与 O1 严重度门限联动、不静默吞掉，在工具结果与 DSH Go 工具卡结构化呈现，`decisions.jsonl` 零正文落盘。
 
@@ -17,6 +17,11 @@ All notable changes to `dsh-consult-advisor` are documented here.
 - 思考流块（`reasoning-delta` / `thinking-delta` / `block-start|end`）纯计数观测与前导 `<think>` / `<thinking>` 剥离；未闭合思考链撞输出上限时清空可见正文并标记 `unclosedThinking`，杜绝半截思考链被当建议或送入 `audit` JSON 解析；零思考链原文写入日志。
 - 单包原子 `tool-call` 流事件硬拦截，进一步加固零工具契约。
 - 429 限流提取 `Retry-After`（秒 / 毫秒 / 时长 / HTTP-date / 响应头，夹紧 `[1, 3600]`）与限流消息精准分类；统一 `tool` / `final-review` / `proactive` / `audit` / `advisor-ask` 五通道空正文排查提示；修复 `probeAdvisorRoute` 空回复假绿问题。
+
+### 宿主契约修复与去耦合
+- 修复 #61：图片块白名单 `sanitizeImageBlock` 保留正安全整数 `attachment.width` / `attachment.height`（适配 DSH `0.3.0-rc.5` 附件校验，继续剥离 `path`/`name`/`alt`/`exif`/`url`/`caption` 等元数据）；新增严格机器码正则白名单 `sanitizeFailureCode`，全通道在决策日志与失败提示透传 `failureCode`（严守零自由正文红线，绝不回显或落盘 `failure.message`）。
+- 修复 DSH `0.3.0-rc.5` 宿主契约 P0/P1：桌面胶囊命令执行补齐业务失败判定与告警横幅（失败不误切回主屏）；推理档位门禁与 `/advisor` 切模型统一走 `resolveModelInfo`（`readModelMetadata`），切模型时自动清退不兼容旧思考深度；保留 `inputModalities` 识别纯文本模型主动剥图、标 `images_missing` 并切至 `NO_IMAGE_REVIEW_RULE`，去图重试白名单加入 `UNSUPPORTED_CONTENT`；DSH Go `refreshCatalog` 补齐 2500ms 超时保护与并发去重，async 回调增加 `guardAsync` 降级兜底；桌面胶囊过滤非枚举思考深度档位；全局 `reasoningEffort` 归一小写枚举，`probeRoute` 优先使用会话级 `reasoningEffort`。
+- 移除对第三方 `dsh-agy-link`（`antigravity`）的私有路由契约、观测器（`src/route-observer.js`）与 `routeContract` / `routeTransport` / `routeSandbox` 三键：`DEFAULTS` 由 61 键收敛至 58 键（活跃 25 键 / 兼容 33 键），旧配置携带时静默忽略、不报错；继续保留轻量 `agy_tool` 拆包兼容与原生 `tool-call` 硬拦截。
 
 ### 观测脚本
 - `scripts/report.mjs` 新增 O1 分通道 `[nit]` 过滤统计（`severity.byChannel`）、O8 纯文本长答终审统计（`textOnlyFinalReview`）与 `stuck-nudge-v2` 轻摘要（`--version` 过滤时标注 `unscopedByVersion`）。
