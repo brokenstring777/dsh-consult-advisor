@@ -10,6 +10,7 @@
  * 工具卡里的建议正文本来就会作为工具结果进入对话记录，所以可以显示。
  */
 
+import { MAX_EVIDENCE_REQUESTS } from '../advisor-protocol.js'
 import { normalizeUsage } from '../usage.js'
 import { hasInputTruncation, isFinalNoConcerns, reviewLimits } from '../result.js'
 import { REASONING_EFFORT_LEVELS, STRATEGIES } from '../config.js'
@@ -141,6 +142,31 @@ function coverageCardText(coverage, advisorInsufficient) {
 /**
  * 建议正文在工具卡里的字数上限（中文一字 3 字节，留足 8 KiB 预算）。 */
 const ADVICE_CHARS = 1200
+
+/** 工具卡单条只读证据追问的字数上限（严守 8 KiB 卡片预算）。 */
+const EVIDENCE_CARD_LINE_CHARS = 120
+
+function clipCardLine(text, maxChars = EVIDENCE_CARD_LINE_CHARS) {
+  if (text.length <= maxChars) return text
+  let cut = Math.max(1, maxChars - 1)
+  const last = text.charCodeAt(cut - 1)
+  if (last >= 0xd800 && last <= 0xdbff && cut > 1) cut -= 1
+  return `${text.slice(0, cut).trimEnd()}…`
+}
+
+function formatEvidenceCardText(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return ''
+  const items = raw
+    .filter(item => item !== null && typeof item === 'object' && typeof item.target === 'string' && item.target.trim() !== '')
+    .slice(0, MAX_EVIDENCE_REQUESTS)
+  if (items.length === 0) return ''
+  const lines = items.map(item => {
+    const target = item.target.replace(/\s+/g, ' ').trim()
+    const check = typeof item.check === 'string' ? item.check.replace(/\s+/g, ' ').trim() : ''
+    return clipCardLine(`• ${target}${check ? `（检查：${check}）` : ''}`, EVIDENCE_CARD_LINE_CHARS)
+  })
+  return `顾问建议补充只读证据（${items.length} 项）：\n${lines.join('\n')}`
+}
 
 /**
  * 顾问结果状态 → 卡片标题后缀、语气与说明。
@@ -298,7 +324,8 @@ export function advisorCardView(args, value) {
     if (value.partial && !details.length && !covLine) details.push('审阅不完整，仅供参考。')
     const hasNitFiltered = Number.isInteger(value.nitFilteredCount) && value.nitFilteredCount > 0
     const clipped = clipAdvice(typeof value.advice === 'string' ? value.advice : '')
-    if (hasNitFiltered && clipped.text.length > 0) {
+    const evidenceText = formatEvidenceCardText(value.evidenceRequests)
+    if (hasNitFiltered && (clipped.text.length > 0 || evidenceText !== '')) {
       details.push(`已过滤 ${value.nitFilteredCount} 条低严重度建议（[nit]）。`)
     }
     if (details.length) children.push({ type: 'text', text: details.join(' '), tone: 'muted' })
@@ -307,13 +334,16 @@ export function advisorCardView(args, value) {
         type: 'text',
         text: clipped.truncated ? `${clipped.text}\n（建议较长，卡片里只显示开头）` : clipped.text,
       })
-    } else {
+    } else if (evidenceText === '') {
       const text = isFinalNoConcerns(args, value) || value?.finalOutcome === 'no_concerns'
         ? (hasNitFiltered
           ? `顾问仅提出 ${value.nitFilteredCount} 条低严重度建议（[nit]），已静默过滤。`
           : '顾问在本次审阅范围内未提出问题。')
         : '顾问没有留下正文。'
       children.push({ type: 'text', text, tone: 'muted' })
+    }
+    if (evidenceText !== '') {
+      children.push({ type: 'text', text: evidenceText, tone: 'muted' })
     }
     const row = { type: 'row', children: [] }
     if (typeof value.durationMs === 'number') {
