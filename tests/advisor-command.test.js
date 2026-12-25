@@ -367,3 +367,88 @@ test('renderAdvisorStatus 区分显式 maxOutputTokens 与模型默认，并展�
   })
   assert.ok(hosted.includes('hostMaxOut=128000 (host_default; last dispatch)'), hosted)
 })
+
+test('解析 /advisor ask 子命令：路由、可选 --effort/-e、多词/多行/特殊字符焦点、边界错误与零冲突', () => {
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 check concurrency'), {
+    action: 'ask', provider: 'openai', model: 'o3', focus: 'check concurrency',
+  })
+  assert.deepEqual(parseAdvisorCommand('  ASK openrouter/anthropic/claude-opus-4  检查 `a && b` <tag>\n  line 2  '), {
+    action: 'ask',
+    provider: 'openrouter',
+    model: 'anthropic/claude-opus-4',
+    focus: '检查 `a && b` <tag>\n  line 2',
+  })
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 --effort high verify lock order'), {
+    action: 'ask', provider: 'openai', model: 'o3', reasoningEffort: 'high', focus: 'verify lock order',
+  })
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 -e xhigh verify lock order'), {
+    action: 'ask', provider: 'openai', model: 'o3', reasoningEffort: 'xhigh', focus: 'verify lock order',
+  })
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 --effort none verify fast path'), {
+    action: 'ask', provider: 'openai', model: 'o3', reasoningEffort: 'off', focus: 'verify fast path',
+  })
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 -e NONE verify fast path'), {
+    action: 'ask', provider: 'openai', model: 'o3', reasoningEffort: 'off', focus: 'verify fast path',
+  })
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 --effort=medium check retry'), {
+    action: 'ask', provider: 'openai', model: 'o3', reasoningEffort: 'medium', focus: 'check retry',
+  })
+  // 焦点中间出现 --effort 不应被误解析为标志
+  assert.deepEqual(parseAdvisorCommand('ask openai/o3 compare --effort high vs low'), {
+    action: 'ask', provider: 'openai', model: 'o3', focus: 'compare --effort high vs low',
+  })
+  // 合法路由但 provider 恰为 ask 时仍归入 set，不冲突
+  assert.deepEqual(parseAdvisorCommand('ask/model'), {
+    action: 'set', provider: 'ask', model: 'model',
+  })
+  // 与既有 session / audit / test / <provider>/<model> 零冲突
+  assert.equal(parseAdvisorCommand('session model openai/o3').action, 'session')
+  assert.equal(parseAdvisorCommand('audit').action, 'audit')
+  assert.equal(parseAdvisorCommand('test').action, 'test')
+  assert.equal(parseAdvisorCommand('openai/o3').action, 'set')
+
+  // 非法形态全部返回 ask-bad 并附明确错误，绝不静默忽略
+  for (const [bad, pattern] of [
+    ['ask', /missing/i],
+    ['ask   ', /missing/i],
+    ['ask <provider>/<model> check this', /invalid route/i],
+    ['ask <p>/m check this', /invalid route/i],
+    ['ask p/<m> check this', /invalid route/i],
+    ['ask bare-model check this', /invalid route/i],
+    ['ask openai/o3', /missing.*focus/i],
+    ['ask openai/o3   ', /missing.*focus/i],
+    ['ask openai/o3 --effort', /missing value/i],
+    ['ask openai/o3 -e', /missing value/i],
+    ['ask openai/o3 --effort=', /missing value/i],
+    ['ask openai/o3 --effort high', /missing.*focus/i],
+    ['ask openai/o3 -e high   ', /missing.*focus/i],
+    ['ask openai/o3 --effort ultra check this', /invalid effort/i],
+    ['ask openai/o3 -e turbo check this', /invalid effort/i],
+    ['ask openai/o3 --effort=bogus check this', /invalid effort/i],
+  ]) {
+    const parsed = parseAdvisorCommand(bad)
+    assert.equal(parsed.action, 'ask-bad', `应判为 ask-bad：${bad}`)
+    assert.match(parsed.error, pattern, `错误说明应清晰：${bad} -> ${parsed.error}`)
+  }
+})
+
+test('createAdvisorCommand 的 hint / 未知参数提示包含 ask，且 ask-bad 与缺少 askOnce 均返回明确错误零写状态', async () => {
+  const { command, state, writes, sessionWrites, remembered } = harness()
+  assert.match(command.input.hint, /ask <provider>\/<model> \[--effort <level>\] <focus>/)
+  const unknown = await command.handler({ ...session('s1'), rawInput: ' ???' })
+  assert.equal(unknown.kind, 'error')
+  assert.match(unknown.text, /ask <provider>\/<model> \[--effort <level>\] <focus>/)
+
+  const badAsk = await command.handler({ ...session('s1'), rawInput: ' ask openai/o3 --effort ultra check' })
+  assert.equal(badAsk.kind, 'error')
+  assert.match(badAsk.text, /invalid effort/i)
+
+  const noHandler = await command.handler({ ...session('s1'), rawInput: ' ask openai/o3 check' })
+  assert.equal(noHandler.kind, 'error')
+  assert.match(noHandler.text, /unavailable/i)
+
+  assert.deepEqual(state.get('s1'), {})
+  assert.deepEqual(writes, [])
+  assert.deepEqual(sessionWrites, [])
+  assert.deepEqual(remembered, [])
+})

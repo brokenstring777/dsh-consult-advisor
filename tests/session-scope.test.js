@@ -1350,3 +1350,33 @@ test('原子开启重启回放：旧对话锁定自己的模型/策略/思考深
     second.dispose()
   }
 })
+
+test('会话投影零污染：/advisor ask 的 command/run 与 command/done(success) 原样返回原状态引用且不递增 rev', () => {
+  const definition = createSessionScopeProjectionDefinition()
+  let state = definition.init()
+  state = applyCommand(state, ' session model remote/default-m')
+  state = applyCommand(state, ' session reasoningEffort low')
+  state = applyCommand(state, ' session on')
+  const revBefore = state.rev
+
+  for (const args of [
+    ' ask openai/o3 check race condition',
+    ' ask openai/o3 --effort xhigh check race condition',
+    ' ask openrouter/anthropic/claude-opus-4 -e off check\nmultiline',
+    ' ask <provider>/<model> bad route',
+    ' ask',
+  ]) {
+    const run = commandRun(args)
+    const afterRun = foldSessionScopeEvent(state, run)
+    assert.equal(afterRun, state, `command/run (${args}) 必须原样返回同一引用`)
+    const afterDone = foldSessionScopeEvent(afterRun, commandDone(run.data.commandId, 'success'))
+    assert.equal(afterDone, state, `command/done (${args}) 必须原样返回同一引用`)
+    assert.equal(afterDone.rev, revBefore, `(${args}) 不得递增 rev`)
+  }
+  assert.deepEqual(overrideFromProjectionState(state), {
+    enabled: true,
+    provider: 'remote',
+    model: 'default-m',
+    reasoningEffort: 'low',
+  })
+})

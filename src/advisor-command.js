@@ -13,6 +13,7 @@
  *   - `audit`：给**下一条人工消息**登记一次独立复核（只登记，不派发、不改全局开关）
  *   - `audit off|cancel|revoke|clear`：撤销登记
  *   - `audit status|show`：只读查看登记与本轮进展
+ *   - `ask <provider>/<model> [--effort <level>] <focus>`：用临时路由发起一次只读会诊（不改本对话与全局状态）
  *
  * 所有写操作只写当前对话覆盖；全局配置不再作为默认顾问或硬刹车。
  */
@@ -52,10 +53,110 @@ function encodeSessionScopeSnapshot(snapshot) {
   }
 }
 
+function parseAskCommand(text) {
+  const match = /^ask(?:[\t\r\n ]+([\s\S]*))?$/i.exec(text)
+  if (!match) return null
+  const afterAsk = (match[1] ?? '').trim()
+  if (afterAsk === '') {
+    return {
+      action: 'ask-bad',
+      error: 'missing <provider>/<model> and <focus>',
+    }
+  }
+  const routeMatch = /^(\S+)(?:[\t\r\n ]+([\s\S]*))?$/.exec(afterAsk)
+  const rawRoute = routeMatch ? routeMatch[1] : ''
+  const route = parseRouteText(rawRoute)
+  if (route === undefined) {
+    return {
+      action: 'ask-bad',
+      error: `invalid route "${rawRoute}" (must be provider/model without angle brackets or spaces)`,
+    }
+  }
+  const afterRoute = (routeMatch?.[2] ?? '').trim()
+  if (afterRoute === '') {
+    return {
+      action: 'ask-bad',
+      error: 'missing <focus> text',
+    }
+  }
+  const optMatch = /^(\S+)(?:[\t\r\n ]+([\s\S]*))?$/.exec(afterRoute)
+  const firstToken = optMatch ? optMatch[1] : ''
+  const firstLower = firstToken.toLowerCase()
+  if (firstLower === '--effort' || firstLower === '-e') {
+    const afterFlag = (optMatch?.[2] ?? '').trim()
+    if (afterFlag === '') {
+      return {
+        action: 'ask-bad',
+        error: `missing value for ${firstToken} (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+      }
+    }
+    const levelMatch = /^(\S+)(?:[\t\r\n ]+([\s\S]*))?$/.exec(afterFlag)
+    const rawLevel = levelMatch ? levelMatch[1] : ''
+    const normalized = normalizeLockedReasoningEffort(rawLevel)
+    if (normalized === undefined) {
+      return {
+        action: 'ask-bad',
+        error: `invalid effort "${rawLevel}" (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+      }
+    }
+    const focus = (levelMatch?.[2] ?? '').trim()
+    if (focus === '') {
+      return {
+        action: 'ask-bad',
+        error: 'missing <focus> text',
+      }
+    }
+    return {
+      action: 'ask',
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: normalized,
+      focus,
+    }
+  }
+  if (firstLower.startsWith('--effort=') || firstLower.startsWith('-e=')) {
+    const eqIdx = firstToken.indexOf('=')
+    const rawLevel = firstToken.slice(eqIdx + 1)
+    if (rawLevel === '') {
+      return {
+        action: 'ask-bad',
+        error: `missing value for ${firstToken.slice(0, eqIdx)} (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+      }
+    }
+    const normalized = normalizeLockedReasoningEffort(rawLevel)
+    if (normalized === undefined) {
+      return {
+        action: 'ask-bad',
+        error: `invalid effort "${rawLevel}" (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+      }
+    }
+    const focus = (optMatch?.[2] ?? '').trim()
+    if (focus === '') {
+      return {
+        action: 'ask-bad',
+        error: 'missing <focus> text',
+      }
+    }
+    return {
+      action: 'ask',
+      provider: route.provider,
+      model: route.model,
+      reasoningEffort: normalized,
+      focus,
+    }
+  }
+  return {
+    action: 'ask',
+    provider: route.provider,
+    model: route.model,
+    focus: afterRoute,
+  }
+}
+
 /**
  * 解析 `/advisor` 的参数。
  * @param {string} rawInput 命令后的原文（含分隔空白）。
- * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'audit'|'audit-revoke'|'audit-status'|'bad', provider?: string, model?: string, text?: string}} 解析结果。
+ * @returns {{action: 'status'|'on'|'off'|'reset'|'set'|'test'|'models'|'ask'|'ask-bad'|'audit'|'audit-revoke'|'audit-status'|'session'|'bad', provider?: string, model?: string, reasoningEffort?: string, focus?: string, error?: string, session?: object, text?: string}} 解析结果。
  */
 export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
@@ -63,6 +164,8 @@ export function parseAdvisorCommand(rawInput) {
   const lower = text.toLowerCase()
   const sessionParsed = parseSessionScopeCommand(text)
   if (sessionParsed !== null) return { action: 'session', session: sessionParsed }
+  const askParsed = parseAskCommand(text)
+  if (askParsed !== null) return askParsed
   // 独立复核（显式标记）：只登记、不派发、不改全局开关。
   if (lower === 'audit' || lower === 'audit on' || lower === 'audit mark') return { action: 'audit' }
   if (lower === 'audit off' || lower === 'audit cancel' || lower === 'audit revoke' || lower === 'audit clear') return { action: 'audit-revoke' }
@@ -395,17 +498,38 @@ export function renderAdvisorStatus(state, isDefault = true) {
  * @param {(patch: object) => Promise<boolean>} [io.rememberSelection] 仅记住上次选择（模型/思考深度/协作模式）作新对话预填，绝不写 enabled。
  * @param {() => Promise<{groups?: Array<object>, error?: string}>} [io.readCatalog] 读宿主模型目录。
  * @param {(input: object) => {kind: string, text: string}} [io.armAudit] 独立复核的标记/撤销/状态（不派发）。
+ * @param {(input: object) => Promise<{kind: string, text: string}>} [io.askOnce] 单次临时强顾问路由会诊（零状态写入）。
  * @returns {object} CommandDefinition。
  */
 export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'status | on | off | test | reset | audit [off|status] | provider/model | session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status' },
+    input: { hint: 'status | on | off | test | reset | ask <provider>/<model> [--effort <level>] <focus> | audit [off|status] | provider/model | session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status' },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
       const parsed = parseAdvisorCommand(invocation?.rawInput ?? '')
+      if (parsed.action === 'ask-bad') {
+        return {
+          kind: 'error',
+          text: `Advisor ask: ${parsed.error}. Usage: /advisor ask <provider>/<model> [--effort <level>] <focus>`,
+        }
+      }
+      if (parsed.action === 'ask') {
+        if (typeof io.askOnce !== 'function') {
+          return { kind: 'error', text: 'Advisor ask: one-shot consultation is unavailable in this host.' }
+        }
+        return io.askOnce({
+          agent: invocation?.agent,
+          signal: invocation?.signal,
+          modelSelection: invocation?.modelSelection,
+          provider: parsed.provider,
+          model: parsed.model,
+          ...(parsed.reasoningEffort === undefined ? {} : { reasoningEffort: parsed.reasoningEffort }),
+          focus: parsed.focus,
+        })
+      }
       const global = io.readConfig()
       const session = typeof sessionId === 'string' ? (io.readSession(sessionId) ?? {}) : {}
       const stats = typeof sessionId === 'string' && typeof io.readStats === 'function' ? io.readStats(sessionId) : undefined
@@ -787,7 +911,7 @@ export function createAdvisorCommand(io) {
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, <provider>/<model>, session ..., or audit [off|status].`,
+        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, <provider>/<model>, ask <provider>/<model> [--effort <level>] <focus>, session ..., or audit [off|status].`,
       }
     },
   }
