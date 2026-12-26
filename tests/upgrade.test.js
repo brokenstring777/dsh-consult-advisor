@@ -342,7 +342,7 @@ test('parseAdvisorCommand 支持 test 子命令，matchesMainModel 与 isSameMod
   assert.equal(matchesMainModel({ provider: 'a', model: 'b' }, { scope: 'selected', mainModels: ['a/b'] }), true)
   assert.equal(matchesMainModel({ provider: 'a', model: 'c' }, { scope: 'selected', mainModels: ['a/b'] }), false)
   assert.equal(matchesMainModel({ provider: 'a', model: 'c' }, { scope: 'selected', mainModels: ['a/b'] }, { provider: 'a', model: 'override' }), false, '会话模型配置不再绕过全局主模型筛选')
-  assert.ok(renderAdvisorStatus({ enabled: true, provider: 'p', model: 'm', strategy: 'proactive', reviewEverySteps: 8 }, true).includes('every 8 steps'))
+  assert.ok(renderAdvisorStatus({ enabled: true, provider: 'p', model: 'm', strategy: 'proactive', reviewEverySteps: 8 }, true).includes('模式：定时巡检（每 8 步）'))
 })
 
 test('定时巡检（proactive）：隐藏工具、每 N 步自动注入 notice，且出错时 fail-open 不阻塞主循环', async () => {
@@ -636,8 +636,8 @@ test('共享外发管线：tool/call 参数透传给顾问、默认脱敏，且 
   assert.equal(stats.inputTokens, 1200)
   assert.equal(stats.outputTokens, 180)
   const statusLine = renderAdvisorStatus({ enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol', stats }, true)
-  assert.ok(statusLine.includes('Session stats: 1 call (1 ok, 0 failed)'))
-  assert.ok(statusLine.includes('tokens: 1200 in / 180 out'))
+  assert.ok(statusLine.includes('本对话统计：共 1 次（成功 1 / 失败 0'))
+  assert.ok(statusLine.includes('用量 1200 入 / 180 出'))
 
   // 2. secretPolicy=block：仅工具参数含高置信凭据时整包拦截、零外发（tool 与 proactive 一致）
   const runtime2 = createRuntime()

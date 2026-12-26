@@ -68,9 +68,9 @@ test('/advisor 与 session model 拒绝字面尖括号占位路由：返回明�
     const result = await command.handler({ ...session('s1'), rawInput })
     assert.equal(result.kind, 'error', `${rawInput} 必须被拒绝`)
     if (rawInput.includes('session model')) {
-      assert.match(result.text, /model must be provider\/model, or clear/, 'session model 给出明确路由错误')
+      assert.match(result.text, /session model 的参数有误：应为 provider\/model 或 clear/, 'session model 给出明确路由错误')
     } else {
-      assert.match(result.text, /Unrecognized advisor argument/, '旧式路由给出明确未识别错误')
+      assert.match(result.text, /无法识别参数/, '旧式路由给出明确未识别错误')
       assert.ok(result.text.includes('<provider>/<model>') || result.text.includes('<p>/m'), '错误中回显原始占位输入')
     }
     assert.deepEqual(state.get('s1'), {}, `${rawInput} 不得写入会话覆盖`)
@@ -102,7 +102,7 @@ test('/advisor on|off 只作用于本对话，无记住模型时 on 须先选模
   const { command: emptyCmd, state: emptyState, writes: emptyWrites } = harness({ ...GLOBAL, enabled: false, provider: '', model: '' })
   const noModel = await emptyCmd.handler({ ...session('s1'), rawInput: ' on' })
   assert.equal(noModel.kind, 'error')
-  assert.match(noModel.text, /choose an advisor model in this conversation first/)
+  assert.match(noModel.text, /未选择顾问模型，无法开启/)
   assert.deepEqual(emptyState.get('s1'), {}, '无记住模型且未选模型时 on 不得开启')
   assert.deepEqual(emptyWrites, [], '不得写全局配置')
 
@@ -114,9 +114,10 @@ test('/advisor on|off 只作用于本对话，无记住模型时 on 须先选模
   assert.equal(state.get('s1').enabled, true)
   assert.equal(state.get('s2').enabled, undefined, '其他对话不被开启')
   const active = await command.handler({ ...session('s1'), rawInput: ' status' })
-  assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this conversation\)/)
+  assert.match(active.text, /顾问：已开启（本对话）· custom-claude\/claude-sonnet-5-5/)
   const off = await command.handler({ ...session('s1'), rawInput: ' off' })
   assert.equal(off.kind, 'success')
+  assert.equal(off.text, '顾问已关闭（本对话）。')
   assert.equal(state.get('s1').enabled, false)
   assert.equal(global.enabled, false)
   assert.deepEqual(writes, [])
@@ -126,7 +127,7 @@ test('裸 /advisor 只报本对话状态，不改会话也不改全局', async (
   const { command, state, global, writes } = harness({ ...GLOBAL, enabled: true })
   const shown = await command.handler({ ...session('s1'), rawInput: '' })
   assert.equal(shown.kind, 'success')
-  assert.match(shown.text, /Advisor: off for this conversation/)
+  assert.match(shown.text, /顾问：已关闭（本对话）· antigravity\/gemini-4-hydrogen-medium（沿用上次）/)
   assert.deepEqual(state.get('s1'), {})
   assert.equal(global.enabled, true)
   assert.deepEqual(writes, [])
@@ -144,8 +145,9 @@ test('/advisor provider/model 只记本对话模型；全局开关关闭不拦�
   const on = await command.handler({ ...session('s1'), rawInput: ' on' })
   assert.equal(on.kind, 'success')
   const active = await command.handler({ ...session('s1'), rawInput: ' status' })
-  assert.match(active.text, /Advisor: on · custom-claude\/claude-sonnet-5-5 \(this conversation\)/)
-  assert.match(active.text, /Session scope: enabled=on \(session\) · strategy=breakthrough \(session\)/)
+  assert.match(active.text, /顾问：已开启（本对话）· custom-claude\/claude-sonnet-5-5/)
+  const detail = await command.handler({ ...session('s1'), rawInput: ' diag' })
+  assert.match(detail.text, /会话覆盖：enabled=on \(session\) · strategy=breakthrough \(session\)/)
 })
 
 test('单条原子开启：on 与 session on 各只写一次会话，锁定模型/策略/思考深度并附隐藏快照', async () => {
@@ -263,7 +265,7 @@ test('/advisor status 只读，不改任何状态', async () => {
   state.set('s1', { provider: 'p', model: 'm' })
   const shown = await command.handler({ ...session('s1'), rawInput: ' status' })
   assert.ok(shown.text.includes('p/m'))
-  assert.ok(shown.text.includes('this conversation'))
+  assert.ok(shown.text.includes('（本对话）'))
   assert.deepEqual(writes, [])
   assert.equal(global.enabled, true)
 })
@@ -273,20 +275,22 @@ test('/advisor reset 清掉会话覆盖，回到默认关闭与默认会诊策�
   state.set('s1', { provider: 'x', model: 'y', enabled: true })
   const result = await command.handler({ ...session('s1'), rawInput: ' reset' })
   assert.deepEqual(state.get('s1'), {})
-  assert.match(result.text, /Advisor: off for this conversation/)
-  assert.match(result.text, /strategy=breakthrough \(default\)/)
+  assert.equal(result.text, '已重置本对话顾问设置（当前已关闭，模型：antigravity/gemini-4-hydrogen-medium）。')
+  const detail = await command.handler({ ...session('s1'), rawInput: ' diag' })
+  assert.match(detail.text, /顾问：已关闭（本对话）· antigravity\/gemini-4-hydrogen-medium（沿用上次）/)
+  assert.match(detail.text, /strategy=breakthrough \(default\)/)
 })
 
 test('无法识别的参数报错而不是静默忽略', async () => {
   const { command } = harness()
   const result = await command.handler({ ...session('s1'), rawInput: ' 随便写点什么' })
   assert.equal(result.kind, 'error')
-  assert.ok(result.text.includes('Unrecognized'))
+  assert.ok(result.text.includes('无法识别参数'))
 })
 
 test('renderAdvisorStatus 关闭时给出一句提示', () => {
-  assert.ok(renderAdvisorStatus({ ...GLOBAL, enabled: false }).includes('off'))
-  assert.ok(renderAdvisorStatus({ enabled: true, provider: '', model: '' }).includes('No advisor model is configured for this conversation'))
+  assert.ok(renderAdvisorStatus({ ...GLOBAL, enabled: false }).includes('已关闭'))
+  assert.ok(renderAdvisorStatus({ enabled: true, provider: '', model: '' }).includes('未选择模型'))
 })
 
 test('/advisor models 列出宿主当前支持的模型', async () => {
@@ -309,7 +313,7 @@ test('/advisor models 列出宿主当前支持的模型', async () => {
   assert.ok(result.text.includes('qoder'))
   assert.ok(result.text.includes('mmodel_latest'))
   assert.ok(result.text.includes('antigravity'))
-  assert.ok(result.text.includes('/advisor <provider>/<model>'))
+  assert.ok(result.text.includes('当前宿主可用模型（发送 /advisor <provider>/<model> 选用）：'))
   // 原来的命令对象没有 readCatalog 时也要给出明确错误而不是崩。
   const without = await command.handler({ ...session('s1'), rawInput: 'models' })
   assert.equal(without.kind, 'error')
@@ -335,7 +339,7 @@ test('renderAdvisorStatus 区分显式 maxOutputTokens 与模型默认，并展�
     reasoningEffort: 'high',
     maxOutputTokens: 8192,
     maxOutputTokensExplicit: true,
-  })
+  }, true, { verbose: true })
   assert.ok(capped.includes('maxOut=8192 (plugin sends explicit maxTokens; explicit_config)'), capped)
   assert.ok(!capped.includes('dynamic target'), capped)
 
@@ -344,18 +348,18 @@ test('renderAdvisorStatus 区分显式 maxOutputTokens 与模型默认，并展�
     reasoningEffort: 'high',
     maxOutputTokens: 2048,
     maxOutputTokensExplicit: true,
-  })
+  }, true, { verbose: true })
   assert.ok(legacy.includes('maxOut=2048 (plugin sends explicit maxTokens; legacy_persisted_2048)'), legacy)
-  assert.ok(legacy.includes('remove maxOutputTokens'), legacy)
+  assert.match(legacy, /请移除 maxOutputTokens/, legacy)
 
   const sufficient = renderAdvisorStatus({
     ...GLOBAL,
     reasoningEffort: 'high',
     maxOutputTokens: 16384,
     maxOutputTokensExplicit: true,
-  })
+  }, true, { verbose: true })
   assert.ok(sufficient.includes('maxOut=16384 (plugin sends explicit maxTokens; explicit_config)'), sufficient)
-  const unset = renderAdvisorStatus({ ...GLOBAL, maxOutputTokens: 4096, maxOutputTokensExplicit: false })
+  const unset = renderAdvisorStatus({ ...GLOBAL, maxOutputTokens: 4096, maxOutputTokensExplicit: false }, true, { verbose: true })
   assert.ok(unset.includes('maxOut=plugin-unset (model_default; plugin does not send maxTokens)'), unset)
   assert.ok(unset.includes('hostMaxOut=not reported yet'), unset)
   assert.ok(!unset.includes('无上限') && !unset.includes('Output is unlimited'), unset)
@@ -364,7 +368,7 @@ test('renderAdvisorStatus 区分显式 maxOutputTokens 与模型默认，并展�
     maxOutputTokens: 4096,
     maxOutputTokensExplicit: false,
     runtimeStatus: { lastOutputDispatch: { maxOutputTokensSource: 'model_default', hostMaxTokens: 128000, hostMaxTokensSource: 'host_default' } },
-  })
+  }, true, { verbose: true })
   assert.ok(hosted.includes('hostMaxOut=128000 (host_default; last dispatch)'), hosted)
 })
 
@@ -409,22 +413,22 @@ test('解析 /advisor ask 子命令：路由、可选 --effort/-e、多词/多�
 
   // 非法形态全部返回 ask-bad 并附明确错误，绝不静默忽略
   for (const [bad, pattern] of [
-    ['ask', /missing/i],
-    ['ask   ', /missing/i],
-    ['ask <provider>/<model> check this', /invalid route/i],
-    ['ask <p>/m check this', /invalid route/i],
-    ['ask p/<m> check this', /invalid route/i],
-    ['ask bare-model check this', /invalid route/i],
-    ['ask openai/o3', /missing.*focus/i],
-    ['ask openai/o3   ', /missing.*focus/i],
-    ['ask openai/o3 --effort', /missing value/i],
-    ['ask openai/o3 -e', /missing value/i],
-    ['ask openai/o3 --effort=', /missing value/i],
-    ['ask openai/o3 --effort high', /missing.*focus/i],
-    ['ask openai/o3 -e high   ', /missing.*focus/i],
-    ['ask openai/o3 --effort ultra check this', /invalid effort/i],
-    ['ask openai/o3 -e turbo check this', /invalid effort/i],
-    ['ask openai/o3 --effort=bogus check this', /invalid effort/i],
+    ['ask', /缺少/],
+    ['ask   ', /缺少/],
+    ['ask <provider>/<model> check this', /路由无效/],
+    ['ask <p>/m check this', /路由无效/],
+    ['ask p/<m> check this', /路由无效/],
+    ['ask bare-model check this', /路由无效/],
+    ['ask openai/o3', /缺少会诊焦点/],
+    ['ask openai/o3   ', /缺少会诊焦点/],
+    ['ask openai/o3 --effort', /缺少 .* 的取值/],
+    ['ask openai/o3 -e', /缺少 .* 的取值/],
+    ['ask openai/o3 --effort=', /缺少 .* 的取值/],
+    ['ask openai/o3 --effort high', /缺少会诊焦点/],
+    ['ask openai/o3 -e high   ', /缺少会诊焦点/],
+    ['ask openai/o3 --effort ultra check this', /思考深度无效/],
+    ['ask openai/o3 -e turbo check this', /思考深度无效/],
+    ['ask openai/o3 --effort=bogus check this', /思考深度无效/],
   ]) {
     const parsed = parseAdvisorCommand(bad)
     assert.equal(parsed.action, 'ask-bad', `应判为 ask-bad：${bad}`)
@@ -434,18 +438,19 @@ test('解析 /advisor ask 子命令：路由、可选 --effort/-e、多词/多�
 
 test('createAdvisorCommand 的 hint / 未知参数提示包含 ask，且 ask-bad 与缺少 askOnce 均返回明确错误零写状态', async () => {
   const { command, state, writes, sessionWrites, remembered } = harness()
-  assert.match(command.input.hint, /ask <provider>\/<model> \[--effort <level>\] <focus>/)
+  assert.equal(command.description, '查看或开关本对话顾问、切换模型、连通测活、标记独立复核或临时会诊。')
+  assert.equal(command.input.hint, 'status | diag | on | off | test | models | audit | ask | help')
   const unknown = await command.handler({ ...session('s1'), rawInput: ' ???' })
   assert.equal(unknown.kind, 'error')
-  assert.match(unknown.text, /ask <provider>\/<model> \[--effort <level>\] <focus>/)
+  assert.match(unknown.text, /\/advisor help/)
 
   const badAsk = await command.handler({ ...session('s1'), rawInput: ' ask openai/o3 --effort ultra check' })
   assert.equal(badAsk.kind, 'error')
-  assert.match(badAsk.text, /invalid effort/i)
+  assert.match(badAsk.text, /思考深度无效/)
 
   const noHandler = await command.handler({ ...session('s1'), rawInput: ' ask openai/o3 check' })
   assert.equal(noHandler.kind, 'error')
-  assert.match(noHandler.text, /unavailable/i)
+  assert.match(noHandler.text, /不可用/)
 
   assert.deepEqual(state.get('s1'), {})
   assert.deepEqual(writes, [])

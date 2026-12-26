@@ -27,6 +27,11 @@ import {
 import { REASONING_EFFORT_LEVELS } from './config.js'
 import { renderCatalogLines } from './dsh-go/model-catalog.js'
 import {
+  classifyFailure,
+  formatFailureText,
+  sanitizeFailureCode,
+} from './failure.js'
+import {
   buildSessionScopeSnapshotMarker,
   parseRouteText,
   parseSessionScopeCommand,
@@ -37,7 +42,33 @@ import {
 export const COMMAND_NAME = 'advisor'
 
 /** 命令描述。 */
-const DESCRIPTION = 'Turn the advisor on or off, show the advisor model, list the models this host supports, or pick one for this session.'
+const DESCRIPTION = '查看或开关本对话顾问、切换模型、连通测活、标记独立复核或临时会诊。'
+
+const INPUT_HINT = 'status | diag | on | off | test | models | audit | ask | help'
+
+const HELP_TEXT = [
+  '顾问命令速查：',
+  '  /advisor [status] 查看状态 · /advisor diag 查看详细诊断',
+  '  /advisor on | off 开启或关闭本对话顾问',
+  '  /advisor <provider>/<model> 选择本对话顾问模型',
+  '  /advisor test | models 连通测活 / 查看宿主可用模型',
+  '  /advisor audit [general|security|architecture|release|off|status] 标记或查看独立复核',
+  '  /advisor ask <provider>/<model> [--effort <level>] <focus> 发起一次临时会诊',
+  '  /advisor reset 重置本对话顾问设置为默认',
+].join('\n')
+
+const STRATEGY_LABELS = Object.freeze({
+  minimax: '节点把关',
+  breakthrough: '疑难会诊',
+  proactive: '定时巡检',
+})
+
+const AUDIT_TEMPLATE_LABELS = Object.freeze({
+  general: '通用',
+  security: '安全',
+  architecture: '架构',
+  release: '发布',
+})
 
 function normalizeLockedReasoningEffort(value) {
   if (typeof value !== 'string') return undefined
@@ -94,7 +125,7 @@ function parseAskCommand(text) {
   if (afterAsk === '') {
     return {
       action: 'ask-bad',
-      error: 'missing <provider>/<model> and <focus>',
+      error: '缺少 <provider>/<model> 与会诊焦点',
     }
   }
   const routeMatch = /^(\S+)(?:[\t\r\n ]+([\s\S]*))?$/.exec(afterAsk)
@@ -103,14 +134,14 @@ function parseAskCommand(text) {
   if (route === undefined) {
     return {
       action: 'ask-bad',
-      error: `invalid route "${rawRoute}" (must be provider/model without angle brackets or spaces)`,
+      error: `路由无效 "${rawRoute}"（应为 provider/model，不含尖括号或空格）`,
     }
   }
   const afterRoute = (routeMatch?.[2] ?? '').trim()
   if (afterRoute === '') {
     return {
       action: 'ask-bad',
-      error: 'missing <focus> text',
+      error: '缺少会诊焦点文本',
     }
   }
   const optMatch = /^(\S+)(?:[\t\r\n ]+([\s\S]*))?$/.exec(afterRoute)
@@ -121,7 +152,7 @@ function parseAskCommand(text) {
     if (afterFlag === '') {
       return {
         action: 'ask-bad',
-        error: `missing value for ${firstToken} (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+        error: `缺少 ${firstToken} 的取值（可选：${REASONING_EFFORT_LEVELS.join(', ')}）`,
       }
     }
     const levelMatch = /^(\S+)(?:[\t\r\n ]+([\s\S]*))?$/.exec(afterFlag)
@@ -130,14 +161,14 @@ function parseAskCommand(text) {
     if (normalized === undefined) {
       return {
         action: 'ask-bad',
-        error: `invalid effort "${rawLevel}" (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+        error: `思考深度无效 "${rawLevel}"（可选：${REASONING_EFFORT_LEVELS.join(', ')}）`,
       }
     }
     const focus = (levelMatch?.[2] ?? '').trim()
     if (focus === '') {
       return {
         action: 'ask-bad',
-        error: 'missing <focus> text',
+        error: '缺少会诊焦点文本',
       }
     }
     return {
@@ -154,21 +185,21 @@ function parseAskCommand(text) {
     if (rawLevel === '') {
       return {
         action: 'ask-bad',
-        error: `missing value for ${firstToken.slice(0, eqIdx)} (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+        error: `缺少 ${firstToken.slice(0, eqIdx)} 的取值（可选：${REASONING_EFFORT_LEVELS.join(', ')}）`,
       }
     }
     const normalized = normalizeLockedReasoningEffort(rawLevel)
     if (normalized === undefined) {
       return {
         action: 'ask-bad',
-        error: `invalid effort "${rawLevel}" (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+        error: `思考深度无效 "${rawLevel}"（可选：${REASONING_EFFORT_LEVELS.join(', ')}）`,
       }
     }
     const focus = (optMatch?.[2] ?? '').trim()
     if (focus === '') {
       return {
         action: 'ask-bad',
-        error: 'missing <focus> text',
+        error: '缺少会诊焦点文本',
       }
     }
     return {
@@ -218,6 +249,15 @@ export function parseAdvisorCommand(rawInput) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : ''
   if (text === '') return { action: 'status' }
   const lower = text.toLowerCase()
+  if (lower === 'help' || lower === '-h' || lower === '--help') return { action: 'help' }
+  if (lower === 'diag' || lower === 'status --verbose' || lower === 'status -v'
+    || lower === 'show --verbose' || lower === 'show -v') {
+    return { action: 'status', verbose: true }
+  }
+  if (lower === 'session status --verbose' || lower === 'session status -v'
+    || lower === 'session show --verbose' || lower === 'session show -v') {
+    return { action: 'session', session: { kind: 'status', verbose: true } }
+  }
   const sessionParsed = parseSessionScopeCommand(text)
   if (sessionParsed !== null) return { action: 'session', session: sessionParsed }
   const askParsed = parseAskCommand(text)
@@ -242,81 +282,233 @@ function formatDuration(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
 }
 
+function strategyLabel(strategy, options = {}) {
+  const name = typeof strategy === 'string' && strategy !== '' ? strategy : 'breakthrough'
+  const label = STRATEGY_LABELS[name] ?? STRATEGY_LABELS.breakthrough
+  if (options.withSteps !== true || name !== 'proactive') return label
+  const steps = Number.isSafeInteger(options.reviewEverySteps) && options.reviewEverySteps > 0
+    ? options.reviewEverySteps
+    : 10
+  return `${label}（每 ${steps} 步）`
+}
+
+function auditTemplateLabel(template) {
+  const normalized = normalizeAuditTemplate(template)
+  return normalized === undefined ? '通用' : (AUDIT_TEMPLATE_LABELS[normalized] ?? normalized)
+}
+
+function auditTerminalLabel(terminal) {
+  const map = {
+    delivered: '已送达',
+    superseded: '已被新消息取代',
+    confirmation_timeout: '确认超时，未发送',
+    not_confirmed: '未获确认，未发送',
+    blocked_content: '内容被拦截，未发送',
+    cancelled: '已取消',
+    revoked: '已撤销',
+    failed: '执行失败',
+    dispatch_failed: '派发失败',
+    policy_off: '策略关闭，未执行',
+    resolved: '已处理完毕',
+  }
+  if (typeof terminal !== 'string' || terminal === '') return '已结束'
+  return map[terminal] ?? `已结束（${terminal}）`
+}
+
+function compactAuditLine(audit) {
+  const state = audit && typeof audit.state === 'string' ? audit.state : 'none'
+  const label = auditTemplateLabel(audit?.template)
+  if (state === 'pending') return `已标记（${label}），将在下一条消息收尾触发`
+  if (state === 'armed') return `已登记（${label}），将在本轮收尾时触发`
+  if (state === 'in_flight') return '本轮执行中'
+  if (state === 'delivered') {
+    const riskCount = Number.isFinite(audit?.riskCount) ? audit.riskCount : 0
+    const unresolved = Number.isFinite(audit?.unresolved) ? audit.unresolved : 0
+    return `待主模型回应（未决 ${unresolved}/${riskCount}）`
+  }
+  if (state === 'expired') return '标记已过期，未发送任何内容'
+  if (state === 'closed') {
+    const unresolved = Number.isFinite(audit?.unresolved) && audit.unresolved > 0 ? `（未决 ${audit.unresolved} 项）` : ''
+    return `${auditTerminalLabel(audit?.terminal)}${unresolved}`
+  }
+  return '无待处理的标记'
+}
+
+function compactStatsLine(stats) {
+  const total = stats.totalCalls
+  const ok = Number.isFinite(stats.okCalls) ? stats.okCalls : 0
+  const failed = Number.isFinite(stats.failedCalls) ? stats.failedCalls : 0
+  const parts = [`成功 ${ok} / 失败 ${failed}`]
+  if (typeof stats.totalDurationMs === 'number' && Number.isFinite(stats.totalDurationMs)) {
+    parts.push(`均值 ${formatDuration(stats.totalDurationMs / total)}`)
+  }
+  if (stats.hasUsage) {
+    const input = Number.isFinite(stats.inputTokens) ? stats.inputTokens : 0
+    const output = Number.isFinite(stats.outputTokens) ? stats.outputTokens : 0
+    parts.push(`用量 ${input} 入 / ${output} 出`)
+  } else if (Number.isFinite(stats.usageUnknownCalls) && stats.usageUnknownCalls > 0) {
+    parts.push('用量未上报')
+  }
+  return `本对话统计：共 ${total} 次（${parts.join(' · ')}）`
+}
+
 /**
- * 渲染当前状态（若本会话已有顾问调用记录，一并附带轻量耗时/用量统计）。
+ * 渲染当前状态。默认输出紧凑中文视图（正常健康态 3 行左右）；
+ * `options.verbose === true` 时输出完整分节中文诊断信息。
  * @param {{enabled: boolean, provider: string, model: string, stats?: object}} state 当前状态。
  * @param {boolean} [isDefault] 路由是否完全来自全局配置。
+ * @param {{verbose?: boolean}} [options] 渲染选项。
  * @returns {string} 供 UI 显示的文本。
  */
-export function renderAdvisorStatus(state, isDefault = true) {
-  let headline
-  if (!state.enabled) {
-    const modelMissing = state.provider === '' || state.model === ''
-    headline = modelMissing
-      ? 'Advisor: off for this conversation. No advisor model is configured for this conversation; run `/advisor <provider>/<model>` to configure it here, then `/advisor on` or `/advisor session on`.'
-      : 'Advisor: off for this conversation. The model is configured for this conversation; run `/advisor on` or `/advisor session on` to enable the advisor here.'
-  } else if (state.provider === '' || state.model === '') {
-    headline = 'Advisor: off for this conversation. No advisor model is configured for this conversation; `/advisor on` requires selecting an advisor model here first (`/advisor <provider>/<model>`).'
-  } else {
-    const suffix = ' (this conversation)'
-    const extras = []
-    if (state.strategy === 'breakthrough') extras.push('strategy: breakthrough')
-    else if (state.strategy === 'proactive') extras.push(`strategy: proactive (every ${state.reviewEverySteps ?? 10} steps)`)
-    if (state.scope === 'selected') {
-      const count = Array.isArray(state.mainModels) ? state.mainModels.length : 0
-      extras.push(`scope: selected (${count})`)
-    }
-    const meta = extras.length > 0 ? ` [${extras.join(', ')}]` : ''
-    headline = `Advisor: on · ${state.provider}/${state.model}${suffix}${meta}`
-  }
-
-  const lines = [headline]
-
-  // 触发组合可见性：策略、收尾复核、定时巡检与近期提醒响应一目了然；
-  // breakout + finalReview 关时主模型不调工具就没有任何自动兜底，必须明文警告。
+export function renderAdvisorStatus(state, isDefault = true, options = {}) {
+  const verbose = options?.verbose === true
+  const provider = typeof state.provider === 'string' ? state.provider.trim() : ''
+  const model = typeof state.model === 'string' ? state.model.trim() : ''
+  const modelMissing = provider === '' || model === ''
+  const routeText = modelMissing ? '' : `${provider}/${model}`
   const strategyName = typeof state.strategy === 'string' && state.strategy !== '' ? state.strategy : 'breakthrough'
   const proactiveSweep = strategyName === 'proactive'
+  const finalReviewOn = state.finalReview === true
+  const effortDisplay = normalizeLockedReasoningEffort(state.reasoningEffort) ?? '默认'
+
+  // 路由冲突警告：provider+model 同时非空时优先生效，route 只是遗留/冗余字段。
+  const cfgRoute = typeof state.route === 'string' ? state.route.trim() : ''
+  const routeConflict = cfgRoute !== '' && !modelMissing && cfgRoute !== routeText
+
+  let budgetMeta
+  const routeCapacity = typeof state.modelContextWindow === 'number' && Number.isSafeInteger(state.modelContextWindow) && state.modelContextWindow > 0
+    ? { contextWindow: state.modelContextWindow, windowSource: 'config' }
+    : undefined
+  if (typeof state.maxOutputTokens === 'number' && Number.isSafeInteger(state.maxOutputTokens) && state.maxOutputTokens > 0) {
+    budgetMeta = resolveEffectiveMaxOutputTokensWithMeta({
+      config: {
+        maxOutputTokens: state.maxOutputTokens,
+        maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
+        reasoningEffort: state.reasoningEffort,
+      },
+      routeCapacity,
+      reasoningEffort: state.reasoningEffort,
+      channel: 'tool',
+    })
+  }
+  const legacyPersistedCap = budgetMeta !== undefined
+    && budgetMeta.explicit === true
+    && budgetMeta.source === 'legacy_persisted_2048'
+
+  const audit = state.auditStatus
+  const auditRegistrationState = audit && typeof audit.state === 'string' && audit.state !== '' ? audit.state : 'none'
+
+  if (!verbose) {
+    const lines = []
+    if (modelMissing) {
+      lines.push('顾问：已关闭（本对话）· 未选择模型')
+    } else if (state.enabled !== true) {
+      const explicitInConversation = state.sessionSources && typeof state.sessionSources === 'object'
+        ? state.sessionSources.route === 'session'
+        : isDefault === false
+      lines.push(`顾问：已关闭（本对话）· ${routeText}（${explicitInConversation ? '本对话' : '沿用上次'}）`)
+    } else {
+      lines.push(`顾问：已开启（本对话）· ${routeText}`)
+    }
+
+    const configParts = [
+      `模式：${strategyLabel(strategyName, { withSteps: true, reviewEverySteps: state.reviewEverySteps })}`,
+      `思考深度：${effortDisplay}`,
+      `收尾复核：${finalReviewOn ? '开' : '关'}`,
+    ]
+    if (state.privacyTier === 'summary') configParts.push('隐私：仅对话文本')
+    if (state.confirmBeforeSend === true) configParts.push('发前确认：开')
+    if (state.scope === 'selected') {
+      const count = Array.isArray(state.mainModels) ? state.mainModels.length : 0
+      configParts.push(`主模型范围：指定 ${count} 个`)
+    }
+    lines.push(configParts.join(' · '))
+
+    if (routeConflict) {
+      lines.push(`注意：旧字段 route="${cfgRoute}" 已忽略，当前生效模型为 ${routeText}`)
+    }
+    if (audit && auditRegistrationState !== 'none') {
+      lines.push(`独立复核：${compactAuditLine(audit)}`)
+    }
+    const stats = state.stats
+    if (stats && typeof stats.totalCalls === 'number' && stats.totalCalls > 0) {
+      lines.push(compactStatsLine(stats))
+    }
+    const rt = state.runtimeStatus
+    if (stats?.budget?.exceeded === true) {
+      const reason = stats.budget.reason ? `（${stats.budget.reason}）` : ''
+      lines.push(`预算已熔断${reason}，请调整预算上限后再试。`)
+    }
+    if (rt?.declined === true) {
+      lines.push('自动通道已暂停（你已拒绝本任务），需要时发送 /advisor on 重新开启。')
+    }
+    if (legacyPersistedCap) {
+      lines.push(`注意：检测到遗留输出上限 ${budgetMeta.maxTokens}（legacy_persisted_2048），请在设置中移除 maxOutputTokens 以改用模型默认。`)
+    }
+
+    if (modelMissing) {
+      lines.push('提示：发送 /advisor <provider>/<model> 选模型，再发送 /advisor on 开启；发送 /advisor help 查看命令。')
+    } else if (state.enabled !== true) {
+      lines.push('提示：发送 /advisor on 开启本对话顾问；发送 /advisor diag 查看详细诊断。')
+    } else {
+      lines.push('提示：发送 /advisor diag 查看详细诊断，/advisor help 查看全部命令。')
+    }
+    return lines.join('\n')
+  }
+
+  const lines = []
+  if (modelMissing) {
+    lines.push('顾问：已关闭（本对话）· 未选择模型')
+  } else if (state.enabled !== true) {
+    const explicitInConversation = state.sessionSources && typeof state.sessionSources === 'object'
+      ? state.sessionSources.route === 'session'
+      : isDefault === false
+    lines.push(`顾问：已关闭（本对话）· ${routeText}（${explicitInConversation ? '本对话' : '沿用上次'}）`)
+  } else {
+    lines.push(`顾问：已开启（本对话）· ${routeText}`)
+  }
+
+  // 触发组合可见性：策略、收尾复核、定时巡检与近期提醒响应一目了然。
   const triggerParts = [
     `strategy=${strategyName}`,
-    `finalReview=${state.finalReview === true ? 'on' : 'off'}`,
+    `finalReview=${finalReviewOn ? 'on' : 'off'}`,
     `proactive=${proactiveSweep ? 'on' : 'off'}`,
     `stuckNudge=${strategyName === 'breakthrough' ? 'on' : 'off'}`,
   ]
-  lines.push(`Triggers: ${triggerParts.join(' · ')}`)
+  lines.push(`触发组合：${triggerParts.join(' · ')}`)
   if (state.sessionSources && typeof state.sessionSources === 'object') {
     const sources = state.sessionSources
-    const enabledDesc = `${state.enabled && state.provider !== '' && state.model !== '' ? 'on' : 'off'} (${sources.enabled})`
+    const enabledDesc = `${state.enabled && !modelMissing ? 'on' : 'off'} (${sources.enabled})`
     const effortDesc = typeof state.reasoningEffort === 'string' && state.reasoningEffort !== '' ? state.reasoningEffort : 'adapter default'
-    const finalReviewDesc = `${state.finalReview === true ? 'on' : 'off'} (${sources.finalReview ?? 'default'})`
-    lines.push(`Session scope: enabled=${enabledDesc} · strategy=${strategyName} (${sources.strategy}) · model=${state.provider && state.model ? `${state.provider}/${state.model}` : 'unset'} (${sources.route}) · effort=${effortDesc} (${sources.reasoningEffort ?? 'default'}) · finalReview=${finalReviewDesc}`)
+    const finalReviewDesc = `${finalReviewOn ? 'on' : 'off'} (${sources.finalReview ?? 'default'})`
+    lines.push(`会话覆盖：enabled=${enabledDesc} · strategy=${strategyName} (${sources.strategy}) · model=${routeText || 'unset'} (${sources.route}) · effort=${effortDesc} (${sources.reasoningEffort ?? 'default'}) · finalReview=${finalReviewDesc}`)
   }
-  if (strategyName === 'breakthrough' && state.finalReview !== true) {
-    lines.push('Note: strategy defaults to breakthrough (manual consultation). finalReview is off for this conversation; no automatic turn-end review or proactive sweep will run unless you turn on `/advisor session finalReview on` (or switch strategy to proactive).')
+  if (routeConflict) {
+    lines.push(`注意：旧字段 route="${cfgRoute}" 已忽略，当前生效模型为 ${routeText}`)
   }
+  if (strategyName === 'breakthrough' && !finalReviewOn) {
+    lines.push('注意：当前为疑难会诊模式且本对话未开启收尾复核；需要自动收尾复核请发送 /advisor session finalReview on，或切换到定时巡检模式。')
+  }
+
   // 显式独立复核（audit）只读提示：无登记时也显示可用性与用法；不登记、不派发、不改配置。
   const auditPolicy = state.auditPolicy === 'off' ? 'off' : 'explicit'
   const auditFamily = state.auditFamilyPolicy === 'require_verified_different' ? 'require_verified_different' : 'prefer_different'
-  const auditRoute = typeof state.provider === 'string' && state.provider.trim() !== ''
-    && typeof state.model === 'string' && state.model.trim() !== ''
-    ? `${state.provider.trim()}/${state.model.trim()}`
-    : 'unset'
-  let auditAvailability = 'available'
+  const auditRoute = routeText || 'unset'
+  let auditAvailability = '可用'
   let auditDetail = ''
   if (state.enabled !== true) {
-    auditAvailability = 'unavailable'
-    auditDetail = 'advisor is off'
+    auditAvailability = '不可用'
+    auditDetail = '顾问未开启'
   } else if (auditPolicy === 'off') {
-    auditAvailability = 'unavailable'
+    auditAvailability = '不可用'
     auditDetail = 'auditPolicy=off'
   } else if (auditRoute === 'unset') {
-    auditAvailability = 'unavailable'
-    auditDetail = 'no advisor route configured'
+    auditAvailability = '不可用'
+    auditDetail = '未配置顾问模型'
   } else if (auditFamily === 'require_verified_different') {
-    auditAvailability = 'blocked'
-    auditDetail = 'require_verified_different cannot be verified on this host; dispatch is refused as family_unverified'
+    auditAvailability = '受阻'
+    auditDetail = 'require_verified_different 在当前宿主无法核验，派发会以 family_unverified 被拒绝'
   }
-  const audit = state.auditStatus
-  const auditRegistrationState = audit && typeof audit.state === 'string' && audit.state !== '' ? audit.state : 'none'
   const auditActive = auditRegistrationState === 'pending'
     || auditRegistrationState === 'armed'
     || auditRegistrationState === 'in_flight'
@@ -326,28 +518,15 @@ export function renderAdvisorStatus(state, isDefault = true) {
     : ''
   const auditRegistration = auditRegistrationState === 'none'
     ? 'none'
-    : (auditRegistrationState === 'closed' && audit.terminal ? `closed (${audit.terminal})` : auditRegistrationState)
+    : (auditRegistrationState === 'closed' && audit.terminal ? `closed(${audit.terminal})` : auditRegistrationState)
   const auditTemplatePart = auditTemplate !== '' ? ` · template=${auditTemplate}` : ''
-  lines.push(`Explicit audit: ${auditAvailability}${auditDetail !== '' ? ` (${auditDetail})` : ''} · auditPolicy=${auditPolicy} · route=${auditRoute} · lineage=${auditFamily} · usage: /advisor audit marks the next message · registration: ${auditRegistration}${auditTemplatePart}`)
+  lines.push(`独立复核：${auditAvailability}${auditDetail !== '' ? `（${auditDetail}）` : ''} · auditPolicy=${auditPolicy} · 路由=${auditRoute} · lineage=${auditFamily} · 用法：/advisor audit 标记下一条消息 · 登记=${auditRegistration}${auditTemplatePart}`)
   if (state.recentTurnNudges && typeof state.recentTurnNudges === 'object') {
     const r = state.recentTurnNudges
     const windowSize = Number.isSafeInteger(r.windowSize) ? r.windowSize : 20
-    lines.push(`Recent ${windowSize} turns (${r.turns ?? 0} recorded): reminders injected ${r.nudgeInjected ?? 0} · followed ${r.nudgeFollowed ?? 0} · succeeded ${r.nudgeSucceeded ?? 0} · consult calls ${r.calls ?? 0}`)
+    lines.push(`近 ${windowSize} 轮提醒（已记录 ${r.turns ?? 0} 轮）：已注入 ${r.nudgeInjected ?? 0} · 已跟随 ${r.nudgeFollowed ?? 0} · 成功 ${r.nudgeSucceeded ?? 0} · 会诊调用 ${r.calls ?? 0}`)
   } else {
-    lines.push('Recent turns: reminder statistics unavailable in this host')
-  }
-
-  // 路由冲突警告：provider+model 同时非空时优先生效，route 只是遗留/冗余字段。
-  const cfgRoute = typeof state.route === 'string' ? state.route.trim() : ''
-  const cfgProvider = typeof state.provider === 'string' ? state.provider.trim() : ''
-  const cfgModel = typeof state.model === 'string' ? state.model.trim() : ''
-  if (cfgRoute !== '' && cfgProvider !== '' && cfgModel !== '') {
-    const slash = cfgRoute.indexOf('/')
-    const routeProvider = slash > 0 ? cfgRoute.slice(0, slash).trim() : ''
-    const routeModel = slash > 0 && slash < cfgRoute.length - 1 ? cfgRoute.slice(slash + 1).trim() : ''
-    if (routeProvider !== cfgProvider || routeModel !== cfgModel) {
-      lines.push(`Warning: route conflict — route="${cfgRoute}" is ignored because provider/model are both set; effective route is ${cfgProvider}/${cfgModel}. Remove or align the stale route field.`)
-    }
+    lines.push('近轮提醒：当前宿主未提供统计')
   }
 
   const effectiveParts = []
@@ -378,22 +557,6 @@ export function renderAdvisorStatus(state, isDefault = true) {
   if (state.strictPhaseContract === true) {
     effectiveParts.push('phaseContract=strict')
   }
-  let budgetMeta
-  const routeCapacity = typeof state.modelContextWindow === 'number' && Number.isSafeInteger(state.modelContextWindow) && state.modelContextWindow > 0
-    ? { contextWindow: state.modelContextWindow, windowSource: 'config' }
-    : undefined
-  if (typeof state.maxOutputTokens === 'number' && Number.isSafeInteger(state.maxOutputTokens) && state.maxOutputTokens > 0) {
-    budgetMeta = resolveEffectiveMaxOutputTokensWithMeta({
-      config: {
-        maxOutputTokens: state.maxOutputTokens,
-        maxOutputTokensExplicit: state.maxOutputTokensExplicit === true,
-        reasoningEffort: state.reasoningEffort,
-      },
-      routeCapacity,
-      reasoningEffort: state.reasoningEffort,
-      channel: 'tool',
-    })
-  }
   if (budgetMeta !== undefined) {
     const last = state.runtimeStatus?.lastOutputDispatch
     if (budgetMeta.explicit) {
@@ -413,15 +576,16 @@ export function renderAdvisorStatus(state, isDefault = true) {
     }
   }
   if (state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' && state.maxConversationBytes > 0 && state.maxConversationBytes <= 120000) {
-    effectiveParts.push(`maxConv=${state.maxConversationBytes}B (explicit cap; remove maxConversationBytes to enable adaptive up to 320KB)`)
+    effectiveParts.push(`maxConv=${state.maxConversationBytes}B (显式上限；移除 maxConversationBytes 可启用最高 320KB 的自适应上限)`)
   }
   if (typeof state.maxResponseBytes === 'number' && state.maxResponseBytes > 0 && state.maxResponseBytes < 32768) {
-    effectiveParts.push(`maxResp=${state.maxResponseBytes}B (below 32KB default)`)
+    effectiveParts.push(`maxResp=${state.maxResponseBytes}B (低于 32KB 默认值)`)
   }
   if (effectiveParts.length > 0) {
-    lines.push(`Effective settings: ${effectiveParts.join(' · ')}`)
+    lines.push(`生效设置：${effectiveParts.join(' · ')}`)
   }
-  // O4 推理强度生效态展示：默认留空明确标注走适配器默认，门禁回退时说明原因与声明档位。
+
+  // O4 推理强度生效态展示：默认留空标注走适配器默认，门禁回退时说明原因与声明档位。
   const effortCapacity = state.routeCapacity
     ?? (state.modelInfo !== undefined ? resolveRouteCapacity({ modelInfo: state.modelInfo }) : routeCapacity)
   const effortMeta = state.effortResolution
@@ -430,38 +594,39 @@ export function renderAdvisorStatus(state, isDefault = true) {
       routeCapacity: effortCapacity,
     })
   if (effortMeta.source === 'adapter_default') {
-    const modelDef = effortMeta.defaultEffort !== '' ? ` (model default: ${effortMeta.defaultEffort})` : ''
-    const decl = effortMeta.declaredEfforts.length > 0 ? ` · declared: ${effortMeta.declaredEfforts.join(', ')}` : ''
-    lines.push(`Effort: adapter default${modelDef}${decl}`)
+    const modelDef = effortMeta.defaultEffort !== '' ? `（模型默认：${effortMeta.defaultEffort}）` : ''
+    const decl = effortMeta.declaredEfforts.length > 0 ? ` · 声明档位：${effortMeta.declaredEfforts.join(', ')}` : ''
+    lines.push(`思考深度：适配器默认${modelDef}${decl}`)
   } else if (effortMeta.source === 'configured') {
-    const note = effortMeta.reason === 'capabilities_undeclared' ? 'configured; model efforts undeclared' : 'configured'
-    lines.push(`Effort: ${effortMeta.effectiveEffort} (${note})`)
+    const note = effortMeta.reason === 'capabilities_undeclared' ? '已配置；模型未声明档位' : '已配置'
+    lines.push(`思考深度：${effortMeta.effectiveEffort}（${note}）`)
   } else if (effortMeta.source === 'fallback_undeclared') {
-    lines.push(`Effort: adapter default (fallback-undeclared: configured "${effortMeta.configuredEffort}" not in [${effortMeta.declaredEfforts.join(', ')}])`)
+    lines.push(`思考深度：适配器默认（回退原因：fallback_undeclared；已配置 "${effortMeta.configuredEffort}" 不在声明档位 [${effortMeta.declaredEfforts.join(', ')}] 中）`)
   } else if (effortMeta.source === 'fallback_unsupported') {
-    lines.push(`Effort: adapter default (fallback-unsupported: model does not support reasoning; configured "${effortMeta.configuredEffort}" omitted)`)
+    lines.push(`思考深度：适配器默认（回退原因：fallback_unsupported；模型不支持思考，已忽略配置 "${effortMeta.configuredEffort}"）`)
   }
+
   if (budgetMeta !== undefined) {
-    lines.push('Output budget:')
+    lines.push('输出与上下文预算：')
     if (budgetMeta.explicit) {
       const legacyHint = budgetMeta.source === 'legacy_persisted_2048'
-        ? '; legacy persisted cap — remove maxOutputTokens to let the host/model default apply'
+        ? '；遗留持久化上限，请移除 maxOutputTokens 以改用宿主/模型默认'
         : ''
-      lines.push(`  - maxOutputTokens: configured=${budgetMeta.maxTokens} (explicit); plugin sends maxTokens=${budgetMeta.maxTokens}; host effective value is reported after dispatch${legacyHint}`)
+      lines.push(`  - maxOutputTokens：configured=${budgetMeta.maxTokens}（显式）；插件发送 maxTokens=${budgetMeta.maxTokens}；宿主实际值在派发后通过 hostMaxOut 上报${legacyHint}`)
     } else {
-      lines.push('  - maxOutputTokens: not explicitly configured; plugin does not send maxTokens; host prepareCall decides the effective value (reported as hostMaxOut after dispatch, not an unlimited claim)')
+      lines.push('  - maxOutputTokens：未显式配置；插件不发送 maxTokens；由宿主 prepareCall 决定实际值（派发后以 hostMaxOut 上报）')
     }
-    lines.push(`  - maxResponseBytes: configured=${Number.isSafeInteger(state.maxResponseBytes) && state.maxResponseBytes > 0 ? `${state.maxResponseBytes}B` : 'default (32768B)'} (local response text limit, unchanged and independent of provider maxTokens)`)
-    lines.push(`  - maxConversationBytes: ${state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' ? `configured=${state.maxConversationBytes}B (explicit hard cap); dynamicTarget=up to 320000B when the model window is verified${routeCapacity ? ` (declared window ${routeCapacity.contextWindow})` : ' (window unverified here, stays 120000B)'}; binding=${state.maxConversationBytesExplicit ? 'conversation_bytes' : 'model_window'}; remove maxConversationBytes to enable adaptive up to 320KB` : `configured=${state.maxConversationBytes ?? 'default'}B (implicit adaptive default, up to 320000B with verified window; no legacy cap to remove)`}`)
-    lines.push(`  - maxEvents: configured=${state.maxEvents ?? 'default'}${state.maxEventsExplicit === true ? ` (explicit legacy window; default=${4000}; binding=event_window; remove maxEvents to use the default 4000)` : ' (default/implicit; no explicit legacy cap to remove)'}`)
+    lines.push(`  - maxResponseBytes：configured=${Number.isSafeInteger(state.maxResponseBytes) && state.maxResponseBytes > 0 ? `${state.maxResponseBytes}B` : 'default (32768B)'}（本地响应文本上限，独立于 provider maxTokens）`)
+    lines.push(`  - maxConversationBytes：${state.maxConversationBytesExplicit === true && typeof state.maxConversationBytes === 'number' ? `configured=${state.maxConversationBytes}B（显式硬上限）；dynamicTarget=模型窗口已核验时最高 320000B${routeCapacity ? `（声明窗口 ${routeCapacity.contextWindow}）` : '（此处窗口未核验，保持 120000B）'}；生效约束=${state.maxConversationBytesExplicit ? 'conversation_bytes' : 'model_window'}；移除 maxConversationBytes 可启用最高 320KB 的自适应上限` : `configured=${state.maxConversationBytes ?? 'default'}B（隐式自适应默认，窗口已核验时最高 320000B）`}`)
+    lines.push(`  - maxEvents：configured=${state.maxEvents ?? 'default'}${state.maxEventsExplicit === true ? '（显式旧事件窗口；默认=4000；约束=event_window；移除 maxEvents 可改用默认 4000）' : '（默认/隐式）'}`)
   }
 
   const runtimeParts = []
   if (audit && typeof audit.state === 'string' && audit.state !== 'none') {
     if (audit.state === 'delivered') {
-      runtimeParts.push(`audit=delivered (${audit.unresolved ?? 0}/${audit.riskCount ?? 0} unresolved)`)
+      runtimeParts.push(`audit=delivered（未决 ${audit.unresolved ?? 0}/${audit.riskCount ?? 0}）`)
     } else if (audit.state === 'closed' && audit.terminal) {
-      const unresolvedSuffix = (audit.unresolved ?? 0) > 0 ? ` (${audit.unresolved} unresolved)` : ''
+      const unresolvedSuffix = (audit.unresolved ?? 0) > 0 ? `（未决 ${audit.unresolved}）` : ''
       runtimeParts.push(`audit=${audit.terminal}${unresolvedSuffix}`)
     } else {
       runtimeParts.push(`audit=${audit.state}`)
@@ -469,31 +634,31 @@ export function renderAdvisorStatus(state, isDefault = true) {
   }
   const rt = state.runtimeStatus
   if (rt?.declined === true) {
-    runtimeParts.push('auto-channels=paused (user declined this task)')
+    runtimeParts.push('auto-channels=paused（用户已拒绝本任务）')
   }
   if (typeof rt?.strategyEpoch === 'number' && rt.strategyEpoch > 0) {
     runtimeParts.push(`epoch=${rt.strategyEpoch}`)
   }
   if (state.stats?.budget?.exceeded === true) {
-    runtimeParts.push(`budget=stopped (${state.stats.budget.reason ?? 'exceeded'})`)
+    runtimeParts.push(`budget=stopped（${state.stats.budget.reason ?? '已超限'}）`)
   }
   if (runtimeParts.length > 0) {
-    lines.push(`Disposition & runtime: ${runtimeParts.join(' · ')}`)
+    lines.push(`运行时状态：${runtimeParts.join(' · ')}`)
   }
 
   const stats = state.stats
   const bucketHints = {
     delivered: '',
     no_concerns: '',
-    gated: 'nit-only filtered',
-    not_confirmed: 'confirm or check confirmBeforeSend',
-    blocked_content: 'check secretPolicy/redaction',
-    focus_too_long: 'shorten focus text',
-    budget_or_limit: 'check turn/session/day caps',
-    truncated: 'raise or remove maxOutputTokens',
-    empty_or_unparsable: 'retry or run /advisor test',
-    auth_or_quota: 'run /advisor test or switch route',
-    transient_or_failed: 'retry or check network/route',
+    gated: '仅 nit 已过滤',
+    not_confirmed: '检查确认设置 confirmBeforeSend',
+    blocked_content: '检查 secretPolicy 与脱敏设置',
+    focus_too_long: '缩短 focus 文本',
+    budget_or_limit: '检查轮/会话/日预算上限',
+    truncated: '调高或移除 maxOutputTokens',
+    empty_or_unparsable: '重试或发送 /advisor test',
+    auth_or_quota: '发送 /advisor test 或切换路由',
+    transient_or_failed: '重试或检查网络/路由',
     blocked_other: '',
   }
   const bucketParts = []
@@ -504,21 +669,21 @@ export function renderAdvisorStatus(state, isDefault = true) {
         ? new Date(slot.lastAt).toISOString()
         : ''
       const hint = bucketHints[key] ?? ''
-      const meta = [ts ? `last ${ts}` : '', hint].filter(Boolean).join(' — ')
-      bucketParts.push(`${key} ${slot.count}${meta ? ` (${meta})` : ''}`)
+      const meta = [ts ? `最近 ${ts}` : '', hint].filter(Boolean).join(' — ')
+      bucketParts.push(`${key} ${slot.count}${meta ? `（${meta}）` : ''}`)
     }
   }
   const hasCalls = stats && typeof stats.totalCalls === 'number' && stats.totalCalls > 0
   if (!hasCalls && bucketParts.length === 0) return lines.join('\n')
   if (hasCalls) {
-    const parts = [`${stats.totalCalls} call${stats.totalCalls > 1 ? 's' : ''} (${stats.okCalls ?? 0} ok, ${stats.failedCalls ?? 0} failed)`]
-    if (stats.proactiveCalls > 0) parts.push(`${stats.proactiveCalls} proactive`)
+    const parts = [`共 ${stats.totalCalls} 次（成功 ${stats.okCalls ?? 0} / 失败 ${stats.failedCalls ?? 0}`]
+    if (stats.proactiveCalls > 0) parts.push(`主动调用 ${stats.proactiveCalls}`)
     if (typeof stats.totalDurationMs === 'number' && stats.totalCalls > 0) {
-      parts.push(`avg ${formatDuration(stats.totalDurationMs / stats.totalCalls)}`)
+      parts.push(`均值 ${formatDuration(stats.totalDurationMs / stats.totalCalls)}`)
     }
     if (stats.lastStatus) {
       const lastMeta = [stats.lastVerdict, formatDuration(stats.lastDurationMs)].filter(Boolean).join(', ')
-      parts.push(`last: ${stats.lastStatus}${lastMeta ? ` (${lastMeta})` : ''}`)
+      parts.push(`末次：${stats.lastStatus}${lastMeta ? `（${lastMeta}）` : ''}`)
     }
     const unknownCalls = typeof stats.usageUnknownCalls === 'number' && Number.isFinite(stats.usageUnknownCalls) && stats.usageUnknownCalls > 0
       ? Math.floor(stats.usageUnknownCalls)
@@ -532,20 +697,20 @@ export function renderAdvisorStatus(state, isDefault = true) {
       : 0
     if (stats.hasUsage) {
       const cachePart = cacheRead > 0 || cacheWrite > 0
-        ? `, cache ${cacheRead} read / ${cacheWrite} write`
+        ? `，缓存 ${cacheRead} 读 / ${cacheWrite} 写`
         : ''
-      const reportPart = ` (${reportedCalls}/${stats.totalCalls} calls reported${unknownCalls > 0 ? `, ${unknownCalls} unreported` : ''})`
-      parts.push(`tokens: ${stats.inputTokens} in / ${stats.outputTokens} out${cachePart}${reportPart}`)
+      const reportPart = `（${reportedCalls}/${stats.totalCalls} 次已上报${unknownCalls > 0 ? `，${unknownCalls} 次未上报` : ''}）`
+      parts.push(`用量：${stats.inputTokens} 入 / ${stats.outputTokens} 出${cachePart}${reportPart}`)
     } else if (unknownCalls > 0) {
-      parts.push(`tokens: unreported (0/${stats.totalCalls} calls reported, ${unknownCalls} unreported)`)
+      parts.push(`用量：未上报（0/${stats.totalCalls} 次已上报，${unknownCalls} 次未上报）`)
     }
     if (typeof stats.lastActivityAt === 'number' && Number.isFinite(stats.lastActivityAt) && stats.lastActivityAt > 0) {
-      parts.push(`last activity: ${new Date(stats.lastActivityAt).toISOString()}`)
+      parts.push(`最近活动：${new Date(stats.lastActivityAt).toISOString()}`)
     }
-    lines.push(`Session stats: ${parts.join(' · ')}`)
+    lines.push(`本对话统计：${parts.join(' · ')}）`)
   }
   if (bucketParts.length > 0) {
-    lines.push(`Outcomes & drops: ${bucketParts.join(' · ')}`)
+    lines.push(`结果与落桶：${bucketParts.join(' · ')}`)
   }
   return lines.join('\n')
 }
@@ -564,11 +729,79 @@ export function renderAdvisorStatus(state, isDefault = true) {
  * @param {(input: object) => Promise<{kind: string, text: string}>} [io.askOnce] 单次临时强顾问路由会诊（零状态写入）。
  * @returns {object} CommandDefinition。
  */
+function receiptStrategyName(strategy) {
+  return STRATEGY_LABELS[strategy] ?? STRATEGY_LABELS.breakthrough
+}
+
+function receiptEffort(effort) {
+  return normalizeLockedReasoningEffort(effort) ?? '默认'
+}
+
+function onReceiptText(provider, model, strategy, effort) {
+  return `顾问已开启（本对话）· ${provider}/${model} · 模式：${receiptStrategyName(strategy)} · 思考深度：${receiptEffort(effort)}`
+}
+
+function resetReceiptText(provider, model) {
+  return `已重置本对话顾问设置（当前已关闭，模型：${provider !== '' && model !== '' ? `${provider}/${model}` : '未设置'}）。`
+}
+
+function sessionBadText(error) {
+  const raw = typeof error === 'string' ? error : ''
+  if (/takes no extra argument/.test(raw)) {
+    const verb = raw.split(' ')[0]
+    if (verb === 'on' || verb === 'off') return `session ${verb} 不接受多余参数；示例：/advisor session ${verb}。`
+    if (verb === 'reset') return 'session reset 不接受多余参数；示例：/advisor session reset。'
+    return `session ${verb} 不接受多余参数；示例：/advisor session status。`
+  }
+  if (raw === 'enabled must be on or off') {
+    return 'session enabled 的参数有误：应为 on 或 off；示例：/advisor session enabled off。'
+  }
+  if (raw.startsWith('strategy must be one of')) {
+    return 'session strategy 的参数有误：应为 minimax、breakthrough 或 proactive；示例：/advisor session strategy proactive。'
+  }
+  if (raw === 'model must be provider/model, or clear') {
+    return 'session model 的参数有误：应为 provider/model 或 clear；示例：/advisor session model openai/o3。'
+  }
+  if (raw.startsWith('reasoningEffort must be one of')) {
+    return `session reasoningEffort 的参数有误：可选 ${REASONING_EFFORT_LEVELS.join(', ')} 或 clear；示例：/advisor session reasoningEffort low。`
+  }
+  if (raw === 'finalReview must be on, off, or clear') {
+    return 'session finalReview 的参数有误：应为 on、off 或 clear；示例：/advisor session finalReview on。'
+  }
+  if (raw.startsWith('unknown session option')) {
+    return '未知的 session 子命令；示例：/advisor session status 或 /advisor session strategy proactive。'
+  }
+  return 'session 参数有误；示例：/advisor session status。'
+}
+
+function probeFailureText(result, fallbackRoute) {
+  const route = result?.route || fallbackRoute
+  const durationMs = Number.isFinite(result?.durationMs) ? result.durationMs : 0
+  const kind = classifyFailure({
+    status: result?.status,
+    reason: result?.reason,
+    code: result?.code,
+    httpStatus: result?.httpStatus,
+  })
+  const sanitizedCode = sanitizeFailureCode(result?.code)
+  let reason = formatFailureText(kind, {
+    ...(Number.isInteger(result?.retryAfterSeconds) ? { retryAfterSeconds: result.retryAfterSeconds } : {}),
+    ...(sanitizedCode !== undefined ? { failureCode: sanitizedCode } : {}),
+  }, 'zh')
+  const suffixParts = []
+  if (sanitizedCode !== undefined && !reason.includes(sanitizedCode)) suffixParts.push(`code=${sanitizedCode}`)
+  if (Number.isInteger(result?.httpStatus)) suffixParts.push(`HTTP ${result.httpStatus}`)
+  if (suffixParts.length > 0) {
+    reason = `${reason.replace(/。$/, '')}（${suffixParts.join('，')}）`
+  }
+  return `顾问连通失败 · ${route} · ${durationMs}ms · ${reason}`
+}
+
 export function createAdvisorCommand(io) {
   return {
     name: COMMAND_NAME,
     description: DESCRIPTION,
-    input: { hint: 'status | on | off | test | reset | ask <provider>/<model> [--effort <level>] <focus> | audit [general|security|architecture|release|off|status] | provider/model | session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status' },
+    input: { hint: INPUT_HINT },
     recordInput: true,
     async handler(invocation) {
       const sessionId = invocation?.agent?.session?.id
@@ -576,12 +809,15 @@ export function createAdvisorCommand(io) {
       if (parsed.action === 'ask-bad') {
         return {
           kind: 'error',
-          text: `Advisor ask: ${parsed.error}. Usage: /advisor ask <provider>/<model> [--effort <level>] <focus>`,
+          text: `临时会诊参数有误：${parsed.error}；示例：/advisor ask openai/o3 检查这段实现。`,
         }
+      }
+      if (parsed.action === 'help') {
+        return { kind: 'success', text: HELP_TEXT }
       }
       if (parsed.action === 'ask') {
         if (typeof io.askOnce !== 'function') {
-          return { kind: 'error', text: 'Advisor ask: one-shot consultation is unavailable in this host.' }
+          return { kind: 'error', text: '临时会诊在当前宿主不可用。' }
         }
         return io.askOnce({
           agent: invocation?.agent,
@@ -692,7 +928,7 @@ export function createAdvisorCommand(io) {
 
       if (parsed.action === 'audit' || parsed.action === 'audit-revoke' || parsed.action === 'audit-status') {
         if (typeof io.armAudit !== 'function') {
-          return { kind: 'error', text: 'Advisor audit: this channel is unavailable in this host.' }
+          return { kind: 'error', text: '当前宿主不支持独立复核。' }
         }
         return io.armAudit({
           config: { ...global, enabled: current.enabled, strategy: current.strategy, provider: current.provider, model: current.model, reasoningEffort: current.reasoningEffort },
@@ -703,48 +939,30 @@ export function createAdvisorCommand(io) {
         })
       }
       if (parsed.action === 'status') {
-        return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
+        return { kind: 'success', text: renderAdvisorStatus(current, isDefault, { verbose: parsed.verbose === true }) }
       }
       if (parsed.action === 'session') {
         const spec = parsed.session
-        if (spec.kind === 'status') return { kind: 'success', text: renderAdvisorStatus(current, isDefault) }
+        if (spec.kind === 'status') {
+          return { kind: 'success', text: renderAdvisorStatus(current, isDefault, { verbose: spec.verbose === true }) }
+        }
         if (spec.kind === 'bad') {
-          return { kind: 'error', text: `Advisor session: ${spec.error}. Use session on|off|enabled <on|off>|strategy <minimax|breakthrough|proactive>|model <provider/model|clear>|reasoningEffort <off|minimal|low|medium|high|xhigh|max|clear>|finalReview <on|off|clear>|reset|status.` }
+          return { kind: 'error', text: sessionBadText(spec.error) }
         }
         if (typeof sessionId !== 'string' || sessionId === '') {
-          return { kind: 'error', text: 'Advisor session: no current session to scope this to.' }
+          return { kind: 'error', text: '当前没有可用的对话会话。' }
         }
         if (spec.kind === 'reset') {
           io.resetSession(sessionId)
           const resetProvider = globalHasRoute ? global.provider : ''
           const resetModel = globalHasRoute ? global.model : ''
-          const resetStrategy = globalHasStrategy ? global.strategy : 'breakthrough'
-          const resetEffort = typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''
-          const reset = {
-            ...current,
-            enabled: false,
-            enabledReason: 'session_not_enabled',
-            provider: resetProvider,
-            model: resetModel,
-            route: resetProvider !== '' && resetModel !== '' ? `${resetProvider}/${resetModel}` : '',
-            strategy: resetStrategy,
-            reasoningEffort: resetEffort,
-            finalReview: false,
-            sessionSources: {
-              enabled: 'default',
-              strategy: globalHasStrategy ? 'remembered' : 'default',
-              route: globalHasRoute ? 'remembered' : 'none',
-              reasoningEffort: resetEffort !== '' ? 'remembered' : 'default',
-              finalReview: 'default',
-            },
-          }
-          return { kind: 'success', text: renderAdvisorStatus(reset, true) }
+          return { kind: 'success', text: resetReceiptText(resetProvider, resetModel) }
         }
         if (spec.kind === 'enabled' && spec.value === true) {
           if (activeProvider === '' || activeModel === '') {
             return {
               kind: 'error',
-              text: 'Advisor: choose an advisor model in this conversation first (`/advisor <provider>/<model>` or the chat capsule). Nothing was enabled.',
+              text: '未选择顾问模型，无法开启；请先发送 /advisor <provider>/<model> 选择模型。',
             }
           }
         }
@@ -787,7 +1005,6 @@ export function createAdvisorCommand(io) {
           && typeof next.model === 'string' && next.model !== ''
         const nextProvider = nextHasRoute ? next.provider : (spec.kind === 'model' && spec.value === undefined ? '' : (globalHasRoute ? global.provider : ''))
         const nextModel = nextHasRoute ? next.model : (spec.kind === 'model' && spec.value === undefined ? '' : (globalHasRoute ? global.model : ''))
-        const nextRoutePresent = nextProvider !== '' && nextModel !== ''
         const nextEnabled = next.enabled === true
         const nextHasStrategy = typeof next.strategy === 'string' && next.strategy !== ''
         const nextStrategy = nextHasStrategy ? next.strategy : (globalHasStrategy ? global.strategy : 'breakthrough')
@@ -795,46 +1012,48 @@ export function createAdvisorCommand(io) {
         const nextEffort = nextHasEffort
           ? next.reasoningEffort
           : ((spec.kind === 'reasoningEffort' && spec.value === null) || clearedIncompatibleEffort ? '' : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''))
-        const nextHasFinalReview = typeof next.finalReview === 'boolean'
-        const nextFinalReview = nextHasFinalReview ? next.finalReview : false
-        const updated = {
-          ...current,
-          enabled: nextEnabled,
-          enabledReason: nextEnabled
-            ? (nextRoutePresent ? 'enabled' : 'model_unconfigured')
-            : (next.enabled === false ? 'session_off' : 'session_not_enabled'),
-          provider: nextProvider,
-          model: nextModel,
-          route: nextRoutePresent ? `${nextProvider}/${nextModel}` : '',
-          strategy: nextStrategy,
-          reasoningEffort: nextEffort,
-          finalReview: nextFinalReview,
-          sessionSources: {
-            enabled: typeof next.enabled === 'boolean' ? 'session' : 'default',
-            strategy: nextHasStrategy ? 'session' : (globalHasStrategy ? 'remembered' : 'default'),
-            route: nextHasRoute ? 'session' : (nextRoutePresent ? 'remembered' : 'none'),
-            reasoningEffort: nextHasEffort ? 'session' : (nextEffort !== '' ? 'remembered' : 'default'),
-            finalReview: nextHasFinalReview ? 'session' : 'default',
-          },
-        }
-        const nextIsDefault = !next.provider && !next.model
-          && typeof next.enabled !== 'boolean' && typeof next.strategy !== 'string'
-          && typeof next.reasoningEffort !== 'string' && typeof next.finalReview !== 'boolean'
-        const statusText = renderAdvisorStatus(updated, nextIsDefault)
         const snapshotMarker = lockedSnapshot !== undefined ? encodeSessionScopeSnapshot(lockedSnapshot) : ''
+        let receiptText
+        if (spec.kind === 'enabled') {
+          receiptText = spec.value === true
+            ? onReceiptText(nextProvider, nextModel, nextStrategy, nextEffort)
+            : '顾问已关闭（本对话）。'
+        } else if (spec.kind === 'strategy') {
+          receiptText = `本对话协作模式已设为「${receiptStrategyName(spec.value)}」（${spec.value}，下次调用生效）。`
+        } else if (spec.kind === 'reasoningEffort') {
+          receiptText = spec.value === null
+            ? '本对话思考深度已恢复为默认（下次调用生效）。'
+            : `本对话思考深度已设为 ${spec.value}（下次调用生效）。`
+        } else if (spec.kind === 'finalReview') {
+          receiptText = spec.value === null
+            ? '本对话收尾复核已恢复为默认（关闭）。'
+            : (spec.value === true ? '本对话收尾复核已开启。' : '本对话收尾复核已关闭。')
+        } else if (spec.kind === 'model') {
+          if (spec.value === undefined) {
+            receiptText = nextEnabled
+              ? '已清除本对话顾问模型（顾问仍开启，请发送 /advisor <provider>/<model> 重新选择）。'
+              : '已清除本对话顾问模型（当前已关闭）。'
+          } else {
+            const statusSuffix = nextEnabled ? '当前已开启' : '当前已关闭，发送 /advisor on 开启'
+            receiptText = `本对话顾问模型已设为 ${nextProvider}/${nextModel}（${statusSuffix}）。`
+            if (clearedIncompatibleEffort) receiptText += '\n已自动重置不兼容的思考深度为默认。'
+          }
+        } else {
+          receiptText = '本对话顾问设置已更新。'
+        }
         return {
           kind: 'success',
           text: lockedSnapshot !== undefined
-            ? `${statusText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`
-            : statusText,
+            ? `${receiptText}\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`
+            : receiptText,
         }
       }
       if (parsed.action === 'test') {
         if (current.provider === '' || current.model === '') {
-          return { kind: 'error', text: 'Advisor test: no advisor model is configured.' }
+          return { kind: 'error', text: '未配置顾问模型，请先发送 /advisor <provider>/<model> 选择模型后再测试。' }
         }
         if (typeof io.probeRoute !== 'function') {
-          return { kind: 'error', text: 'Advisor test: probe is unavailable in this host.' }
+          return { kind: 'error', text: '当前宿主不支持顾问连通性测试。' }
         }
         const result = await io.probeRoute({
           provider: current.provider,
@@ -845,38 +1064,37 @@ export function createAdvisorCommand(io) {
           const preview = result.replyPreview ? ` · "${result.replyPreview}"` : ''
           return {
             kind: 'success',
-            text: `Advisor test OK · ${result.route} · ${result.durationMs}ms${preview}`,
+            text: `顾问连通正常 · ${result.route} · ${result.durationMs}ms${preview}`,
           }
         }
-        const detail = [result?.reason, result?.code, result?.httpStatus].filter(Boolean).join(' / ') || 'failed'
         return {
           kind: 'error',
-          text: `Advisor test failed · ${result?.route || `${current.provider}/${current.model}`} · ${result?.durationMs ?? 0}ms · ${detail}`,
+          text: probeFailureText(result, `${current.provider}/${current.model}`),
         }
       }
       if (parsed.action === 'models') {
         if (typeof io.readCatalog !== 'function') {
-          return { kind: 'error', text: 'Advisor models: the model catalog is unavailable in this host.' }
+          return { kind: 'error', text: '当前宿主暂不支持读取模型目录。' }
         }
         const catalog = await io.readCatalog()
         const groups = Array.isArray(catalog?.groups) ? catalog.groups : []
         if (groups.length === 0) {
           return {
             kind: 'error',
-            text: `Advisor models: this host advertises no models (${catalog?.error ?? 'empty catalog'}).`,
+            text: `当前宿主没有可用的模型目录${catalog?.error ? `（${catalog.error}）` : ''}。`,
           }
         }
-        const lines = ['Models this host supports (pick one with /advisor <provider>/<model>):', ...renderCatalogLines(groups)]
+        const lines = ['当前宿主可用模型（发送 /advisor <provider>/<model> 选用）：', ...renderCatalogLines(groups)]
         return { kind: 'success', text: lines.join('\n') }
       }
       if (parsed.action === 'on') {
         if (typeof sessionId !== 'string' || sessionId === '') {
-          return { kind: 'error', text: 'Advisor: no current conversation to enable.' }
+          return { kind: 'error', text: '当前没有可用的对话会话，无法开启顾问。' }
         }
         if (activeProvider === '' || activeModel === '') {
           return {
             kind: 'error',
-            text: 'Advisor: choose an advisor model in this conversation first (`/advisor <provider>/<model>` or the chat capsule). `/advisor on` did not enable anything.',
+            text: '未选择顾问模型，无法开启；请先发送 /advisor <provider>/<model> 选择模型。',
           }
         }
         const lockedSnapshot = {
@@ -890,73 +1108,38 @@ export function createAdvisorCommand(io) {
           ...lockedSnapshot,
         })
         const snapshotMarker = encodeSessionScopeSnapshot(lockedSnapshot)
+        const receiptStrategy = typeof next.strategy === 'string' && next.strategy !== '' ? next.strategy : strategyForSession
+        const receiptEffortValue = typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? next.reasoningEffort : reasoningEffortForSession
         return {
           kind: 'success',
-          text: renderAdvisorStatus({
-            ...current,
-            enabled: next.enabled === true,
-            enabledReason: 'enabled',
-            strategy: typeof next.strategy === 'string' && next.strategy !== '' ? next.strategy : strategyForSession,
-            reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? next.reasoningEffort : reasoningEffortForSession,
-            sessionSources: {
-              ...sessionSources,
-              enabled: 'session',
-              strategy: typeof next.strategy === 'string' && next.strategy !== '' ? 'session' : sessionSources.strategy,
-              route: typeof next.provider === 'string' && next.provider !== '' && typeof next.model === 'string' && next.model !== '' ? 'session' : sessionSources.route,
-              reasoningEffort: typeof next.reasoningEffort === 'string' && next.reasoningEffort !== '' ? 'session' : sessionSources.reasoningEffort,
-            },
-          }, false) + `\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`,
+          text: `${onReceiptText(activeProvider, activeModel, receiptStrategy, receiptEffortValue)}\n\n${SESSION_SCOPE_MIGRATION_MARKER}${snapshotMarker !== '' ? `\n${snapshotMarker}` : ''}`,
         }
       }
       if (parsed.action === 'off') {
         if (typeof sessionId !== 'string' || sessionId === '') {
-          return { kind: 'error', text: 'Advisor: no current conversation to disable.' }
+          return { kind: 'error', text: '当前没有可用的对话会话，无法关闭顾问。' }
         }
         io.writeSession(sessionId, { enabled: false })
         return {
           kind: 'success',
-          text: renderAdvisorStatus({
-            ...current,
-            enabled: false,
-            enabledReason: 'session_off',
-            sessionSources: { ...sessionSources, enabled: 'session' },
-          }, false),
+          text: '顾问已关闭（本对话）。',
         }
       }
       if (parsed.action === 'reset') {
         if (typeof sessionId !== 'string' || sessionId === '') {
-          return { kind: 'error', text: 'Advisor: no current conversation to reset.' }
+          return { kind: 'error', text: '当前没有可用的对话会话，无法重置顾问。' }
         }
         io.resetSession(sessionId)
         const resetProvider = globalHasRoute ? global.provider : ''
         const resetModel = globalHasRoute ? global.model : ''
-        const resetStrategy = globalHasStrategy ? global.strategy : 'breakthrough'
-        const resetEffort = typeof global.reasoningEffort === 'string' ? global.reasoningEffort : ''
         return {
           kind: 'success',
-          text: renderAdvisorStatus({
-            ...current,
-            enabled: false,
-            enabledReason: 'session_not_enabled',
-            provider: resetProvider,
-            model: resetModel,
-            route: resetProvider !== '' && resetModel !== '' ? `${resetProvider}/${resetModel}` : '',
-            strategy: resetStrategy,
-            reasoningEffort: resetEffort,
-            finalReview: false,
-            sessionSources: {
-              enabled: 'default',
-              strategy: globalHasStrategy ? 'remembered' : 'default',
-              route: globalHasRoute ? 'remembered' : 'none',
-              reasoningEffort: resetEffort !== '' ? 'remembered' : 'default',
-              finalReview: 'default',
-            },
-          }, true),
+          text: resetReceiptText(resetProvider, resetModel),
         }
       }
       if (parsed.action === 'set') {
-        if (typeof sessionId !== 'string') {
-          return { kind: 'error', text: 'Advisor: no session to scope this model to.' }
+        if (typeof sessionId !== 'string' || sessionId === '') {
+          return { kind: 'error', text: '当前没有可用的对话会话，无法设置顾问模型。' }
         }
         const setEffortPatch = await incompatibleModelEffortPatch(io, parsed.provider, parsed.model, reasoningEffortForSession)
         const next = io.writeSession(sessionId, setEffortPatch !== undefined
@@ -968,32 +1151,18 @@ export function createAdvisorCommand(io) {
           route: `${parsed.provider}/${parsed.model}`,
         })
         const nextEnabled = next.enabled === true
-        const nextHasEffort = typeof next.reasoningEffort === 'string' && next.reasoningEffort !== ''
         const clearedSetEffort = setEffortPatch !== undefined
+        const setReceipt = `本对话顾问模型已设为 ${next.provider}/${next.model}（${nextEnabled ? '当前已开启' : '当前已关闭，发送 /advisor on 开启'}）。`
         return {
           kind: 'success',
-          text: renderAdvisorStatus({
-            ...current,
-            enabled: nextEnabled,
-            enabledReason: nextEnabled ? 'enabled' : (next.enabled === false ? 'session_off' : 'session_not_enabled'),
-            provider: next.provider,
-            model: next.model,
-            route: `${next.provider}/${next.model}`,
-            reasoningEffort: nextHasEffort
-              ? next.reasoningEffort
-              : (clearedSetEffort ? '' : (typeof global.reasoningEffort === 'string' ? global.reasoningEffort : '')),
-            sessionSources: {
-              enabled: typeof next.enabled === 'boolean' ? 'session' : 'default',
-              strategy: typeof next.strategy === 'string' && next.strategy !== '' ? 'session' : sessionSources.strategy,
-              route: 'session',
-              reasoningEffort: nextHasEffort ? 'session' : (clearedSetEffort ? 'default' : sessionSources.reasoningEffort),
-            },
-          }, false),
+          text: clearedSetEffort ? `${setReceipt}\n已自动重置不兼容的思考深度为默认。` : setReceipt,
         }
       }
       return {
         kind: 'error',
-        text: `Unrecognized advisor argument "${parsed.text}". Use on, off, status, test, models, reset, <provider>/<model>, ask <provider>/<model> [--effort <level>] <focus>, session ..., or audit [general|security|architecture|release|off|status].`,
+        text: /^audit\b/i.test(String(parsed.text ?? ''))
+          ? `独立复核参数有误："${parsed.text}"；示例：/advisor audit security 或 /advisor audit status。`
+          : `无法识别参数 "${parsed.text}"；示例：发送 /advisor status 查看状态，或发送 /advisor help 查看全部命令。`,
       }
     },
   }

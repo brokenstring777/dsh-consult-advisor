@@ -311,7 +311,7 @@ export function findCatalogModel(groups, provider, model) {
  */
 export function renderCatalogLines(groups, maxModelsPerProvider = 12) {
   const lines = []
-  if (!Array.isArray(groups) || groups.length === 0) return ['No advisor model catalog is available in this host.']
+  if (!Array.isArray(groups) || groups.length === 0) return ['当前宿主没有可用的顾问模型目录。']
   for (const group of groups) {
     if (group === null || typeof group !== 'object') continue
     const id = typeof group.id === 'string' ? group.id : ''
@@ -320,7 +320,7 @@ export function renderCatalogLines(groups, maxModelsPerProvider = 12) {
     lines.push(`${name} (${id})`)
     const models = Array.isArray(group.models) ? group.models : []
     if (models.length === 0) {
-      lines.push('  (no models advertised)')
+      lines.push('  （未公布模型）')
       continue
     }
     for (const model of models.slice(0, maxModelsPerProvider)) {
@@ -329,7 +329,7 @@ export function renderCatalogLines(groups, maxModelsPerProvider = 12) {
       lines.push(`  ${modelId}${modelName && modelName !== modelId ? ` — ${modelName}` : ''}`)
     }
     if (models.length > maxModelsPerProvider) {
-      lines.push(`  … and ${models.length - maxModelsPerProvider} more`)
+      lines.push(`  … 其余 ${models.length - maxModelsPerProvider} 个`)
     }
   }
   return lines

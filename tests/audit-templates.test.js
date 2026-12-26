@@ -241,7 +241,7 @@ test('命令处理器与状态展示：透传 template 给 armAudit，renderAdvi
       return { kind: 'success', text: `ok:${input.mode}:${input.template}` }
     },
   })
-  assert.ok(cmd.input.hint.includes('audit [general|security|architecture|release|off|status]'))
+  assert.ok(cmd.input.hint.includes('audit'))
 
   const secRes = await cmd.handler({ agent: { session: { id: 's1' } }, rawInput: ' audit security' })
   assert.equal(secRes.kind, 'success')
@@ -250,7 +250,8 @@ test('命令处理器与状态展示：透传 template 给 armAudit，renderAdvi
 
   const badRes = await cmd.handler({ agent: { session: { id: 's1' } }, rawInput: ' audit nonsense' })
   assert.equal(badRes.kind, 'error')
-  assert.ok(badRes.text.includes('audit [general|security|architecture|release|off|status]'))
+  assert.ok(badRes.text.includes('独立复核参数有误'))
+  assert.ok(badRes.text.includes('/advisor audit security'))
 
   // renderAdvisorStatus：活跃非 general 才追加 template=；general / none / closed 保持原样
   const baseState = {
@@ -260,19 +261,19 @@ test('命令处理器与状态展示：透传 template 给 armAudit，renderAdvi
     auditPolicy: 'explicit',
     auditFamilyPolicy: 'prefer_different',
   }
-  const activeSec = renderAdvisorStatus({ ...baseState, auditStatus: { state: 'pending', template: 'security' } })
-  assert.match(activeSec, /Explicit audit:.*registration: pending · template=security/)
+  const activeSec = renderAdvisorStatus({ ...baseState, auditStatus: { state: 'pending', template: 'security' } }, true, { verbose: true })
+  assert.match(activeSec, /独立复核：.*登记=pending · template=security/)
 
-  const activeArmed = renderAdvisorStatus({ ...baseState, auditStatus: { state: 'armed', template: 'release' } })
-  assert.match(activeArmed, /Explicit audit:.*registration: armed · template=release/)
+  const activeArmed = renderAdvisorStatus({ ...baseState, auditStatus: { state: 'armed', template: 'release' } }, true, { verbose: true })
+  assert.match(activeArmed, /独立复核：.*登记=armed · template=release/)
 
-  const activeGeneral = renderAdvisorStatus({ ...baseState, auditStatus: { state: 'pending', template: 'general' } })
+  const activeGeneral = renderAdvisorStatus({ ...baseState, auditStatus: { state: 'pending', template: 'general' } }, true, { verbose: true })
   assert.doesNotMatch(activeGeneral, /template=/)
 
   const closedSec = renderAdvisorStatus({
     ...baseState,
     auditStatus: { state: 'closed', terminal: 'resolved', template: 'security' },
-  })
+  }, true, { verbose: true })
   assert.doesNotMatch(closedSec, /template=/)
 })
 
@@ -291,7 +292,7 @@ test('状态机与 armAudit：mark 写入模板、同模板 already_pending、�
   // 首次标记 security
   const m1 = armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'mark', template: 'security' })
   assert.equal(m1.kind, 'success')
-  assert.match(m1.text, /template: security/)
+  assert.match(m1.text, /已标记独立复核（安全）/)
   assert.equal(auditState.statusOf('s').state, 'pending')
   assert.equal(auditState.statusOf('s').template, 'security')
   const firstExpiry = auditState.statusOf('s').expiresAt
@@ -313,30 +314,30 @@ test('状态机与 armAudit：mark 写入模板、同模板 already_pending、�
     template: 'architecture',
   })
   assert.equal(mSwitch.kind, 'success')
-  assert.match(mSwitch.text, /updated pending mark.*architecture/i)
+  assert.match(mSwitch.text, /独立复核标记已更新为「架构」/)
   assert.equal(auditState.statusOf('s').state, 'pending')
   assert.equal(auditState.statusOf('s').template, 'architecture')
   assert.ok(auditState.statusOf('s').expiresAt > firstExpiry, '切换模板应刷新有效期')
 
   // status 文案回显当前模板
   const stPending = armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' })
-  assert.match(stPending.text, /\[template: architecture\]/)
+  assert.match(stPending.text, /独立复核：已标记（架构）/)
 
   // armed / in_flight / delivered 态拒绝覆盖且保持原模板不变
   auditState.onHumanMessage('s', 'm1')
   assert.equal(auditState.statusOf('s').state, 'armed')
-  assert.match(armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' }).text, /\[template: architecture\]/)
+  assert.match(armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' }).text, /已登记（架构）/)
   const armedBusy = auditState.mark('s', BASE_CONFIG.auditMarkTtlMs, { template: 'release' })
   assert.equal(armedBusy.ok, false)
   assert.equal(armedBusy.status, 'busy')
   assert.equal(auditState.statusOf('s').template, 'architecture')
 
   auditState.claim('s', 1)
-  assert.match(armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' }).text, /\[template: architecture\]/)
+  assert.match(armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' }).text, /本轮执行中（架构）/)
   assert.equal(auditState.mark('s', BASE_CONFIG.auditMarkTtlMs, { template: 'security' }).status, 'busy')
 
   auditState.deliver('s', { riskIds: ['R1'], route: 'p/m', decisionId: 'd-1' })
-  assert.match(armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' }).text, /\[template: architecture\]/)
+  assert.match(armAudit({ config: BASE_CONFIG, route: ROUTE, auditState, sessionId: 's', mode: 'status' }).text, /已送达（架构）/)
   assert.equal(auditState.mark('s', BASE_CONFIG.auditMarkTtlMs, { template: 'general' }).status, 'busy')
   assert.equal(auditState.statusOf('s').template, 'architecture')
 })
@@ -592,12 +593,12 @@ test('index.js 接线与会话投影零污染：/advisor audit security 透传�
     assert.equal((await registeredCmd.handler({ agent, rawInput: ' on' })).kind, 'success')
     const marked = await registeredCmd.handler({ agent, rawInput: ' audit security' })
     assert.equal(marked.kind, 'success')
-    assert.match(marked.text, /template: security/)
+    assert.match(marked.text, /已标记独立复核（安全）/)
     const status = await registeredCmd.handler({ agent, rawInput: ' audit status' })
     assert.equal(status.kind, 'success')
-    assert.match(status.text, /\[template: security\]/)
-    const fullStatus = await registeredCmd.handler({ agent, rawInput: ' status' })
-    assert.match(fullStatus.text, /Explicit audit:.*registration: pending · template=security/)
+    assert.match(status.text, /独立复核：已标记（安全）/)
+    const fullStatus = await registeredCmd.handler({ agent, rawInput: ' diag' })
+    assert.match(fullStatus.text, /独立复核：.*登记=pending · template=security/)
   } finally {
     if (typeof dispose === 'function') dispose()
   }

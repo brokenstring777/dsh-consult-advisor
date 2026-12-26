@@ -473,9 +473,9 @@ test('P1-8 零调用回合分母、无工具纯文本与 report.mjs 汇总、/ad
       resetSession: () => {},
       writeGlobal: async () => true,
     })
-    const status = await cmd.handler({ agent: { session }, rawInput: 'status' })
+    const status = await cmd.handler({ agent: { session }, rawInput: 'status --verbose' })
     assert.equal(status.kind, 'success')
-    assert.ok(status.text.includes('Effective settings:'))
+    assert.ok(status.text.includes('生效设置：'))
     assert.ok(status.text.includes('context=compact'))
     assert.ok(status.text.includes('privacy=summary'))
     assert.ok(status.text.includes('confirm=on'))
@@ -483,8 +483,8 @@ test('P1-8 零调用回合分母、无工具纯文本与 report.mjs 汇总、/ad
     assert.ok(status.text.includes('audit=explicit'))
     assert.ok(!status.text.includes('fallback='), 'fallbackRoute 已移除')
     assert.ok(status.text.includes('phaseContract=strict'))
-    assert.ok(status.text.includes('Disposition & runtime:'))
-    assert.ok(status.text.includes('audit=delivered (2/3 unresolved)'))
+    assert.ok(status.text.includes('运行时状态：'))
+    assert.ok(status.text.includes('audit=delivered（未决 2/3）'))
     assert.ok(status.text.includes('auto-channels=paused'))
     assert.ok(status.text.includes('epoch=1'))
     void renderAdvisorStatus

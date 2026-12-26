@@ -311,7 +311,7 @@ test('/advisor on 未选模型时只提示先选模型，不写全局且不报�
   const command = ctx.registered.commands[0]
   const result = await command.handler({ agent: { session: { id: 's1' } }, rawInput: ' on' })
   assert.equal(result.kind, 'error')
-  assert.match(result.text, /choose an advisor model in this conversation first/)
+  assert.match(result.text, /未选择顾问模型，无法开启/)
 })
 
 test('提示词排在系统尾部以保护前缀缓存，并包含三项行为微调与安全策略预设', async () => {

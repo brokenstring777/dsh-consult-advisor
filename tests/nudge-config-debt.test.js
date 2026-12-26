@@ -99,22 +99,22 @@ test('触发可见性与配置冲突：status 显示生效组合、无兜底警�
     maxConversationBytesExplicit: true,
     recentTurnNudges: { windowSize: 20, turns: 20, nudgeInjected: 35, nudgeFollowed: 0, nudgeSucceeded: 0, calls: 0 },
     runtimeStatus: { lastOutputDispatch: { maxOutputTokens: 2048, maxOutputTokensSource: 'legacy_persisted_2048', channel: 'tool' } },
-  })
-  assert.match(text, /Triggers: strategy=breakthrough · finalReview=off · proactive=off · stuckNudge=on/)
-  assert.match(text, /Note: strategy defaults to breakthrough \(manual consultation\)\. finalReview is off for this conversation/)
-  assert.match(text, /Recent 20 turns \(20 recorded\): reminders injected 35 · followed 0 · succeeded 0 · consult calls 0/)
-  assert.match(text, /Warning: route conflict — route="minimaxcode\/DeepSeek-Flash" is ignored/)
-  assert.match(text, /effective route is antigravity\/claude-opus-5-5/)
-  assert.match(text, /Output budget:/)
-  for (const cap of ['maxOutputTokens:', 'maxResponseBytes:', 'maxConversationBytes:', 'maxEvents:']) {
+  }, true, { verbose: true })
+  assert.match(text, /触发组合：strategy=breakthrough · finalReview=off · proactive=off · stuckNudge=on/)
+  assert.match(text, /注意：当前为疑难会诊模式且本对话未开启收尾复核/)
+  assert.match(text, /近 20 轮提醒（已记录 20 轮）：已注入 35 · 已跟随 0 · 成功 0 · 会诊调用 0/)
+  assert.match(text, /注意：旧字段 route="minimaxcode\/DeepSeek-Flash" 已忽略/)
+  assert.match(text, /当前生效模型为 antigravity\/claude-opus-5-5/)
+  assert.match(text, /输出与上下文预算：/)
+  for (const cap of ['maxOutputTokens：', 'maxResponseBytes：', 'maxConversationBytes：', 'maxEvents：']) {
     assert.ok(text.includes(`- ${cap}`), `status 必须列全预算字段，缺少 ${cap}\n${text}`)
   }
-  assert.match(text, /maxOutputTokens: configured=2048 \(explicit\); plugin sends maxTokens=2048; host effective value is reported after dispatch; legacy persisted cap — remove maxOutputTokens to let the host\/model default apply/)
+  assert.match(text, /maxOutputTokens：configured=2048（显式）；插件发送 maxTokens=2048；宿主实际值在派发后通过 hostMaxOut 上报；遗留持久化上限，请移除 maxOutputTokens 以改用宿主\/模型默认/)
   assert.doesNotMatch(text, /maxInputTokens/, '已移除的旧 maxInputTokens 不再出现在 status 输出')
-  assert.match(text, /maxResponseBytes: configured=default \(32768B\) \(local response text limit, unchanged and independent of provider maxTokens\)/)
-  assert.match(text, /maxConversationBytes: configured=120000B \(explicit hard cap\); dynamicTarget=up to 320000B/)
-  assert.match(text, /remove maxConversationBytes to enable adaptive up to 320KB/)
-  assert.match(text, /maxEvents: configured=2000 \(explicit legacy window; default=4000; binding=event_window; remove maxEvents to use the default 4000\)/)
+  assert.match(text, /maxResponseBytes：configured=default \(32768B\)（本地响应文本上限，独立于 provider maxTokens）/)
+  assert.match(text, /maxConversationBytes：configured=120000B（显式硬上限）；dynamicTarget=模型窗口已核验时最高 320000B/)
+  assert.match(text, /移除 maxConversationBytes 可启用最高 320KB 的自适应上限/)
+  assert.match(text, /maxEvents：configured=2000（显式旧事件窗口；默认=4000；约束=event_window；移除 maxEvents 可改用默认 4000）/)
 })
 
 test('status 展示当前显式配置与最近派发值差异，不再宣称模型硬顶或动态目标', () => {
@@ -127,7 +127,7 @@ test('status 展示当前显式配置与最近派发值差异，不再宣称模�
     maxOutputTokens: 16384,
     maxOutputTokensExplicit: true,
     runtimeStatus: { lastOutputDispatch: { maxOutputTokens: 8192, maxOutputTokensSource: 'explicit_config' } },
-  })
+  }, true, { verbose: true })
   assert.match(aligned, /maxOut=16384 \(plugin sends explicit maxTokens; explicit_config\)/)
   assert.match(aligned, /lastMaxOut=8192 \(explicit_config; last dispatch; current config sends 16384\)/)
   assert.doesNotMatch(aligned, /Warning: breakthrough/)
@@ -139,7 +139,7 @@ test('status 展示当前显式配置与最近派发值差异，不再宣称模�
     reasoningEffort: 'high',
     maxOutputTokens: 8192,
     maxOutputTokensExplicit: true,
-  })
+  }, true, { verbose: true })
   assert.match(capped, /maxOut=8192 \(plugin sends explicit maxTokens; explicit_config\)/)
   assert.doesNotMatch(capped, /hard cap|dynamic target|dynamicTarget/)
 })

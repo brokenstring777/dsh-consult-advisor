@@ -295,7 +295,7 @@ test('模型目录：压平清单与显示名', async () => {
 })
 
 test('模型目录：空目录时给出可读的一行', () => {
-  assert.deepEqual(renderCatalogLines([]), ['No advisor model catalog is available in this host.'])
+  assert.deepEqual(renderCatalogLines([]), ['当前宿主没有可用的顾问模型目录。'])
 })
 
 // ── 模型选择面板 ──────────────────────────────────────────────────────────

@@ -159,9 +159,9 @@ test('关闭态且未配置默认顾问模型时，/advisor ask 可显式点名�
     focus: '检查锁顺序是否可能死锁',
   })
   assert.equal(res.kind, 'success')
-  assert.match(res.text, /one-shot; conversation default advisor unchanged/)
+  assert.match(res.text, /^临时会诊 · openai\/o3-pro（思考：xhigh） · /)
   assert.match(res.text, /openai\/o3-pro/)
-  assert.match(res.text, /effort=xhigh/)
+  assert.match(res.text, /思考：xhigh/)
   assert.ok(res.text.includes(ADVICE))
   assert.equal(agent.injectCalls, 0, '绝不得调用 agent.inject()')
   assert.equal(h.calls.prepared.length, 1)
@@ -267,7 +267,7 @@ test('前置校验：缺 agent/sessionId、非顶层子代理、同主模型、�
   ]) {
     const res = await h.askOnce({ agent, provider: 'remote', model: 'strong', focus: 'check' })
     assert.equal(res.kind, 'error')
-    assert.match(res.text, /top-level/)
+    assert.match(res.text, /仅支持顶层对话/)
   }
 
   // 3) 同主模型拒绝（含大小写归一化）
@@ -339,7 +339,7 @@ test('安全管线：secretPolicy=block 拦 focus 与对话敏感凭据；redact
     focus: `请检查这个令牌 ${SYNTHETIC_SK_TOKEN}`,
   })
   assert.equal(resFocus.kind, 'error')
-  assert.match(resFocus.text, /blocked_content/)
+  assert.match(resFocus.text, /内容策略拦截/)
   assert.equal(hFocusSecret.calls.streamed.length, 0)
   assert.equal(hFocusSecret.calls.recorded.at(-1).status, 'blocked_content')
   assert.equal(hFocusSecret.calls.recorded.at(-1).dispatched, false)
@@ -356,7 +356,7 @@ test('安全管线：secretPolicy=block 拦 focus 与对话敏感凭据；redact
     focus: '看看哪里报错',
   })
   assert.equal(resConv.kind, 'error')
-  assert.match(resConv.text, /blocked_content/)
+  assert.match(resConv.text, /内容策略拦截/)
   assert.equal(hConvSecret.calls.streamed.length, 0)
 
   // 3) redactBeforeSend=true 脱敏路径/邮箱，secretPolicy=mask 原地打码
@@ -404,7 +404,7 @@ test('安全管线：secretPolicy=block 拦 focus 与对话敏感凭据；redact
   assert.equal(resImg.kind, 'success')
   const imgBlocks = hImgGate.calls.streamed[0].messages[0].content.filter(b => b.type === 'image')
   assert.equal(imgBlocks.length, 0, '图片闸门关闭时必须零图片外发')
-  assert.match(resImg.text, /images_missing/, '图片被闸门过滤时应如实提示覆盖缺口')
+  assert.match(resImg.text, /部分图片未送审/, '图片被闸门过滤时应如实提示覆盖缺口')
 })
 
 test('confirmBeforeSend=true：同意、改稿、拒绝三路径，以及确认期间修改安全设置触发 stale', async () => {
@@ -451,7 +451,7 @@ test('confirmBeforeSend=true：同意、改稿、拒绝三路径，以及确认�
   })
   const editBlocked = await hEditBlocked.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: '安全改稿测试' })
   assert.equal(editBlocked.kind, 'error')
-  assert.match(editBlocked.text, /blocked_content/)
+  assert.match(editBlocked.text, /内容策略拦截/)
   assert.equal(hEditBlocked.calls.streamed.length, 0)
 
   // 3) 拒绝发送（零派发，不污染 autoChannelDeclined 与 turnKey）
@@ -459,7 +459,8 @@ test('confirmBeforeSend=true：同意、改稿、拒绝三路径，以及确认�
   const declineAgent = makeAgent()
   const declined = await hDecline.askOnce({ agent: declineAgent, provider: 'remote', model: 'strong', focus: '拒绝测试' })
   assert.equal(declined.kind, 'error')
-  assert.match(declined.text, /not_confirmed/)
+  assert.match(declined.text, /未获确认，未发送任何内容/)
+  assert.match(declined.text, /code=not_selected/)
   assert.equal(hDecline.calls.streamed.length, 0)
   assert.equal(hDecline.runtime.autoChannelDeclined(declineAgent.session), false, '拒绝一次性 ask 不得静默关闭自动通道')
   assert.equal(hDecline.runtime.promptCountOf(`${declineAgent.session.id}#1`), 0, '不消耗普通工具的 turnKey 计数')
@@ -474,7 +475,7 @@ test('confirmBeforeSend=true：同意、改稿、拒绝三路径，以及确认�
   })
   const staleRes = await hStale.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: '检查改配置作废' })
   assert.equal(staleRes.kind, 'error')
-  assert.match(staleRes.text, /stale/)
+  assert.match(staleRes.text, /确认或等待期间会话\/安全设置已变化/)
   assert.match(staleRes.text, /dispatch_scope_changed/)
   assert.equal(hStale.calls.streamed.length, 0, '确认期间改安全设置必须零派发')
 })
@@ -486,7 +487,7 @@ test('并发满拒绝、预算超限拦截、预占句柄在成功与异常路�
   const busyRes = await hBusy.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'busy check' })
   hBusy.runtime.endRequest(held)
   assert.equal(busyRes.kind, 'error')
-  assert.match(busyRes.text, /busy/)
+  assert.match(busyRes.text, /并发已满/)
   assert.equal(hBusy.calls.streamed.length, 0)
   assert.equal(hBusy.runtime.activeRequestStats('sess-ask-1').length, 0)
 
@@ -553,7 +554,7 @@ test('流式等待期间收到新人工输入取消或超时：零送达、照�
 
   const cancelRes = await hCancel.askOnce({ agent, provider: 'remote', model: 'strong', focus: '中途取消测试' })
   assert.equal(cancelRes.kind, 'error')
-  assert.match(cancelRes.text, /cancelled/)
+  assert.match(cancelRes.text, /请求已取消/)
   assert.ok(!cancelRes.text.includes('halfway advice'), '取消后必须零送达')
   assert.equal(hCancel.runtime.inFlight, 0)
   assert.equal(hCancel.runtime.statsOf('sess-cancel').totalTokens, 100, '已派发用量照记')
@@ -571,7 +572,7 @@ test('流式等待期间收到新人工输入取消或超时：零送达、照�
   })
   const sigRes = await hSig.askOnce({ agent: makeAgent(), signal: ac.signal, provider: 'remote', model: 'strong', focus: 'abort test' })
   assert.equal(sigRes.kind, 'error')
-  assert.match(sigRes.text, /cancelled/)
+  assert.match(sigRes.text, /请求已取消|顾问调用已取消/)
   assert.ok(!sigRes.text.includes('ignored text'))
   assert.equal(hSig.runtime.inFlight, 0)
 
@@ -595,8 +596,8 @@ test('结果呈现：NO_CONCERNS 如实显示、残缺/截断完整标注、空�
   const hNc = makeHarness({ advisorOutput: 'NO_CONCERNS' })
   const ncRes = await hNc.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'review this' })
   assert.equal(ncRes.kind, 'success')
-  assert.match(ncRes.text, /NO_CONCERNS/)
-  assert.match(ncRes.text, /no substantive concerns/)
+  assert.match(ncRes.text, /无明显问题（顾问未发现必改项）。/)
+  assert.doesNotMatch(ncRes.text, /Coverage: complete/)
   assert.equal(hNc.calls.recorded.at(-1).outcome, 'no_concerns')
 
   // 2) 空输出（带思考链消耗 token 提示）
@@ -620,8 +621,8 @@ test('结果呈现：NO_CONCERNS 如实显示、残缺/截断完整标注、空�
   })
   const truncRes = await hTrunc.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'trunc test' })
   assert.equal(truncRes.kind, 'success')
-  assert.match(truncRes.text, /Partial review:.*max_tokens/)
-  assert.match(truncRes.text, /Output truncated:/)
+  assert.match(truncRes.text, /提示：本次为不完整审阅（输出被截断：/)
+  assert.match(truncRes.text, /不代表全面通过/)
   assert.ok(truncRes.text.includes('Partial finding before token limit...'))
 
   // 4) 本地 maxResponseBytes 裁剪
@@ -631,8 +632,8 @@ test('结果呈现：NO_CONCERNS 如实显示、残缺/截断完整标注、空�
   })
   const clipRes = await hLocalClip.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'clip test' })
   assert.equal(clipRes.kind, 'success')
-  assert.match(clipRes.text, /local_clip/)
-  assert.match(clipRes.text, /Output truncated:/)
+  assert.match(clipRes.text, /提示：本次为不完整审阅（输出被截断：响应本地裁剪/)
+  assert.match(clipRes.text, /不代表全面通过/)
 
   // 5) 顾问违规发射工具调用 -> invalid_output 错误
   const hToolEmit = makeHarness({
@@ -653,7 +654,7 @@ test('结果呈现：NO_CONCERNS 如实显示、残缺/截断完整标注、空�
   })
   const partialRes = await hStreamPartial.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'stream drop test' })
   assert.equal(partialRes.kind, 'success')
-  assert.match(partialRes.text, /Partial review:.*stream_failed/)
+  assert.match(partialRes.text, /提示：本次为不完整审阅（输出流中断）/)
   assert.ok(partialRes.text.includes('Partial advice before stream drop.'))
   assert.equal(hStreamPartial.runtime.inFlight, 0)
 })
@@ -734,7 +735,7 @@ test('插件集成：通过 apply() 注册的 /advisor ask 端到端可用，零
   try {
     const cmd = registeredCommands.find(c => c.name === 'advisor')
     assert.ok(cmd, '/advisor 命令应已注册')
-    assert.match(cmd.input.hint, /ask <provider>\/<model> \[--effort <level>\] <focus>/)
+    assert.match(cmd.input.hint, /ask/)
 
     const agent = makeAgent({ sessionId: 'sess-e2e', mainModel: { provider: 'local', model: 'fast' } })
     const emitSession = ev => {
@@ -769,8 +770,8 @@ test('插件集成：通过 apply() 注册的 /advisor ask 端到端可用，零
     // /advisor status 仍显示本对话关闭且未配置默认顾问
     const status = await cmd.handler({ agent, rawInput: ' status' })
     assert.equal(status.kind, 'success')
-    assert.match(status.text, /Advisor: off for this conversation/)
-    assert.match(status.text, /No advisor model is configured for this conversation/)
+    assert.match(status.text, /顾问：已关闭（本对话）· 未选择模型/)
+    assert.match(status.text, /提示：发送 \/advisor <provider>\/<model> 选模型/)
   } finally {
     dispose()
   }
@@ -843,7 +844,8 @@ test('C3 诊断衔接：429 带 Retry-After 时错误文案透出退避秒数并
     const res = await h.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'rate limited' })
     assert.equal(res.kind, 'error')
     assert.match(res.text, /建议约 18 秒后重试或切换顾问路由/)
-    assert.match(res.text, /rate_limited/)
+    assert.match(res.text, /顾问服务限流或配额用尽/)
+    assert.doesNotMatch(res.text, /\[status=.*reason=/)
 
     const diag = readFileSync(diagFile, 'utf8')
     assert.match(diag, /route_failure/)
@@ -866,7 +868,8 @@ test('C3 文案收紧：partial && NO_CONCERNS 标注仅限残缺范围，不冒
   })
   const res = await h.askOnce({ agent: makeAgent(), provider: 'remote', model: 'strong', focus: 'partial no concerns' })
   assert.equal(res.kind, 'success')
-  assert.match(res.text, /Partial review:.*max_tokens/)
-  assert.match(res.text, /NO_CONCERNS \(within partial scope; not a full clearance\)\./)
-  assert.doesNotMatch(res.text, /NO_CONCERNS \(advisor reported no substantive concerns\)\./)
+  assert.match(res.text, /提示：本次为不完整审阅（输出被截断：/)
+  assert.match(res.text, /无明显问题（顾问未发现必改项，仅限已送审范围）。/)
+  assert.doesNotMatch(res.text, /无明显问题（顾问未发现必改项）。/)
+  assert.doesNotMatch(res.text, /Coverage: complete/)
 })

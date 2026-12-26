@@ -399,8 +399,8 @@ test('/advisor ask：含 [NEED_EVIDENCE] 回显结构化列表且不误标 NO_CO
   assert.ok(sentInput.messages[0].content[0].text.includes(EVIDENCE_REQUEST_HINT))
   assert.ok(res.text.includes('Likely deadlock if lock B is acquired inside callback.'))
   assert.ok(!res.text.includes('[NEED_EVIDENCE]'))
-  assert.ok(res.text.includes('Requested read-only evidence (optional):'))
-  assert.ok(res.text.includes('1. src/locks.js — why: check lock acquisition order — check: rg -n "acquire" src/locks.js'))
+  assert.ok(res.text.includes('建议补充的只读证据（可选）：'))
+  assert.ok(res.text.includes('1. src/locks.js — 原因：check lock acquisition order — 核查：rg -n "acquire" src/locks.js'))
   assert.ok(!res.text.includes('NO_CONCERNS'))
 
   // 纯追问无正文时同样不误标 NO_CONCERNS
@@ -416,8 +416,8 @@ test('/advisor ask：含 [NEED_EVIDENCE] 回显结构化列表且不误标 NO_CO
   })
   assert.equal(pureRes.kind, 'success')
   assert.ok(!pureRes.text.includes('NO_CONCERNS'))
-  assert.ok(pureRes.text.includes('Requested read-only evidence (optional):'))
-  assert.ok(pureRes.text.includes('1. logs/crash.log — why: need stack trace'))
+  assert.ok(pureRes.text.includes('建议补充的只读证据（可选）：'))
+  assert.ok(pureRes.text.includes('1. logs/crash.log — 原因：need stack trace'))
 
   // summary 档不注入 EVIDENCE_REQUEST_HINT
   const summary = makeAskHarness({
