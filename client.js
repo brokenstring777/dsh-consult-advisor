@@ -28,15 +28,15 @@ window.__ModuleLoader__.load({
         strategy: '协作模式',
         strategyMinimax: '节点把关',
         strategyMinimaxShort: '把关',
-        strategyMinimaxHint: '关键节点复核',
+        strategyMinimaxHint: '关键节点把关，均衡介入',
         strategyBreakthrough: '疑难会诊',
         strategyBreakthroughShort: '会诊',
-        strategyBreakthroughHint: '遇难题请顾问',
+        strategyBreakthroughHint: '仅遇难题求助，不拖慢普通回复',
         strategyProactive: '定时巡检',
         strategyProactiveShort: '巡检',
-        strategyProactiveHint: '定时巡查',
+        strategyProactiveHint: '按步定时巡查，介入更频',
         finalReview: '收尾复核',
-        finalReviewHint: '回合收尾时由运行时请顾问复核一次（初答可能已显示）；有建议就让主模型补充或改写回复。顾问判断无必改硬伤时保持沉默。',
+        finalReviewHint: '回合收尾时由运行时请顾问复核一次（初答可能已显示），会额外等待约 20–60 秒；有建议就让主模型补充或改写回复，无硬伤时静默。',
         finalReviewOn: '已开启',
         finalReviewOff: '已关闭',
         reviewRowTitle: '顾问审阅建议',
@@ -145,6 +145,31 @@ window.__ModuleLoader__.load({
         liveUsageSessionCount: '本对话已调用 {n} 次',
         liveUsageSessionLimit: '本对话 {used}/{max} 次',
         liveUsageDayLimit: '今日 {used}/{max} 次',
+        auditShortcutLabel: '独立复核',
+        auditHint: '仅作用于下一条消息收尾，发送前强制确认预览',
+        auditNeedEnable: '需先选好模型并开启本对话顾问',
+        auditBusyHint: '当前轮已进入复核或待回应，暂不能修改',
+        auditStatusPending: '已标记 · {template}',
+        auditStatusRunning: '本轮执行中',
+        auditStatusAwaiting: '待主模型回应',
+        auditStatusOff: '未标记',
+        auditTemplateGeneral: '通用',
+        auditTemplateSecurity: '安全',
+        auditTemplateArchitecture: '架构',
+        auditTemplateRelease: '发布',
+        auditDescGeneral: '通用复查，不限定领域',
+        auditDescSecurity: '鉴权、注入与密钥泄露',
+        auditDescArchitecture: '边界、状态与兼容性',
+        auditDescRelease: '版本、回滚与发布门禁',
+        auditCancel: '取消独立复核标记',
+        auditMarkedNotice: '已标记独立复核 · {template}',
+        auditCancelledNotice: '已取消独立复核标记',
+        askOnceLabel: '临时问一次',
+        askOnceHint: '填入命令，不自动发送',
+        askNeedModel: '先选好顾问模型',
+        askInserted: '已填入输入框，补充问题后发送',
+        askCopied: '已复制命令，粘贴到输入框补充问题',
+        askManualHint: '请手动复制下面的命令，粘贴到输入框补充问题',
       },
       en: {
         nav: 'Advisor',
@@ -161,15 +186,15 @@ window.__ModuleLoader__.load({
         strategy: 'Collaboration mode',
         strategyMinimax: 'Checkpoint Review',
         strategyMinimaxShort: 'Review',
-        strategyMinimaxHint: 'Key checkpoints',
+        strategyMinimaxHint: 'Checks key milestones with balanced pacing',
         strategyBreakthrough: 'Hard-Case Consult',
         strategyBreakthroughShort: 'Consult',
-        strategyBreakthroughHint: 'Hard problems',
+        strategyBreakthroughHint: 'Only when stuck; no delay on normal replies',
         strategyProactive: 'Periodic Patrol',
         strategyProactiveShort: 'Patrol',
-        strategyProactiveHint: 'Periodic checks',
+        strategyProactiveHint: 'Patrols on step intervals; more frequent',
         finalReview: 'Turn-end review',
-        finalReviewHint: 'At turn end (initial reply may already be visible) the runtime asks the advisor once; if there is advice the main model follows up or rewrites its reply. The advisor stays silent when there is nothing to fix.',
+        finalReviewHint: 'At turn end (the initial reply may already be visible) the runtime asks the advisor once, adding roughly 20–60s of wait; if there is advice the main model follows up or rewrites its reply, and stays silent when there is nothing to fix.',
         finalReviewOn: 'On',
         finalReviewOff: 'Off',
         reviewRowTitle: 'Advisor review',
@@ -278,6 +303,31 @@ window.__ModuleLoader__.load({
         liveUsageSessionCount: '{n} calls in this chat',
         liveUsageSessionLimit: 'This chat {used}/{max}',
         liveUsageDayLimit: 'Today {used}/{max}',
+        auditShortcutLabel: 'Independent audit',
+        auditHint: 'Applies only to the end of your next message; a confirmation preview is always required before sending.',
+        auditNeedEnable: 'Pick a model and enable the advisor for this chat first',
+        auditBusyHint: 'This turn is already under audit or awaiting a reply; changes are unavailable',
+        auditStatusPending: 'Armed · {template}',
+        auditStatusRunning: 'Running',
+        auditStatusAwaiting: 'Awaiting reply',
+        auditStatusOff: 'Off',
+        auditTemplateGeneral: 'General',
+        auditTemplateSecurity: 'Security',
+        auditTemplateArchitecture: 'Architecture',
+        auditTemplateRelease: 'Release',
+        auditDescGeneral: 'General review, no domain focus',
+        auditDescSecurity: 'Auth, injection, and secret leaks',
+        auditDescArchitecture: 'Boundaries, state, and compatibility',
+        auditDescRelease: 'Versioning, rollback, and release gates',
+        auditCancel: 'Cancel independent audit mark',
+        auditMarkedNotice: 'Independent audit marked · {template}',
+        auditCancelledNotice: 'Independent audit mark cancelled',
+        askOnceLabel: 'Ask once',
+        askOnceHint: 'Fills the command, never sends',
+        askNeedModel: 'Pick an advisor model first',
+        askInserted: 'Inserted into the input box — add your question and send',
+        askCopied: 'Command copied — paste it into the input box and add your question',
+        askManualHint: 'Copy the command below into the input box and add your question',
       },
     }
 
@@ -428,6 +478,12 @@ window.__ModuleLoader__.load({
       '.ca-subList[data-menu="strategy"] .ca-menuOption{padding:7px 8px}',
       '.ca-menuOptionName{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:18px;font-weight:400;color:inherit}',
       '.ca-menuOptionDesc{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;line-height:15px;font-weight:400;color:var(--dsw-alias-label-tertiary,#6D6B64)}',
+      '.ca-menuOption.ca-selected{background-color:var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.1))}',
+      'body[data-ds-dark-theme] .ca-menuOption.ca-selected{background-color:rgba(76,120,255,.18)}',
+      '.ca-menuOption.ca-selected:disabled{background-color:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.08))}',
+      '.ca-auditList .ca-menuOption{padding:7px 8px}',
+      '.ca-auditList .ca-menuOptionDesc{white-space:normal;overflow:visible;text-overflow:clip;line-height:16px}',
+      '.ca-auditCancel{width:calc(100% - 8px);margin:6px 4px 2px;flex:none}',
       '.ca-menuOptionCheck{flex:0 0 14px;display:grid;place-items:center;color:var(--dsw-alias-label-primary,#141413)}',
       '.ca-menuOptionCheck svg{width:14px;height:14px;display:block}',
       '.ca-popSingle .ca-capsuleNotice{margin:2px 4px 4px;padding:6px 8px;border-radius:var(--dsw-radius-md,8px);font-size:11.5px;line-height:16px}',
@@ -441,6 +497,8 @@ window.__ModuleLoader__.load({
       '.ca-liveBarRoute{color:var(--dsw-alias-label-tertiary,#6D6B64)}',
       '.ca-liveBarTime{flex:none;color:var(--dsw-alias-label-secondary,#3D3D3A);font-variant-numeric:tabular-nums}',
       '.ca-sessionUsage{margin:2px 8px 4px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}',
+      '.ca-askDraft{margin:2px 4px 4px;padding:6px 8px;border-radius:var(--dsw-radius-md,8px);border:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.28));background-color:var(--dsw-alias-bg-module-platform,rgba(20,20,19,.045));color:var(--dsw-alias-label-primary,#141413);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:17px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:all;user-select:all;cursor:text}',
+      'body[data-ds-dark-theme] .ca-askDraft{border-color:rgba(255,255,255,.2);background-color:rgba(255,255,255,.08);color:#f3f1ea}',
       '.ca-popCell:focus-visible,.ca-menuBackBtn:focus-visible,.ca-menuOption:focus-visible,.ca-menuItem:focus-visible,.ca-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:-1px}',
       '.ca-catalogStatus{padding:6px 8px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:12px;line-height:18px;white-space:normal}',
       // 开关：对齐 DSH 原生 .PoE2lq_switch（36×20，2px 内边距，16×16 滑块）。
@@ -683,7 +741,7 @@ window.__ModuleLoader__.load({
      * 仅使用 GET + no-store；不发送任何会话正文。404/401/403 或网络异常视为
      * 宿主未提供该只读端点（停止轮询），429 交由调用方退避重试。
      * @param {string} sessionId 当前会话 id。
-     * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
+     * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, audit?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
      */
     function fetchSessionStats(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') {
@@ -710,6 +768,7 @@ window.__ModuleLoader__.load({
               ok: true,
               session: data.session === undefined || data.session === null ? null : data.session,
               global: data.global === undefined || data.global === null ? null : data.global,
+              audit: data.audit && typeof data.audit === 'object' ? data.audit : null,
             }
           }
           return { ok: false, unsupported: true }
@@ -960,6 +1019,25 @@ window.__ModuleLoader__.load({
     var REASONING_EFFORT_DESCENT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'off']
     // 模型未声明具体档位时的默认降档阶梯。
     var REASONING_EFFORT_DEFAULT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low']
+
+    // `/advisor ask` 草稿允许写入 `--effort` 的合法枚举值（与后端 REASONING_EFFORT_LEVELS 同口径）。
+    var ASK_DRAFT_EFFORT_LEVELS = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true }
+
+    /**
+     * 构造 `/advisor ask` 命令草稿（只用于填入输入框或复制，绝不自动提交）。
+     * @param {unknown} provider 临时顾问 provider。
+     * @param {unknown} model 临时顾问 model。
+     * @param {unknown} effort 思考深度；仅合法枚举值会写入 `--effort`。
+     * @returns {string} 命令草稿；provider 或 model 任一为空时返回空串。
+     */
+    function buildAdvisorAskDraft(provider, model, effort) {
+      var p = typeof provider === 'string' ? provider.trim() : ''
+      var m = typeof model === 'string' ? model.trim() : ''
+      if (p === '' || m === '') return ''
+      var rawEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+      var level = rawEffort !== '' && ASK_DRAFT_EFFORT_LEVELS[rawEffort] === true ? rawEffort : ''
+      return '/advisor ask ' + p + '/' + m + (level !== '' ? ' --effort ' + level : '') + ' '
+    }
 
     /**
      * 归一化模型声明的推理强度列表：去空白、转小写、过滤非法档位并去重。
@@ -1640,14 +1718,24 @@ window.__ModuleLoader__.load({
         var probeStateHook = useState({ status: 'idle' })
         var probeState = probeStateHook[0]
         var setProbeState = probeStateHook[1]
-        var statsStateHook = useState({ sessionId: '', session: null, global: null })
+        var statsStateHook = useState({ sessionId: '', session: null, global: null, audit: null })
         var statsState = statsStateHook[0]
         var setStatsState = statsStateHook[1]
+        var auditNoticeState = useState('')
+        var auditNotice = auditNoticeState[0]
+        var setAuditNotice = auditNoticeState[1]
+        var askUiState = useState({ text: '', draft: '' })
+        var askUi = askUiState[0]
+        var setAskUi = askUiState[1]
+        var statsRefreshState = useState(0)
+        var statsRefreshKey = statsRefreshState[0]
+        var setStatsRefreshKey = statsRefreshState[1]
 
         var wrapRef = useRef(null)
         var triggerRef = useRef(null)
         var popRef = useRef(null)
         var probeSeqRef = useRef(0)
+        var askSeqRef = useRef(0)
         var livePollMetaRef = useRef({ sessionId: '', unsupported: false, rateLimited: false })
         var controllerActionsRef = useRef(null)
         var latestEffortContextRef = useRef({ effort: '', declaredEfforts: [] })
@@ -1708,6 +1796,12 @@ window.__ModuleLoader__.load({
           }
         }, [open])
 
+        // 切换会话、模型/思考深度或关闭弹窗时复位「临时问一次」的行内提示与手动命令条。
+        useEffect(function () {
+          askSeqRef.current += 1
+          setAskUi({ text: '', draft: '' })
+        }, [sessionId, provider, model, effort, open])
+
         useEffect(function () {
           if (!remoteReady) return
           if (catalog.status === 'ready' && catalog.groups.length > 0) return
@@ -1727,7 +1821,7 @@ window.__ModuleLoader__.load({
           livePollMetaRef.current = { sessionId: sessionId, unsupported: false, rateLimited: false }
           setStatsState(function (prev) {
             if (!prev || prev.sessionId === sessionId) return prev
-            return { sessionId: sessionId, session: null, global: null }
+            return { sessionId: sessionId, session: null, global: null, audit: null }
           })
         }, [sessionId])
 
@@ -1744,6 +1838,7 @@ window.__ModuleLoader__.load({
                 sessionId: prev.sessionId,
                 session: Object.assign({}, prev.session, { activeRequests: [] }),
                 global: prev.global,
+                audit: prev.audit !== undefined ? prev.audit : null,
               }
             })
             return
@@ -1792,7 +1887,8 @@ window.__ModuleLoader__.load({
                 meta.rateLimited = false
                 var nextSession = result.session !== null && typeof result.session === 'object' ? result.session : null
                 var nextGlobal = result.global !== null && typeof result.global === 'object' ? result.global : null
-                setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal })
+                var nextAudit = result.audit !== null && typeof result.audit === 'object' ? result.audit : null
+                setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal, audit: nextAudit })
                 if (meta.unsupported || isHidden()) return
                 var activeCount = nextSession && Array.isArray(nextSession.activeRequests) ? nextSession.activeRequests.length : 0
                 var delay = activeCount > 0 ? 1500 : (enabled === true ? 3000 : 0)
@@ -1806,13 +1902,13 @@ window.__ModuleLoader__.load({
               }
               meta.unsupported = true
               clearTimer()
-              setStatsState({ sessionId: sessionId, session: null, global: null })
+              setStatsState({ sessionId: sessionId, session: null, global: null, audit: null })
             }, function () {
               inFlight = false
               if (!alive || meta.sessionId !== sessionId) return
               meta.unsupported = true
               clearTimer()
-              setStatsState({ sessionId: sessionId, session: null, global: null })
+              setStatsState({ sessionId: sessionId, session: null, global: null, audit: null })
             })
           }
           var onVisibilityChange = function () {
@@ -1837,7 +1933,7 @@ window.__ModuleLoader__.load({
               doc.removeEventListener('visibilitychange', onVisibilityChange)
             }
           }
-        }, [sessionId, isSubagent, open, enabled, sameModelConflict])
+        }, [sessionId, isSubagent, open, enabled, sameModelConflict, statsRefreshKey])
 
         useEffect(function () {
           if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
@@ -1925,6 +2021,32 @@ window.__ModuleLoader__.load({
         var strategyShort = strategy === 'proactive' ? t.strategyProactiveShort : (strategy === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
         var isZh = t.nav === '顾问'
         var currentStats = statsState && statsState.sessionId === sessionId ? statsState : null
+        var currentAudit = currentStats && currentStats.audit && typeof currentStats.audit === 'object' ? currentStats.audit : null
+        var auditStateName = currentAudit && typeof currentAudit.state === 'string' && currentAudit.state !== '' ? currentAudit.state : 'none'
+        var auditTemplateId = currentAudit && typeof currentAudit.template === 'string' && currentAudit.template !== '' ? currentAudit.template : 'general'
+        var auditTemplateOptions = [
+          { id: 'general', name: t.auditTemplateGeneral, description: t.auditDescGeneral },
+          { id: 'security', name: t.auditTemplateSecurity, description: t.auditDescSecurity },
+          { id: 'architecture', name: t.auditTemplateArchitecture, description: t.auditDescArchitecture },
+          { id: 'release', name: t.auditTemplateRelease, description: t.auditDescRelease },
+        ]
+        var auditTemplateName = t.auditTemplateGeneral
+        for (var auditTemplateIndex = 0; auditTemplateIndex < auditTemplateOptions.length; auditTemplateIndex += 1) {
+          if (auditTemplateOptions[auditTemplateIndex].id === auditTemplateId) auditTemplateName = auditTemplateOptions[auditTemplateIndex].name
+        }
+        var auditStatusText = auditStateName === 'pending'
+          ? t.auditStatusPending.replace('{template}', auditTemplateName)
+          : (auditStateName === 'armed' || auditStateName === 'in_flight'
+            ? t.auditStatusRunning
+            : (auditStateName === 'delivered' ? t.auditStatusAwaiting : t.auditStatusOff))
+        var auditLockedBySession = auditStateName === 'armed' || auditStateName === 'in_flight' || auditStateName === 'delivered'
+        var auditDisabled = controlsDisabled || !enabled || !hasModel || auditLockedBySession
+        var auditTemplateNameFor = function (id) {
+          for (var idx = 0; idx < auditTemplateOptions.length; idx += 1) {
+            if (auditTemplateOptions[idx].id === id) return auditTemplateOptions[idx].name
+          }
+          return t.auditTemplateGeneral
+        }
         var liveSession = currentStats && currentStats.session && typeof currentStats.session === 'object' ? currentStats.session : null
         var liveActiveRequests = liveSession && Array.isArray(liveSession.activeRequests)
           ? liveSession.activeRequests
@@ -2093,6 +2215,93 @@ window.__ModuleLoader__.load({
             setProbeState({ status: 'error', result: { ok: false, status: 'unavailable', reason: 'probe_request_failed' } })
           })
         }
+        var applyLocalAudit = function (nextAudit) {
+          setStatsState(function (prev) {
+            var base = prev && prev.sessionId === sessionId ? prev : null
+            return {
+              sessionId: sessionId,
+              session: base && base.session ? base.session : null,
+              global: base && base.global ? base.global : null,
+              audit: nextAudit,
+            }
+          })
+          setStatsRefreshKey(function (n) { return n + 1 })
+        }
+        var chooseAuditTemplate = function (nextTemplate) {
+          if (auditDisabled) return
+          setAuditNotice('')
+          runCommand('/advisor audit ' + nextTemplate, function (result) {
+            if (!result || result.ok !== true) return
+            applyLocalAudit({ state: 'pending', template: nextTemplate })
+            setAuditNotice(t.auditMarkedNotice.replace('{template}', auditTemplateNameFor(nextTemplate)))
+          })
+        }
+        var cancelAudit = function () {
+          if (controlsDisabled || !enabled || !hasModel || auditLockedBySession || auditStateName !== 'pending') return
+          setAuditNotice('')
+          runCommand('/advisor audit off', function (result) {
+            if (!result || result.ok !== true) return
+            applyLocalAudit({ state: 'none', template: 'general' })
+            setAuditNotice(t.auditCancelledNotice)
+          })
+        }
+        var copyAskCommand = function () {
+          if (!hasModel) {
+            setAskUi({ text: t.askNeedModel, draft: '' })
+            return
+          }
+          var draft = buildAdvisorAskDraft(provider, model, effort)
+          if (draft === '') return
+          var seq = askSeqRef.current + 1
+          askSeqRef.current = seq
+          setAskUi({ text: '', draft: '' })
+          var inputActions = props && props.inputActions ? props.inputActions : null
+          var inserted = false
+          if (inputActions !== null && typeof inputActions === 'object') {
+            var insertMethods = ['insertText', 'setText', 'insertQuote']
+            for (var methodIndex = 0; methodIndex < insertMethods.length; methodIndex += 1) {
+              var method = inputActions[insertMethods[methodIndex]]
+              if (typeof method !== 'function') continue
+              try {
+                if (method.call(inputActions, draft) === true) {
+                  inserted = true
+                  break
+                }
+              } catch (_error) {}
+            }
+          }
+          if (inserted) {
+            if (askSeqRef.current === seq) setAskUi({ text: t.askInserted, draft: '' })
+            return
+          }
+          var clipboard = null
+          try {
+            clipboard = typeof navigator !== 'undefined' && navigator !== null ? navigator.clipboard : null
+          } catch (_error) {
+            clipboard = null
+          }
+          if (clipboard !== null && typeof clipboard === 'object' && typeof clipboard.writeText === 'function') {
+            var pending
+            try {
+              pending = Promise.resolve(clipboard.writeText(draft))
+            } catch (_error) {
+              pending = Promise.reject(_error)
+            }
+            pending.then(function (written) {
+              if (askSeqRef.current !== seq) return
+              if (written === false) {
+                setAskUi({ text: '', draft: draft })
+                return
+              }
+              setAskUi({ text: t.askCopied, draft: '' })
+            }, function () {
+              if (askSeqRef.current !== seq) return
+              setAskUi({ text: '', draft: draft })
+            })
+            return
+          }
+          setAskUi({ text: '', draft: draft })
+        }
         var probeValueText = probeState.status === 'loading'
           ? t.probeTesting
           : (probeState.status === 'ok' ? formatDurationMs(probeState.durationMs) : t.probeIdle)
@@ -2214,6 +2423,51 @@ window.__ModuleLoader__.load({
             ? t.probeOk.replace('{ms}', formatDurationMs(probeState.durationMs))
             : formatProbeFailureText(t, probeState.result)))
         }
+        if (value.auditPolicy !== 'off') {
+          homeChildren.push(h('button', {
+            key: 'auditRow',
+            type: 'button',
+            role: 'menuitem',
+            className: 'ca-popCell',
+            'data-action': 'pick-audit',
+            'data-audit-state': auditStateName,
+            'aria-label': t.auditShortcutLabel + ': ' + auditStatusText,
+            title: t.auditHint,
+            onClick: function () {
+              setAuditNotice('')
+              setPane('audit')
+            },
+          },
+          h('span', { className: 'ca-popCellLabel' }, t.auditShortcutLabel),
+          h('span', { className: 'ca-popCellValue', 'data-audit-value': auditStateName }, auditStatusText),
+          renderChevronRight()))
+        }
+        homeChildren.push(h('button', {
+          key: 'askRow',
+          type: 'button',
+          className: 'ca-popCell',
+          'data-action': 'copy-ask-command',
+          'aria-label': t.askOnceLabel + (hasModel ? '' : ': ' + t.askNeedModel),
+          title: hasModel ? t.askOnceHint : t.askNeedModel,
+          disabled: !hasModel,
+          onClick: copyAskCommand,
+        },
+        h('span', { className: 'ca-popCellLabel' }, t.askOnceLabel),
+        h('span', { className: 'ca-popCellValue' }, hasModel ? t.askOnceHint : t.askNeedModel)))
+        if (askUi.text !== '') {
+          homeChildren.push(h('div', { key: 'askNotice', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-ask-notice': 'true' }, askUi.text))
+        }
+        if (askUi.draft !== '') {
+          homeChildren.push(h('div', { key: 'askManualHint', className: 'ca-capsuleNotice ca-hint' }, t.askManualHint))
+          homeChildren.push(h('div', {
+            key: 'askDraft',
+            className: 'ca-askDraft',
+            'data-advisor-ask-draft': 'true',
+            role: 'textbox',
+            'aria-readonly': 'true',
+            tabIndex: 0,
+          }, askUi.draft))
+        }
         if (hint !== '') {
           homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
         }
@@ -2321,13 +2575,61 @@ window.__ModuleLoader__.load({
           })),
         ]
 
+        var auditPaneChildren = [renderSubHeader(t.auditShortcutLabel)]
+        auditPaneChildren.push(h('div', { key: 'auditHint', className: 'ca-capsuleNotice ca-hint', 'data-audit-hint': 'true' }, t.auditHint))
+        if (auditNotice !== '') {
+          auditPaneChildren.push(h('div', { key: 'auditNotice', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-audit-notice': 'true' }, auditNotice))
+        }
+        if (!enabled || !hasModel) {
+          auditPaneChildren.push(h('div', { key: 'auditNeedEnable', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-audit-disabled-reason': 'need-enable' }, t.auditNeedEnable))
+        } else if (auditLockedBySession) {
+          auditPaneChildren.push(h('div', { key: 'auditBusy', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-audit-disabled-reason': 'turn-active' }, t.auditBusyHint))
+        }
+        auditPaneChildren.push(h('div', {
+          key: 'auditList',
+          className: 'ca-subList ca-auditList',
+          role: 'menu',
+          'data-menu': 'audit',
+          'aria-label': t.auditShortcutLabel,
+        }, auditTemplateOptions.map(function (option) {
+          var active = auditStateName === 'pending' && auditTemplateId === option.id
+          return h('button', {
+            key: 'audit-' + option.id,
+            type: 'button',
+            className: 'ca-menuOption' + (active ? ' ca-selected' : ''),
+            role: 'menuitemradio',
+            'aria-checked': active,
+            'data-audit-template': option.id,
+            'data-selected': active ? 'true' : 'false',
+            'data-active': active ? 'true' : 'false',
+            disabled: auditDisabled,
+            onClick: function () { chooseAuditTemplate(option.id) },
+          },
+          h('span', { className: 'ca-menuOptionCopy' },
+            h('span', { className: 'ca-menuOptionName' }, option.name),
+            h('span', { className: 'ca-menuOptionDesc' }, option.description)),
+          h('span', { className: 'ca-menuOptionCheck', 'aria-hidden': 'true' }, active ? renderCheckIcon() : null))
+        })))
+        if (auditStateName === 'pending' || auditLockedBySession) {
+          auditPaneChildren.push(h('button', {
+            key: 'cancelAudit',
+            type: 'button',
+            className: 'ca-btn ca-auditCancel',
+            'data-action': 'cancel-audit',
+            disabled: controlsDisabled || !enabled || !hasModel || auditStateName !== 'pending',
+            onClick: cancelAudit,
+          }, t.auditCancel))
+        }
+
         var popupChildren = pane === 'model'
           ? modelPaneChildren
           : (pane === 'effort'
             ? effortPaneChildren
             : (pane === 'strategy'
               ? strategyPaneChildren
-              : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)]))
+              : (pane === 'audit'
+                ? auditPaneChildren
+                : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)])))
         if (failed) {
           popupChildren = popupChildren.concat([h('div', {
             key: 'commandFailed',
@@ -3748,6 +4050,7 @@ window.__ModuleLoader__.load({
       loadCatalogFromRemote: loadCatalogFromRemote,
       resolveCatalogNamespace: resolveCatalogNamespace,
       nextLowerReasoningEffort: nextLowerReasoningEffort,
+      buildAdvisorAskDraft: buildAdvisorAskDraft,
     }
     exports.__liveStats = {
       STATS_PATH: STATS_PATH,

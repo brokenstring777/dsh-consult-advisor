@@ -188,14 +188,24 @@ function createAdvisorCapsule(deps) {
     var probeStateHook = useState({ status: 'idle' })
     var probeState = probeStateHook[0]
     var setProbeState = probeStateHook[1]
-    var statsStateHook = useState({ sessionId: '', session: null, global: null })
+    var statsStateHook = useState({ sessionId: '', session: null, global: null, audit: null })
     var statsState = statsStateHook[0]
     var setStatsState = statsStateHook[1]
+    var auditNoticeState = useState('')
+    var auditNotice = auditNoticeState[0]
+    var setAuditNotice = auditNoticeState[1]
+    var askUiState = useState({ text: '', draft: '' })
+    var askUi = askUiState[0]
+    var setAskUi = askUiState[1]
+    var statsRefreshState = useState(0)
+    var statsRefreshKey = statsRefreshState[0]
+    var setStatsRefreshKey = statsRefreshState[1]
 
     var wrapRef = useRef(null)
     var triggerRef = useRef(null)
     var popRef = useRef(null)
     var probeSeqRef = useRef(0)
+    var askSeqRef = useRef(0)
     var livePollMetaRef = useRef({ sessionId: '', unsupported: false, rateLimited: false })
     var controllerActionsRef = useRef(null)
     var latestEffortContextRef = useRef({ effort: '', declaredEfforts: [] })
@@ -256,6 +266,12 @@ function createAdvisorCapsule(deps) {
       }
     }, [open])
 
+    // 切换会话、模型/思考深度或关闭弹窗时复位「临时问一次」的行内提示与手动命令条。
+    useEffect(function () {
+      askSeqRef.current += 1
+      setAskUi({ text: '', draft: '' })
+    }, [sessionId, provider, model, effort, open])
+
     useEffect(function () {
       if (!remoteReady) return
       if (catalog.status === 'ready' && catalog.groups.length > 0) return
@@ -275,7 +291,7 @@ function createAdvisorCapsule(deps) {
       livePollMetaRef.current = { sessionId: sessionId, unsupported: false, rateLimited: false }
       setStatsState(function (prev) {
         if (!prev || prev.sessionId === sessionId) return prev
-        return { sessionId: sessionId, session: null, global: null }
+        return { sessionId: sessionId, session: null, global: null, audit: null }
       })
     }, [sessionId])
 
@@ -292,6 +308,7 @@ function createAdvisorCapsule(deps) {
             sessionId: prev.sessionId,
             session: Object.assign({}, prev.session, { activeRequests: [] }),
             global: prev.global,
+            audit: prev.audit !== undefined ? prev.audit : null,
           }
         })
         return
@@ -340,7 +357,8 @@ function createAdvisorCapsule(deps) {
             meta.rateLimited = false
             var nextSession = result.session !== null && typeof result.session === 'object' ? result.session : null
             var nextGlobal = result.global !== null && typeof result.global === 'object' ? result.global : null
-            setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal })
+            var nextAudit = result.audit !== null && typeof result.audit === 'object' ? result.audit : null
+            setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal, audit: nextAudit })
             if (meta.unsupported || isHidden()) return
             var activeCount = nextSession && Array.isArray(nextSession.activeRequests) ? nextSession.activeRequests.length : 0
             var delay = activeCount > 0 ? 1500 : (enabled === true ? 3000 : 0)
@@ -354,13 +372,13 @@ function createAdvisorCapsule(deps) {
           }
           meta.unsupported = true
           clearTimer()
-          setStatsState({ sessionId: sessionId, session: null, global: null })
+          setStatsState({ sessionId: sessionId, session: null, global: null, audit: null })
         }, function () {
           inFlight = false
           if (!alive || meta.sessionId !== sessionId) return
           meta.unsupported = true
           clearTimer()
-          setStatsState({ sessionId: sessionId, session: null, global: null })
+          setStatsState({ sessionId: sessionId, session: null, global: null, audit: null })
         })
       }
       var onVisibilityChange = function () {
@@ -385,7 +403,7 @@ function createAdvisorCapsule(deps) {
           doc.removeEventListener('visibilitychange', onVisibilityChange)
         }
       }
-    }, [sessionId, isSubagent, open, enabled, sameModelConflict])
+    }, [sessionId, isSubagent, open, enabled, sameModelConflict, statsRefreshKey])
 
     useEffect(function () {
       if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
@@ -473,6 +491,32 @@ function createAdvisorCapsule(deps) {
     var strategyShort = strategy === 'proactive' ? t.strategyProactiveShort : (strategy === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
     var isZh = t.nav === '顾问'
     var currentStats = statsState && statsState.sessionId === sessionId ? statsState : null
+    var currentAudit = currentStats && currentStats.audit && typeof currentStats.audit === 'object' ? currentStats.audit : null
+    var auditStateName = currentAudit && typeof currentAudit.state === 'string' && currentAudit.state !== '' ? currentAudit.state : 'none'
+    var auditTemplateId = currentAudit && typeof currentAudit.template === 'string' && currentAudit.template !== '' ? currentAudit.template : 'general'
+    var auditTemplateOptions = [
+      { id: 'general', name: t.auditTemplateGeneral, description: t.auditDescGeneral },
+      { id: 'security', name: t.auditTemplateSecurity, description: t.auditDescSecurity },
+      { id: 'architecture', name: t.auditTemplateArchitecture, description: t.auditDescArchitecture },
+      { id: 'release', name: t.auditTemplateRelease, description: t.auditDescRelease },
+    ]
+    var auditTemplateName = t.auditTemplateGeneral
+    for (var auditTemplateIndex = 0; auditTemplateIndex < auditTemplateOptions.length; auditTemplateIndex += 1) {
+      if (auditTemplateOptions[auditTemplateIndex].id === auditTemplateId) auditTemplateName = auditTemplateOptions[auditTemplateIndex].name
+    }
+    var auditStatusText = auditStateName === 'pending'
+      ? t.auditStatusPending.replace('{template}', auditTemplateName)
+      : (auditStateName === 'armed' || auditStateName === 'in_flight'
+        ? t.auditStatusRunning
+        : (auditStateName === 'delivered' ? t.auditStatusAwaiting : t.auditStatusOff))
+    var auditLockedBySession = auditStateName === 'armed' || auditStateName === 'in_flight' || auditStateName === 'delivered'
+    var auditDisabled = controlsDisabled || !enabled || !hasModel || auditLockedBySession
+    var auditTemplateNameFor = function (id) {
+      for (var idx = 0; idx < auditTemplateOptions.length; idx += 1) {
+        if (auditTemplateOptions[idx].id === id) return auditTemplateOptions[idx].name
+      }
+      return t.auditTemplateGeneral
+    }
     var liveSession = currentStats && currentStats.session && typeof currentStats.session === 'object' ? currentStats.session : null
     var liveActiveRequests = liveSession && Array.isArray(liveSession.activeRequests)
       ? liveSession.activeRequests
@@ -641,6 +685,93 @@ function createAdvisorCapsule(deps) {
         setProbeState({ status: 'error', result: { ok: false, status: 'unavailable', reason: 'probe_request_failed' } })
       })
     }
+    var applyLocalAudit = function (nextAudit) {
+      setStatsState(function (prev) {
+        var base = prev && prev.sessionId === sessionId ? prev : null
+        return {
+          sessionId: sessionId,
+          session: base && base.session ? base.session : null,
+          global: base && base.global ? base.global : null,
+          audit: nextAudit,
+        }
+      })
+      setStatsRefreshKey(function (n) { return n + 1 })
+    }
+    var chooseAuditTemplate = function (nextTemplate) {
+      if (auditDisabled) return
+      setAuditNotice('')
+      runCommand('/advisor audit ' + nextTemplate, function (result) {
+        if (!result || result.ok !== true) return
+        applyLocalAudit({ state: 'pending', template: nextTemplate })
+        setAuditNotice(t.auditMarkedNotice.replace('{template}', auditTemplateNameFor(nextTemplate)))
+      })
+    }
+    var cancelAudit = function () {
+      if (controlsDisabled || !enabled || !hasModel || auditLockedBySession || auditStateName !== 'pending') return
+      setAuditNotice('')
+      runCommand('/advisor audit off', function (result) {
+        if (!result || result.ok !== true) return
+        applyLocalAudit({ state: 'none', template: 'general' })
+        setAuditNotice(t.auditCancelledNotice)
+      })
+    }
+    var copyAskCommand = function () {
+      if (!hasModel) {
+        setAskUi({ text: t.askNeedModel, draft: '' })
+        return
+      }
+      var draft = buildAdvisorAskDraft(provider, model, effort)
+      if (draft === '') return
+      var seq = askSeqRef.current + 1
+      askSeqRef.current = seq
+      setAskUi({ text: '', draft: '' })
+      var inputActions = props && props.inputActions ? props.inputActions : null
+      var inserted = false
+      if (inputActions !== null && typeof inputActions === 'object') {
+        var insertMethods = ['insertText', 'setText', 'insertQuote']
+        for (var methodIndex = 0; methodIndex < insertMethods.length; methodIndex += 1) {
+          var method = inputActions[insertMethods[methodIndex]]
+          if (typeof method !== 'function') continue
+          try {
+            if (method.call(inputActions, draft) === true) {
+              inserted = true
+              break
+            }
+          } catch (_error) {}
+        }
+      }
+      if (inserted) {
+        if (askSeqRef.current === seq) setAskUi({ text: t.askInserted, draft: '' })
+        return
+      }
+      var clipboard = null
+      try {
+        clipboard = typeof navigator !== 'undefined' && navigator !== null ? navigator.clipboard : null
+      } catch (_error) {
+        clipboard = null
+      }
+      if (clipboard !== null && typeof clipboard === 'object' && typeof clipboard.writeText === 'function') {
+        var pending
+        try {
+          pending = Promise.resolve(clipboard.writeText(draft))
+        } catch (_error) {
+          pending = Promise.reject(_error)
+        }
+        pending.then(function (written) {
+          if (askSeqRef.current !== seq) return
+          if (written === false) {
+            setAskUi({ text: '', draft: draft })
+            return
+          }
+          setAskUi({ text: t.askCopied, draft: '' })
+        }, function () {
+          if (askSeqRef.current !== seq) return
+          setAskUi({ text: '', draft: draft })
+        })
+        return
+      }
+      setAskUi({ text: '', draft: draft })
+    }
     var probeValueText = probeState.status === 'loading'
       ? t.probeTesting
       : (probeState.status === 'ok' ? formatDurationMs(probeState.durationMs) : t.probeIdle)
@@ -762,6 +893,51 @@ function createAdvisorCapsule(deps) {
         ? t.probeOk.replace('{ms}', formatDurationMs(probeState.durationMs))
         : formatProbeFailureText(t, probeState.result)))
     }
+    if (value.auditPolicy !== 'off') {
+      homeChildren.push(h('button', {
+        key: 'auditRow',
+        type: 'button',
+        role: 'menuitem',
+        className: 'ca-popCell',
+        'data-action': 'pick-audit',
+        'data-audit-state': auditStateName,
+        'aria-label': t.auditShortcutLabel + ': ' + auditStatusText,
+        title: t.auditHint,
+        onClick: function () {
+          setAuditNotice('')
+          setPane('audit')
+        },
+      },
+      h('span', { className: 'ca-popCellLabel' }, t.auditShortcutLabel),
+      h('span', { className: 'ca-popCellValue', 'data-audit-value': auditStateName }, auditStatusText),
+      renderChevronRight()))
+    }
+    homeChildren.push(h('button', {
+      key: 'askRow',
+      type: 'button',
+      className: 'ca-popCell',
+      'data-action': 'copy-ask-command',
+      'aria-label': t.askOnceLabel + (hasModel ? '' : ': ' + t.askNeedModel),
+      title: hasModel ? t.askOnceHint : t.askNeedModel,
+      disabled: !hasModel,
+      onClick: copyAskCommand,
+    },
+    h('span', { className: 'ca-popCellLabel' }, t.askOnceLabel),
+    h('span', { className: 'ca-popCellValue' }, hasModel ? t.askOnceHint : t.askNeedModel)))
+    if (askUi.text !== '') {
+      homeChildren.push(h('div', { key: 'askNotice', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-ask-notice': 'true' }, askUi.text))
+    }
+    if (askUi.draft !== '') {
+      homeChildren.push(h('div', { key: 'askManualHint', className: 'ca-capsuleNotice ca-hint' }, t.askManualHint))
+      homeChildren.push(h('div', {
+        key: 'askDraft',
+        className: 'ca-askDraft',
+        'data-advisor-ask-draft': 'true',
+        role: 'textbox',
+        'aria-readonly': 'true',
+        tabIndex: 0,
+      }, askUi.draft))
+    }
     if (hint !== '') {
       homeChildren.push(h('div', { key: 'hint', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-hint': 'need-model-before-enable' }, hint))
     }
@@ -869,13 +1045,61 @@ function createAdvisorCapsule(deps) {
       })),
     ]
 
+    var auditPaneChildren = [renderSubHeader(t.auditShortcutLabel)]
+    auditPaneChildren.push(h('div', { key: 'auditHint', className: 'ca-capsuleNotice ca-hint', 'data-audit-hint': 'true' }, t.auditHint))
+    if (auditNotice !== '') {
+      auditPaneChildren.push(h('div', { key: 'auditNotice', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-audit-notice': 'true' }, auditNotice))
+    }
+    if (!enabled || !hasModel) {
+      auditPaneChildren.push(h('div', { key: 'auditNeedEnable', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-audit-disabled-reason': 'need-enable' }, t.auditNeedEnable))
+    } else if (auditLockedBySession) {
+      auditPaneChildren.push(h('div', { key: 'auditBusy', className: 'ca-capsuleNotice ca-hint', role: 'status', 'data-audit-disabled-reason': 'turn-active' }, t.auditBusyHint))
+    }
+    auditPaneChildren.push(h('div', {
+      key: 'auditList',
+      className: 'ca-subList ca-auditList',
+      role: 'menu',
+      'data-menu': 'audit',
+      'aria-label': t.auditShortcutLabel,
+    }, auditTemplateOptions.map(function (option) {
+      var active = auditStateName === 'pending' && auditTemplateId === option.id
+      return h('button', {
+        key: 'audit-' + option.id,
+        type: 'button',
+        className: 'ca-menuOption' + (active ? ' ca-selected' : ''),
+        role: 'menuitemradio',
+        'aria-checked': active,
+        'data-audit-template': option.id,
+        'data-selected': active ? 'true' : 'false',
+        'data-active': active ? 'true' : 'false',
+        disabled: auditDisabled,
+        onClick: function () { chooseAuditTemplate(option.id) },
+      },
+      h('span', { className: 'ca-menuOptionCopy' },
+        h('span', { className: 'ca-menuOptionName' }, option.name),
+        h('span', { className: 'ca-menuOptionDesc' }, option.description)),
+      h('span', { className: 'ca-menuOptionCheck', 'aria-hidden': 'true' }, active ? renderCheckIcon() : null))
+    })))
+    if (auditStateName === 'pending' || auditLockedBySession) {
+      auditPaneChildren.push(h('button', {
+        key: 'cancelAudit',
+        type: 'button',
+        className: 'ca-btn ca-auditCancel',
+        'data-action': 'cancel-audit',
+        disabled: controlsDisabled || !enabled || !hasModel || auditStateName !== 'pending',
+        onClick: cancelAudit,
+      }, t.auditCancel))
+    }
+
     var popupChildren = pane === 'model'
       ? modelPaneChildren
       : (pane === 'effort'
         ? effortPaneChildren
         : (pane === 'strategy'
           ? strategyPaneChildren
-          : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)]))
+          : (pane === 'audit'
+            ? auditPaneChildren
+            : [h('div', { key: 'homeBody', className: 'ca-popMenuList', role: 'menu' }, homeChildren)])))
     if (failed) {
       popupChildren = popupChildren.concat([h('div', {
         key: 'commandFailed',

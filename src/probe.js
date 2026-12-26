@@ -6,6 +6,7 @@
  */
 
 import { requestAdvisor } from './advisor-client.js'
+import { normalizeAuditTemplate } from './audit-protocol.js'
 import { normalizeModelKey } from './config.js'
 import { dayKey } from './decision-log.js'
 import { MAX_BODY_BYTES, READ_RATE_MAX_REQUESTS, READ_RATE_WINDOW_MS, createRateLimiter, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
@@ -419,12 +420,38 @@ export function registerProbeRoute(ctx, _readConfig, options = {}) {
   }
 }
 
+/** 独立复核允许通过统计端点透出的状态枚举。 */
+const STATS_AUDIT_STATES = new Set(['none', 'pending', 'armed', 'in_flight', 'delivered', 'closed', 'expired'])
+
+/**
+ * 把独立复核状态裁剪为纯元数据白名单：只保留状态枚举、模板枚举与可选过期时间戳，
+ * 绝不透出 `reason` 等自由文本或任何会话正文。
+ * @param {unknown} raw 原始状态快照。
+ * @returns {{state: string, template: string, expiresAt?: number}|undefined} 可公开元数据。
+ */
+function sanitizeAuditStatus(raw) {
+  if (raw === null || typeof raw !== 'object') return undefined
+  const state = typeof raw.state === 'string' && STATS_AUDIT_STATES.has(raw.state) ? raw.state : ''
+  if (state === '') return undefined
+  const template = normalizeAuditTemplate(raw.template) ?? 'general'
+  const expiresAt = typeof raw.expiresAt === 'number' && Number.isFinite(raw.expiresAt) && raw.expiresAt > 0
+    ? raw.expiresAt
+    : 0
+  return {
+    state,
+    template,
+    ...(expiresAt > 0 ? { expiresAt } : {}),
+  }
+}
+
 /**
  * 在宿主 webServer 上注册轻量统计只读路由（`GET /plugins/consult-advisor/stats`）。
  * 仅返回元数据（调用次数、成败、耗时、累计 token 与最近状态），绝不返回任何正文。
  * @param {object} ctx 宿主上下文。
  * @param {{globalStats?: () => object, statsOf?: (sessionId: string) => object|undefined}} runtime 运行时对象。
- * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number, auditSummary?: () => object}} [options] 限流参数（默认每分钟 120 次）；auditSummary 为只读登记状态汇总。
+ * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number, auditSummary?: () => object,
+ *   readAuditStatus?: (sessionId: string) => object|undefined}} [options] 限流参数（默认每分钟 120 次）；
+ *   auditSummary 为只读登记状态汇总；readAuditStatus 为按会话读取独立复核状态（只透出白名单元数据）。
  * @returns {() => void} 清理函数。
  */
 export function registerStatsRoute(ctx, runtime, options = {}) {
@@ -476,12 +503,22 @@ export function registerStatsRoute(ctx, runtime, options = {}) {
             ? runtime.statsOf(sessionId)
             : undefined
           const auditRegistration = typeof options?.auditSummary === 'function' ? options.auditSummary() : undefined
+          let rawAuditStatus
+          if (sessionId !== '' && typeof options?.readAuditStatus === 'function') {
+            try {
+              rawAuditStatus = options.readAuditStatus(sessionId)
+            } catch {
+              rawAuditStatus = undefined
+            }
+          }
+          const audit = sanitizeAuditStatus(rawAuditStatus)
           sendJson(res, 200, {
             ok: true,
             global: auditRegistration === undefined || global === null || typeof global !== 'object'
               ? global
               : { ...global, auditRegistration },
             ...(session === undefined ? {} : { session }),
+            ...(audit !== undefined && (audit.state !== 'none' || session !== undefined) ? { audit } : {}),
           })
         },
       })
