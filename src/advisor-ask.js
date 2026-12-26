@@ -24,7 +24,7 @@ import { resolveEffectiveMaxOutputTokensWithMeta } from './context-budget.js'
 import { buildConversation } from './conversation.js'
 import { writeDiag } from './diag.js'
 import { prepareDispatch } from './dispatch.js'
-import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
+import { failureText, formatEmptyOutputFailureText, httpStatusOf, sanitizeFailureCode } from './failure.js'
 import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { buildOutputDiagnostics } from './output-integrity.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
@@ -84,13 +84,13 @@ function countCodePoints(text) {
 
 function normalizeEffortOverride(value) {
   if (value === undefined) return { ok: true, value: undefined }
-  if (typeof value !== 'string') return { ok: false, error: 'effort must be a string' }
+  if (typeof value !== 'string') return { ok: false, error: 'effort 必须是字符串' }
   const lower = value.trim().toLowerCase()
   const normalized = lower === 'none' ? 'off' : lower
   if (!REASONING_EFFORT_LEVELS.includes(normalized)) {
     return {
       ok: false,
-      error: `invalid effort "${value}" (expected one of ${REASONING_EFFORT_LEVELS.join(', ')})`,
+      error: `思考深度无效 "${value}"（可选：${REASONING_EFFORT_LEVELS.join(', ')}）`,
     }
   }
   return { ok: true, value: normalized }
@@ -111,80 +111,87 @@ function formatDuration(ms) {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`
 }
 
-function formatCoverageLine(coverage) {
-  if (coverage === null || coverage === undefined || typeof coverage !== 'object') return ''
-  if (coverage.emptyInventory === true) return 'Coverage: no reviewable evidence'
-  if (coverage.unknownDenominator === true) {
-    return 'Coverage: unknown (earlier session events overflowed the local window)'
-  }
-  const req = `${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} required`
-  if (coverage.status === 'complete') return `Coverage: complete (${req})`
-  if (coverage.status === 'compacted') {
-    const opt = coverage.compactedOptional > 0 ? `, ${coverage.compactedOptional} optional compacted` : ''
-    return `Coverage: compacted (${req}${opt})`
-  }
-  const missing = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
-    ? ` · missing: ${coverage.missingRefs.join(', ')}`
-    : ''
-  const gaps = Array.isArray(coverage.gaps) && coverage.gaps.length > 0
-    ? ` (${coverage.gaps.join(', ')})`
-    : ''
-  return `Coverage: partial (${req}${missing}${gaps})`
-}
+const PARTIAL_REASON_LABELS = Object.freeze({
+  max_tokens: '模型达到输出上限',
+  local_clip: '响应被本地裁剪',
+  collection_limit: '流式收集达到上限',
+  stream_failed: '输出流中断',
+  stream_incomplete: '输出流不完整',
+  input_truncated: '输入已按预算裁剪',
+  synthesis_condensed: '上下文经压缩',
+  privacy_summary: '隐私档位仅发送摘要',
+  unverified_edited_evidence: '含未核验的改稿证据',
+  capacity_exceeded: '超出审阅容量',
+  empty_inventory: '没有可审阅的证据',
+  images_missing: '部分图片未送审',
+  insufficient_evidence: '顾问表示证据不足',
+})
 
-function formatInputTruncationLine(inputTruncation) {
+function formatInputTruncationDetail(inputTruncation) {
   if (inputTruncation === null || inputTruncation === undefined || typeof inputTruncation !== 'object') {
-    return 'Input trimmed: request package was cut off at the conversation size limit.'
+    return '请求包在对话大小上限处被裁剪'
   }
   const causes = Array.isArray(inputTruncation.causes) ? inputTruncation.causes : []
   const parts = []
   if (causes.includes('edited_clip')) {
-    parts.push(`edited payload clipped ${inputTruncation.transcriptBytesBefore ?? 0}B -> ${inputTruncation.transcriptBytesAfter ?? 0}B / budget ${inputTruncation.maxConversationBytes ?? 0}B`)
+    parts.push(`改稿被裁剪 ${inputTruncation.transcriptBytesBefore ?? 0}B → ${inputTruncation.transcriptBytesAfter ?? 0}B / 预算 ${inputTruncation.maxConversationBytes ?? 0}B`)
   } else {
-    if (inputTruncation.omittedMessages > 0) parts.push(`${inputTruncation.omittedMessages} earlier message(s) omitted`)
-    if (inputTruncation.contentClippedMessages > 0) parts.push(`${inputTruncation.contentClippedMessages} message(s) clipped`)
-    if (inputTruncation.argsClippedMessages > 0) parts.push(`${inputTruncation.argsClippedMessages} tool arg(s) clipped`)
-    if (inputTruncation.tierDroppedMessages > 0) parts.push(`${inputTruncation.tierDroppedMessages} non-text item(s) omitted by summary tier`)
-    if (inputTruncation.imagesDropped > 0) parts.push(`${inputTruncation.imagesDropped} image(s) omitted by image gate`)
+    if (inputTruncation.omittedMessages > 0) parts.push(`${inputTruncation.omittedMessages} 条早期消息被省略`)
+    if (inputTruncation.contentClippedMessages > 0) parts.push(`${inputTruncation.contentClippedMessages} 条消息被裁剪`)
+    if (inputTruncation.argsClippedMessages > 0) parts.push(`${inputTruncation.argsClippedMessages} 个工具参数被裁剪`)
+    if (inputTruncation.tierDroppedMessages > 0) parts.push(`${inputTruncation.tierDroppedMessages} 个非文本项未送审`)
+    if (inputTruncation.imagesDropped > 0) parts.push(`${inputTruncation.imagesDropped} 张图片未送审`)
     if (inputTruncation.transcriptBytesBefore > 0) {
-      const budgetPart = inputTruncation.maxConversationBytes > 0 ? ` / budget ${inputTruncation.maxConversationBytes}B` : ''
-      parts.push(`transcript ${inputTruncation.transcriptBytesBefore}B -> ${inputTruncation.transcriptBytesAfter ?? 0}B${budgetPart}`)
+      const budgetPart = inputTruncation.maxConversationBytes > 0 ? ` / 预算 ${inputTruncation.maxConversationBytes}B` : ''
+      parts.push(`对话 ${inputTruncation.transcriptBytesBefore}B → ${inputTruncation.transcriptBytesAfter ?? 0}B${budgetPart}`)
     }
   }
-  return parts.length > 0
-    ? `Input trimmed: ${parts.join('; ')}.`
-    : 'Input trimmed: request package was cut off at the conversation size limit.'
+  return parts.length > 0 ? parts.join('；') : '请求包在对话大小上限处被裁剪'
 }
 
-function formatOutputTruncationLine(outputTruncation) {
+function formatOutputTruncationDetail(outputTruncation) {
   if (outputTruncation === null || outputTruncation === undefined || typeof outputTruncation !== 'object') {
-    return 'Output truncated: advisor response was cut off at an output limit.'
+    return '顾问输出达到长度上限'
   }
   const causes = Array.isArray(outputTruncation.causes) ? outputTruncation.causes : []
   const parts = []
   if (causes.includes('max_tokens')) {
     parts.push(Number.isInteger(outputTruncation.maxOutputTokens) && outputTruncation.maxOutputTokens > 0
-      ? `model hit maxOutputTokens (${outputTruncation.maxOutputTokens})`
-      : 'model hit max_tokens limit')
+      ? `模型达到 maxOutputTokens=${outputTruncation.maxOutputTokens}`
+      : '模型达到输出长度上限')
   }
   if (causes.includes('collection_limit')) {
     parts.push(Number.isInteger(outputTruncation.maxCollectedChars) && outputTruncation.maxCollectedChars > 0
-      ? `stream reached collection cap (${outputTruncation.collectedChars ?? outputTruncation.maxCollectedChars}/${outputTruncation.maxCollectedChars} chars)`
-      : 'stream reached collection limit')
+      ? `流式收集达到上限（${outputTruncation.collectedChars ?? outputTruncation.maxCollectedChars}/${outputTruncation.maxCollectedChars} 字符）`
+      : '流式收集达到上限')
   }
   if (causes.includes('local_clip')) {
     if (Number.isInteger(outputTruncation.outputBytesBefore)
       && Number.isInteger(outputTruncation.outputBytesAfter)
       && Number.isInteger(outputTruncation.maxResponseBytes)
       && outputTruncation.maxResponseBytes > 0) {
-      parts.push(`response clipped locally ${outputTruncation.outputBytesBefore}B -> ${outputTruncation.outputBytesAfter}B / limit ${outputTruncation.maxResponseBytes}B`)
+      parts.push(`响应本地裁剪 ${outputTruncation.outputBytesBefore}B → ${outputTruncation.outputBytesAfter}B / 上限 ${outputTruncation.maxResponseBytes}B`)
     } else {
-      parts.push('response clipped at local byte limit')
+      parts.push('响应被本地字节上限裁剪')
     }
   }
-  return parts.length > 0
-    ? `Output truncated: ${parts.join('; ')}.`
-    : 'Output truncated: advisor response was cut off at an output limit.'
+  return parts.length > 0 ? parts.join('；') : '顾问输出达到长度上限'
+}
+
+function compactCoverageText(coverage) {
+  if (coverage === null || coverage === undefined || typeof coverage !== 'object') return ''
+  if (coverage.emptyInventory === true) return '没有可审阅的证据'
+  if (coverage.unknownDenominator === true) return '早期会话事件超出本地窗口，覆盖范围未知'
+  if (coverage.status === 'complete') return ''
+  const req = `${coverage.requiredCovered ?? 0}/${coverage.requiredTotal ?? 0} 项必需内容`
+  if (coverage.status === 'compacted') {
+    const opt = coverage.compactedOptional > 0 ? `，${coverage.compactedOptional} 项可选项被压缩` : ''
+    return `证据经压缩（${req}${opt}）`
+  }
+  const missing = Array.isArray(coverage.missingRefs) && coverage.missingRefs.length > 0
+    ? `，缺少 ${coverage.missingRefs.join('、')}`
+    : ''
+  return `覆盖不完整（${req}${missing}）`
 }
 
 function formatAskError({
@@ -198,7 +205,7 @@ function formatAskError({
   focusLimit,
   outputTruncation,
 }) {
-  const headParts = ['Advisor ask failed']
+  const headParts = ['临时会诊失败']
   if (typeof route === 'string' && route !== '') headParts.push(route)
   const dur = formatDuration(durationMs)
   if (dur !== '') headParts.push(dur)
@@ -207,28 +214,29 @@ function formatAskError({
   const bodyText = typeof explicitText === 'string' && explicitText !== ''
     ? explicitText
     : (typeof failureKind === 'string' && failureKind !== '' ? failureText(failureKind) : STATUS_FALLBACK_TEXT[status] ?? '顾问调用未成功，本轮没有给出意见。')
-  lines.push(bodyText)
-
+  const extras = []
   if (outputTruncation !== undefined) {
-    lines.push(formatOutputTruncationLine(outputTruncation))
+    extras.push(`输出被截断：${formatOutputTruncationDetail(outputTruncation)}`)
   }
-
-  const detail = []
-  if (typeof status === 'string' && status !== '') detail.push(`status=${status}`)
-  if (typeof reason === 'string' && reason !== '') detail.push(`reason=${reason}`)
-  if (typeof code === 'string' && code !== '') detail.push(`code=${code}`)
-  if (typeof failureKind === 'string' && failureKind !== '') detail.push(`kind=${failureKind}`)
   if (focusLimit && typeof focusLimit === 'object') {
-    detail.push(`actual=${focusLimit.actualCodePoints}`, `limit=${focusLimit.maxCodePoints}`, `excess=${focusLimit.excessCodePoints}`)
+    extras.push(`焦点共 ${focusLimit.actualCodePoints} 个 Unicode 码点，超过上限 ${focusLimit.maxCodePoints}（超出 ${focusLimit.excessCodePoints} 个）`)
   }
-  if (detail.length > 0) lines.push(`[${detail.join(' ')}]`)
+  let bodyLine = bodyText.trim()
+  if (extras.length > 0) {
+    bodyLine = `${bodyLine.replace(/。$/, '')}；${extras.join('；')}。`
+  }
+  const stableCode = sanitizeFailureCode(code) ?? sanitizeFailureCode(reason)
+  if (stableCode !== undefined) {
+    bodyLine = `${bodyLine.replace(/。$/, '')}（code=${stableCode}）。`
+  }
+  lines.push(bodyLine)
   return lines.join('\n')
 }
 
 function formatEvidenceRequestLine(item, index) {
   const parts = [item.target]
-  if (typeof item.why === 'string' && item.why !== '') parts.push(`why: ${item.why}`)
-  if (typeof item.check === 'string' && item.check !== '') parts.push(`check: ${item.check}`)
+  if (typeof item.why === 'string' && item.why !== '') parts.push(`原因：${item.why}`)
+  if (typeof item.check === 'string' && item.check !== '') parts.push(`核查：${item.check}`)
   return `${index + 1}. ${parts.join(' — ')}`
 }
 
@@ -248,48 +256,67 @@ function formatAskSuccess({
   evidenceRequests,
   usage,
 }) {
-  const headParts = ['Advisor ask (one-shot; conversation default advisor unchanged)', route]
+  let head = `临时会诊 · ${route}`
   if (typeof requestedEffort === 'string' && requestedEffort !== '') {
     const fallbackNote = effortResolution?.source === 'fallback_undeclared'
       || effortResolution?.source === 'fallback_unsupported'
-      ? ' (fallback: adapter default)'
+      ? '，已回退默认'
       : ''
-    headParts.push(`effort=${requestedEffort}${fallbackNote}`)
+    head += `（思考：${requestedEffort}${fallbackNote}）`
   }
   const dur = formatDuration(durationMs)
-  if (dur !== '') headParts.push(dur)
-
-  const lines = [headParts.join(' · ')]
-  if (Array.isArray(partialReasons) && partialReasons.length > 0) {
-    lines.push(`Partial review: ${partialReasons.join(', ')} (not a full clearance).`)
-  }
-  const coverageLine = formatCoverageLine(coverage)
-  if (coverageLine !== '') lines.push(coverageLine)
-  if (payloadTruncated === true || (Array.isArray(partialReasons) && partialReasons.includes('input_truncated'))) {
-    lines.push(formatInputTruncationLine(inputTruncation))
-  }
-  if (outputTruncation !== undefined || truncated === true) {
-    lines.push(formatOutputTruncationLine(outputTruncation))
-  }
+  if (dur !== '') head += ` · ${dur}`
   if (usage && (typeof usage.inputTokens === 'number' || typeof usage.outputTokens === 'number')) {
     const inTok = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
     const outTok = typeof usage.outputTokens === 'number' ? usage.outputTokens : 0
-    lines.push(`Tokens: ${inTok} in / ${outTok} out`)
+    head += ` · 用量 ${inTok}/${outTok}`
+  }
+
+  const lines = [head]
+  const reasons = Array.isArray(partialReasons) ? partialReasons : []
+  const hasPartialReasons = reasons.length > 0
+  const inputTrimmed = payloadTruncated === true || inputTruncation !== undefined || reasons.includes('input_truncated')
+  const outputTrimmed = outputTruncation !== undefined || truncated === true
+  const coverageText = compactCoverageText(coverage)
+  const incomplete = hasPartialReasons || inputTrimmed || outputTrimmed || coverageText !== ''
+  if (incomplete) {
+    const details = []
+    if (hasPartialReasons) {
+      const labels = []
+      for (const reason of reasons) {
+        if (reason === 'input_truncated' && inputTrimmed) continue
+        if (outputTrimmed && (reason === 'max_tokens' || reason === 'local_clip' || reason === 'collection_limit')) continue
+        const label = PARTIAL_REASON_LABELS[reason] ?? reason
+        if (!labels.includes(label)) labels.push(label)
+      }
+      if (labels.length > 0) details.push(labels.join('、'))
+    }
+    if (coverageText !== '' && !details.includes(coverageText)) details.push(coverageText)
+    if (inputTrimmed) {
+      const inputDetail = formatInputTruncationDetail(inputTruncation)
+      details.push(`输入已按预算裁剪：${inputDetail}`)
+    }
+    if (outputTrimmed) {
+      const outputDetail = formatOutputTruncationDetail(outputTruncation)
+      details.push(`输出被截断：${outputDetail}`)
+    }
+    if (details.length === 0) details.push('审阅范围不完整')
+    lines.push(`提示：本次为不完整审阅（${details.join('；')}），不代表全面通过。`)
   }
 
   lines.push('')
   const hasEvidenceRequests = Array.isArray(evidenceRequests) && evidenceRequests.length > 0
   if (noConcerns && !hasEvidenceRequests) {
-    lines.push(Array.isArray(partialReasons) && partialReasons.length > 0
-      ? 'NO_CONCERNS (within partial scope; not a full clearance).'
-      : 'NO_CONCERNS (advisor reported no substantive concerns).')
+    lines.push(incomplete
+      ? '无明显问题（顾问未发现必改项，仅限已送审范围）。'
+      : '无明显问题（顾问未发现必改项）。')
   } else {
     if (typeof advice === 'string' && advice.trim() !== '') {
       lines.push(advice)
     }
     if (hasEvidenceRequests) {
       if (typeof advice === 'string' && advice.trim() !== '') lines.push('')
-      lines.push('Requested read-only evidence (optional):')
+      lines.push('建议补充的只读证据（可选）：')
       evidenceRequests.forEach((item, idx) => {
         lines.push(formatEvidenceRequestLine(item, idx))
       })
@@ -336,7 +363,7 @@ export function createAdvisorAsk({
     const { agent, signal, modelSelection, provider, model, reasoningEffort, focus } = input
     const sessionId = agent?.session?.id
     if (agent === undefined || agent === null || typeof sessionId !== 'string' || sessionId === '') {
-      return { kind: 'error', text: 'Advisor ask: no active conversation session available.' }
+      return { kind: 'error', text: '临时会诊失败：当前没有可用的对话会话。' }
     }
     if (signal?.aborted) {
       return {
@@ -347,26 +374,26 @@ export function createAdvisorAsk({
     if (!isNativeTopLevel(agent)) {
       return {
         kind: 'error',
-        text: 'Advisor ask: only available in a native top-level conversation (subagents and seeded sessions are excluded).',
+        text: '临时会诊仅支持顶层对话（子代理或注入会话不可用）。',
       }
     }
     const parsedRoute = parseRouteText(`${typeof provider === 'string' ? provider : ''}/${typeof model === 'string' ? model : ''}`)
     if (parsedRoute === undefined) {
       return {
         kind: 'error',
-        text: 'Advisor ask: invalid route (must be provider/model without angle brackets or spaces).',
+        text: '临时会诊路由无效（应为 provider/model，不含尖括号或空格）；示例：/advisor ask openai/o3 检查实现。',
       }
     }
     const effortCheck = normalizeEffortOverride(reasoningEffort)
     if (!effortCheck.ok) {
-      return { kind: 'error', text: `Advisor ask: ${effortCheck.error}.` }
+      return { kind: 'error', text: `临时会诊参数有误：${effortCheck.error}；示例：/advisor ask openai/o3 --effort high 检查实现。` }
     }
     const effortOverride = effortCheck.value
     const focusText = typeof focus === 'string' ? focus.trim() : ''
     if (focusText === '') {
       return {
         kind: 'error',
-        text: 'Advisor ask: missing <focus> text. Usage: /advisor ask <provider>/<model> [--effort <level>] <focus>',
+        text: '临时会诊缺少焦点文本；示例：/advisor ask openai/o3 检查这段实现。',
       }
     }
     if (typeof readConfigProblems === 'function') {
@@ -374,7 +401,7 @@ export function createAdvisorAsk({
       if (Array.isArray(problems) && problems.length > 0) {
         return {
           kind: 'error',
-          text: `Advisor ask: configuration is invalid (${problems.join('; ')}). Nothing was sent.`,
+          text: `临时会诊配置无效（${problems.join('；')}），未发送任何内容。`,
         }
       }
     }
@@ -461,7 +488,7 @@ export function createAdvisorAsk({
             reason: 'focus_too_long',
             focusLimit,
             route,
-            failureText: `focus 共 ${actualCodePoints} 个 Unicode 码点，超过上限 ${maxFocusCodePoints}（超出 ${excessCodePoints} 个），未发送给顾问。请压缩至 ${maxFocusCodePoints} 码点以内后重试。`,
+            failureText: 'focus 过长，未发送给顾问。',
           }),
         }
       }

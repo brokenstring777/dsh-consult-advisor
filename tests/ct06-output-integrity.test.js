@@ -588,9 +588,9 @@ test('CT-06 补充闭环: /advisor status 显示旧版持久化 2048 来源与�
     ...legacyCfg,
     provider: 'custom-claude',
     model: 'claude-opus-5-5',
-  })
+  }, true, { verbose: true })
   assert.ok(statusText.includes('maxOut=2048 (plugin sends explicit maxTokens; legacy_persisted_2048)'), `应展示显式 2048 与来源: ${statusText}`)
-  assert.ok(statusText.includes('remove maxOutputTokens'), '应提示移除旧配置以让宿主/模型默认生效')
+  assert.match(statusText, /请移除 maxOutputTokens/, '应提示移除旧配置以让宿主/模型默认生效')
 
   const card = advisorCardView({}, buildResult('ok', {
     verdict: 'insufficient_evidence',

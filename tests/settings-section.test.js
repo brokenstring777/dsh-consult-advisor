@@ -438,7 +438,7 @@ test('未开启顾问时改高级项零派发，且保留新对话预填默认�
   assert.equal(hostCtx.llmCalls.length, 0, '未开启顾问时改高级项必须零派发')
 
   const cmd = hostCtx.registeredCommands[0]
-  const status = await cmd.handler({ agent, rawInput: 'status' })
+  const status = await cmd.handler({ agent, rawInput: 'diag' })
   assert.equal(status.kind, 'success')
   assert.match(status.text, /finalReview=off/, '全局 finalReview=true 不得静默生效')
 })

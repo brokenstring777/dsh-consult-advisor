@@ -479,10 +479,11 @@ test('命令：/advisor audit 只登记不派发；总开关、路由或策略�
 
   const marked = armAudit({ ...base, config: CONFIG, route: ROUTE })
   assert.equal(marked.kind, 'success')
-  assert.ok(/marked/i.test(marked.text))
+  assert.equal(marked.kind, 'success')
+  assert.match(marked.text, /已标记独立复核（通用）/)
   assert.equal(auditState.statusOf('s').state, 'pending')
   assert.equal(armAudit({ ...base, config: CONFIG, route: ROUTE, mode: 'status' }).kind, 'success')
-  assert.ok(/marked/i.test(armAudit({ ...base, config: CONFIG, route: ROUTE, mode: 'status' }).text))
+  assert.match(armAudit({ ...base, config: CONFIG, route: ROUTE, mode: 'status' }).text, /独立复核：已标记（通用）/)
 
   const revoked = armAudit({ ...base, config: CONFIG, route: ROUTE, mode: 'revoke' })
   assert.equal(revoked.kind, 'success')
@@ -959,7 +960,7 @@ test('边界·命令：记录处于 in_flight 或 delivered 时 armAudit 返回 
 
   const busy = armAudit({ config: { ...CONFIG }, route: ROUTE, auditState, sessionId: 's-busy', mode: 'mark' })
   assert.equal(busy.kind, 'error', '在途时再次登记必须报错')
-  assert.ok(/already registered or running/.test(busy.text), `在途时再次登记必须说明原因，实际：${busy.text}`)
+  assert.ok(/已登记或正在执行/.test(busy.text), `在途时再次登记必须说明原因，实际：${busy.text}`)
   assert.equal(auditState.statusOf('s-busy').state, 'in_flight', '被拒绝的登记不得改变在途记录')
   assert.equal(auditState.statusOf('s-busy').terminal, undefined, '被拒绝的登记不得给记录写终态')
   assert.equal(auditState.recordOf('s-busy').turn, 3, '被拒绝的登记不得改动已认领的轮次')
@@ -968,7 +969,7 @@ test('边界·命令：记录处于 in_flight 或 delivered 时 armAudit 返回 
   auditState.deliver('s-busy', { riskIds: ['R1', 'R2'], route: 'custom-gpt/gpt-6.2-sol', decisionId: 'd-1' })
   const busyAgain = armAudit({ config: { ...CONFIG }, route: ROUTE, auditState, sessionId: 's-busy', mode: 'mark' })
   assert.equal(busyAgain.kind, 'error', '已交付时再次登记必须报错')
-  assert.ok(/already delivered/i.test(busyAgain.text) && /disposition/i.test(busyAgain.text),
+  assert.ok(/已送达/.test(busyAgain.text) && /主模型逐条回应/.test(busyAgain.text),
     `已交付时的 busy 文案应区分等待回执状态，实际：${busyAgain.text}`)
   const status = auditState.statusOf('s-busy')
   assert.equal(status.state, 'delivered', '被拒绝的登记不得改变已交付记录')

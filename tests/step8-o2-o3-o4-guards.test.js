@@ -167,9 +167,9 @@ test('O3 守卫：合成全分桶计数、unreported 分母、cacheRead/cacheWri
     strategy: 'breakthrough',
     finalReview: true,
     stats,
-  })
-  assert.match(text, /tokens: 1900 in \/ 600 out, cache 6000 read \/ 800 write \(3\/9 calls reported, 6 unreported\)/)
-  assert.match(text, /Outcomes & drops:/)
+  }, true, { verbose: true })
+  assert.match(text, /用量：1900 入 \/ 600 出，缓存 6000 读 \/ 800 写（3\/9 次已上报，6 次未上报）/)
+  assert.match(text, /结果与落桶：/)
   assert.match(text, /delivered 2/)
   assert.match(text, /no_concerns 1/)
   assert.match(text, /gated 1/)
@@ -189,9 +189,9 @@ test('O3 守卫：合成全分桶计数、unreported 分母、cacheRead/cacheWri
     provider: 'anthropic',
     model: 'claude-opus',
     stats: runtime.statsOf(blockedOnlySid),
-  })
-  assert.match(blockedText, /Outcomes & drops: not_confirmed 1/)
-  assert.doesNotMatch(blockedText, /Session stats:/)
+  }, true, { verbose: true })
+  assert.match(blockedText, /结果与落桶：not_confirmed 1/)
+  assert.doesNotMatch(blockedText, /本对话统计：/)
 })
 
 test('O4 守卫：reasoningEffort 发包前能力门禁四象限与 status 生效态展示', async () => {
@@ -290,9 +290,9 @@ test('O4 守卫：reasoningEffort 发包前能力门禁四象限与 status 生�
     writeGlobal: async () => true,
     readModelInfo: () => ({ contextWindow: 200_000, reasoning: { defaultEffort: 'medium', efforts: ['low', 'medium', 'high'] } }),
   })
-  const out = await cmd.handler({ rawInput: 'status', agent: { session: { id: 's-o4' } } })
+  const out = await cmd.handler({ rawInput: 'diag', agent: { session: { id: 's-o4' } } })
   assert.equal(out.kind, 'success')
-  assert.match(out.text, /Effort: adapter default \(fallback-undeclared: configured "xhigh" not in \[low, medium, high\]\)/)
+  assert.match(out.text, /思考深度：适配器默认（回退原因：fallback_undeclared；已配置 "xhigh" 不在声明档位 \[low, medium, high\] 中）/)
 
   const defStatus = renderAdvisorStatus({
     enabled: true,
@@ -300,6 +300,6 @@ test('O4 守卫：reasoningEffort 发包前能力门禁四象限与 status 生�
     model: 'm-reason',
     reasoningEffort: '',
     modelInfo: { contextWindow: 200_000, reasoning: { defaultEffort: 'medium', efforts: ['low', 'medium', 'high'] } },
-  })
-  assert.match(defStatus, /Effort: adapter default \(model default: medium\) · declared: low, medium, high/)
+  }, true, { verbose: true })
+  assert.match(defStatus, /思考深度：适配器默认（模型默认：medium） · 声明档位：low, medium, high/)
 })

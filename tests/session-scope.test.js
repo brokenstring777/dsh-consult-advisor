@@ -231,25 +231,25 @@ test('/advisor session 只写会话覆盖，无记住模型时 on 报先选模�
 
   // 未选策略预填记住的 minimax；全局 enabled=false 不拦截本对话。
   await command.handler(invocation(' session on'))
-  result = await command.handler(invocation(' status'))
-  assert.match(result.text, /Advisor: on · p\/m \(this conversation\)/)
-  assert.match(result.text, /Session scope: enabled=on \(session\) · strategy=minimax \(session\) · model=p\/m \(session\)/)
+  result = await command.handler(invocation(' diag'))
+  assert.match(result.text, /顾问：已开启（本对话）· p\/m/)
+  assert.match(result.text, /会话覆盖：enabled=on \(session\) · strategy=minimax \(session\) · model=p\/m \(session\)/)
   assert.equal(global.enabled, false)
 
   await command.handler(invocation(' session strategy proactive'))
-  result = await command.handler(invocation(' status'))
-  assert.match(result.text, /Session scope: enabled=on \(session\) · strategy=proactive \(session\) · model=p\/m \(session\)/)
+  result = await command.handler(invocation(' diag'))
+  assert.match(result.text, /会话覆盖：enabled=on \(session\) · strategy=proactive \(session\) · model=p\/m \(session\)/)
 
   await command.handler(invocation(' session off'))
-  result = await command.handler(invocation(' status'))
-  assert.match(result.text, /Session scope: enabled=off \(session\)/)
+  result = await command.handler(invocation(' diag'))
+  assert.match(result.text, /会话覆盖：enabled=off \(session\)/)
   // inherit 已删除，应报错且状态不变。
   result = await command.handler(invocation(' session enabled inherit'))
   assert.equal(result.kind, 'error')
   await command.handler(invocation(' session reset'))
   assert.deepEqual(state.get('s1'), {})
   assert.deepEqual(globalWrites, [], '整个会话级流程不得通过 writeGlobal 改启停')
-  result = await command.handler(invocation(' status'))
+  result = await command.handler(invocation(' diag'))
   assert.match(result.text, /strategy=minimax \(remembered\)/)
   assert.match(result.text, /model=global-p\/global-m \(remembered\)/)
 })
@@ -593,8 +593,8 @@ test('安全回归：确认期间改全局隐私档、改模型 pin、执行 /ad
       if (label === '旧命令 /advisor reset') {
         // P1 专项：再发一条无关会话事件触发投影回灌，确认本对话保持关闭、零派发；记住的上次选择仅做预填。
         h.pushSessionEvent(session, { type: 'step/end', data: {} })
-        const status = await h.runAdvisorCommand(agent, ' status')
-        assert.match(status.text, /Advisor: off for this conversation/)
+        const status = await h.runAdvisorCommand(agent, ' status --verbose')
+        assert.match(status.text, /顾问：已关闭（本对话）/)
         assert.match(status.text, /model=remote\/pinned-m \(remembered\)/)
         assert.match(status.text, /strategy=minimax \(remembered\)/)
         assert.equal(h.getProjection(session).enabled, null)
@@ -717,7 +717,7 @@ test('删除全局硬刹车：全局 enabled=false 不拦截，本对话显式�
     assert.equal(res.status, 'ok')
     assert.equal(h.sent.length, 1, '全局关不再拦截本对话手动开启')
     assert.equal(h.sent[0].route.model, 'pinned-m')
-    const status = await h.runAdvisorCommand(agent, ' status')
+    const status = await h.runAdvisorCommand(agent, ' diag')
     assert.match(status.text, /strategy=breakthrough \(session\)/, '未显式指定策略时开启会把预填的协作模式原子锁定到本对话')
   } finally { h.dispose() }
 })
@@ -745,21 +745,21 @@ test('finalReview 不随本对话开启静默派发：breakthrough/minimax 不�
       for (const ev of shortTurnEvents()) h.pushSessionEvent(session, ev)
       await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
       assert.equal(h.sent.length, 0, `${strategy}: 全局 finalReview=true / finalReviewProactiveFallback=true 不得静默生效，回合收尾零派发`)
-      const status = await h.runAdvisorCommand(agent, ' status')
+      const status = await h.runAdvisorCommand(agent, ' diag')
       assert.match(status.text, /finalReview=off/)
       assert.doesNotMatch(status.text, /fallback=/, `${strategy}: 非 proactive 模式不得显示早停兜底`)
 
       // 显式开启本对话 finalReview → 回合收尾触发收尾复核。
       const onFr = await h.runAdvisorCommand(agent, ' session finalReview on')
       assert.equal(onFr.kind, 'success')
-      assert.match(onFr.text, /finalReview=on \(session\)/)
+      assert.match(onFr.text, /本对话收尾复核已开启。/)
       await h.emitAsync('agent/turn-stopping', { agent, turn: 1, signal: new AbortController().signal })
       assert.equal(h.sent.length, 1, `${strategy}: 本对话显式开启 finalReview 后收尾复核应派发`)
 
       // clear 回到关闭态（不继承全局旧值）。
       const clearFr = await h.runAdvisorCommand(agent, ' session finalReview clear')
       assert.equal(clearFr.kind, 'success')
-      assert.match(clearFr.text, /finalReview=off \(default\)/)
+      assert.match(clearFr.text, /本对话收尾复核已恢复为默认（关闭）。/)
     } finally { h.dispose() }
   }
 })
@@ -779,7 +779,7 @@ test('proactive 显式模式恢复短回合补审兜底：全局 fallback=true �
       await h.runAdvisorCommand(agent, ' remote/pinned-m')
       await h.runAdvisorCommand(agent, ' on')
       for (const ev of shortTurnEvents()) h.pushSessionEvent(session, ev)
-      const status = await h.runAdvisorCommand(agent, ' status')
+      const status = await h.runAdvisorCommand(agent, ' diag')
       assert.match(status.text, /finalReview=off/)
       if (fallback) assert.match(status.text, /finalReview=off\+early-stop-fallback/)
       else assert.doesNotMatch(status.text, /early-stop-fallback/)
@@ -813,10 +813,10 @@ test('盲审入口回归：开启顾问后 /advisor audit 登记成功并在收�
     await h.runAdvisorCommand(agent, ' session finalReview on')
     const marked = await h.runAdvisorCommand(agent, ' audit')
     assert.equal(marked.kind, 'success')
-    assert.match(marked.text, /Independent audit: marked/)
+    assert.match(marked.text, /已标记独立复核（通用）/)
     const status = await h.runAdvisorCommand(agent, ' audit status')
     assert.equal(status.kind, 'success')
-    assert.match(status.text, /marked for your next message/)
+    assert.match(status.text, /将在下一条消息收尾触发/)
   } finally { h.dispose() }
 })
 
@@ -893,8 +893,8 @@ test('迁移标记持久化：新版本重新开启的会话重启后恢复 enab
       { type: 'turn/start', data: { turn: 1 } },
       { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hello' }] } },
     ]) h.pushSessionEvent(session, ev)
-    const status = await h.runAdvisorCommand(agent, ' status')
-    assert.match(status.text, /Advisor: on · remote\/new-m \(this conversation\)/, 'v3 迁移标记的 enabled 应被信任')
+    const status = await h.runAdvisorCommand(agent, ' diag')
+    assert.match(status.text, /顾问：已开启（本对话）· remote\/new-m/, 'v3 迁移标记的 enabled 应被信任')
   } finally { h.dispose() }
 })
 
@@ -908,10 +908,10 @@ test('P1：/advisor none 关闭后投影同步 enabled=false，下一条消息�
     const { session, agent } = h.makeSession('s-none-close')
     assert.equal((await h.runAdvisorCommand(agent, ' remote/m')).kind, 'success')
     assert.equal((await h.runAdvisorCommand(agent, ' on')).kind, 'success')
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: on · remote\/m \(this conversation\)/)
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已开启（本对话）· remote\/m/)
     const off = await h.runAdvisorCommand(agent, ' none')
     assert.equal(off.kind, 'success')
-    assert.match(off.text, /Advisor: off for this conversation/)
+    assert.match(off.text, /顾问已关闭（本对话）。/)
     const projection = h.getProjection(session)
     assert.equal(projection.enabled, false, 'none 必须在投影折叠中落为 enabled=false')
     assert.equal(projection.migrated, 3, '此前新版 on 留下的迁移标记应保留，不能变成旧会话')
@@ -919,7 +919,7 @@ test('P1：/advisor none 关闭后投影同步 enabled=false，下一条消息�
       { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'next message' }] } },
       { type: 'tool/call', data: { name: 'edit', callId: 'c1', arguments: '{}' } },
     ]) h.pushSessionEvent(session, ev)
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: off for this conversation/, '下一条消息 hydrate 后仍关')
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已关闭（本对话）/, '下一条消息 hydrate 后仍关')
     let res = await h.getTool().execute({ phase: 'solve' }, {
       agent, turn: 1, step: 1, signal: new AbortController().signal,
       modelSelection: { provider: 'local', model: 'main' },
@@ -937,7 +937,7 @@ test('P1：/advisor none 关闭后投影同步 enabled=false，下一条消息�
       const { session: s2, agent: a2 } = h2.makeSession('s-none-close')
       h2.seedProjection(s2, h.getProjection(session))
       h2.pushSessionEvent(s2, { type: 'turn/start', data: { turn: 1 } })
-      assert.match((await h2.runAdvisorCommand(a2, ' status')).text, /Advisor: off for this conversation/, '重启恢复后仍关')
+      assert.match((await h2.runAdvisorCommand(a2, ' diag')).text, /顾问：已关闭（本对话）/, '重启恢复后仍关')
       const res2 = await h2.getTool().execute({ phase: 'solve' }, {
         agent: a2, turn: 1, step: 1, signal: new AbortController().signal,
         modelSelection: { provider: 'local', model: 'main' },
@@ -958,17 +958,17 @@ test('P1：legacy 会话执行 /advisor none 不得解除迁移闸门；重新�
     const { session, agent } = h.makeSession('s-legacy-none')
     h.seedProjection(session, { enabled: true, strategy: null, provider: 'remote', model: 'legacy-m', rev: 2, migrated: 0 })
     h.pushSessionEvent(session, { type: 'turn/start', data: { turn: 1 } })
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: off for this conversation/, '旧 enabled=true 首次 hydrate 被关')
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已关闭（本对话）/, '旧 enabled=true 首次 hydrate 被关')
     const none = await h.runAdvisorCommand(agent, ' none')
     assert.equal(none.kind, 'success')
-    assert.match(none.text, /Advisor: off for this conversation/)
+    assert.match(none.text, /顾问已关闭（本对话）。/)
     const afterNone = h.getProjection(session)
     assert.equal(afterNone.enabled, false)
     assert.equal(afterNone.migrated, 0, 'none 关闭不是新版重新开启，不得写迁移标记')
     // 模拟旧缓存投影仍带 enabled=true：迁移闸门必须仍有效，不能因 none 被解除而复活。
     h.seedProjection(session, { ...afterNone, enabled: true, migrated: 0 })
     h.pushSessionEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'still legacy' }] } })
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: off for this conversation/, 'none 后旧 enabled=true 仍被迁移闸门拦住')
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已关闭（本对话）/, 'none 后旧 enabled=true 仍被迁移闸门拦住')
     let res = await h.getTool().execute({ phase: 'solve' }, {
       agent, turn: 1, step: 1, signal: new AbortController().signal,
       modelSelection: { provider: 'local', model: 'main' },
@@ -979,7 +979,7 @@ test('P1：legacy 会话执行 /advisor none 不得解除迁移闸门；重新�
     // 只有本对话显式重新开启才解除闸门并带持久化迁移标记。
     const on = await h.runAdvisorCommand(agent, ' on')
     assert.equal(on.kind, 'success')
-    assert.match(on.text, /Advisor: on · remote\/legacy-m \(this conversation\)/)
+    assert.match(on.text, /顾问已开启（本对话）· remote\/legacy-m/)
     const afterOn = h.getProjection(session)
     assert.equal(afterOn.enabled, true)
     assert.equal(afterOn.migrated, 3)
@@ -1002,7 +1002,7 @@ test('P1 迁移闸门每次 hydrate 都判：首次 hydrate 非开启，后续�
     const { session, agent } = h.makeSession('s-late-legacy')
     // 首次 hydrate：投影是关闭/无覆盖，不触发旧逻辑里的首次拦截标记。
     h.pushSessionEvent(session, { type: 'turn/start', data: { turn: 1 } })
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: off for this conversation/)
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已关闭（本对话）/)
 
     // 后续折叠出旧版 enabled:true（无 v3 迁移标记）：模拟旧命令回放/增量折叠。
     h.pushSessionEvent(session, { type: 'command/run', data: { commandId: 'old-model-1', name: 'advisor', args: ' session model remote/legacy-m', source: { kind: 'user' } } })
@@ -1015,7 +1015,7 @@ test('P1 迁移闸门每次 hydrate 都判：首次 hydrate 非开启，后续�
 
     // 每次 hydrate 都必须重新拦截，不能因为首次已经 hydrate 过就放行。
     h.pushSessionEvent(session, { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'after legacy fold' }] } })
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: off for this conversation/, '后续折叠出的旧 enabled:true 仍须被拦')
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已关闭（本对话）/, '后续折叠出的旧 enabled:true 仍须被拦')
     let res = await h.getTool().execute({ phase: 'solve' }, {
       agent, turn: 1, step: 1, signal: new AbortController().signal,
       modelSelection: { provider: 'local', model: 'main' },
@@ -1025,7 +1025,7 @@ test('P1 迁移闸门每次 hydrate 都判：首次 hydrate 非开启，后续�
 
     // 再来一次无关 hydrate 仍然拦住，证明不是一次性判断。
     h.pushSessionEvent(session, { type: 'tool/call', data: { name: 'read', callId: 'c1', arguments: '{}' } })
-    assert.match((await h.runAdvisorCommand(agent, ' status')).text, /Advisor: off for this conversation/)
+    assert.match((await h.runAdvisorCommand(agent, ' diag')).text, /顾问：已关闭（本对话）/)
 
     // 本对话显式重新开启后才解除，并带迁移标记。
     assert.equal((await h.runAdvisorCommand(agent, ' on')).kind, 'success')
@@ -1084,8 +1084,8 @@ test('记住上次选择回归：新对话预填正确、未开启零派发、�
   try {
     // 1) 新对话 A：预填正确，但默认未开启 -> 四通道零派发（即便全局 enabled=true）。
     const a = h.makeSession('s-remember-a')
-    const statusA = await h.runAdvisorCommand(a.agent, ' status')
-    assert.match(statusA.text, /Advisor: off for this conversation/)
+    const statusA = await h.runAdvisorCommand(a.agent, ' diag')
+    assert.match(statusA.text, /顾问：已关闭（本对话）/)
     assert.match(statusA.text, /model=remote\/first-m \(remembered\)/)
     assert.match(statusA.text, /effort=low \(remembered\)/)
     assert.match(statusA.text, /strategy=minimax \(remembered\)/)
@@ -1115,8 +1115,8 @@ test('记住上次选择回归：新对话预填正确、未开启零派发、�
     assert.equal((await h.runAdvisorCommand(a.agent, ' session on')).kind, 'success')
 
     const b = h.makeSession('s-remember-b')
-    const statusB = await h.runAdvisorCommand(b.agent, ' status')
-    assert.match(statusB.text, /Advisor: off for this conversation/)
+    const statusB = await h.runAdvisorCommand(b.agent, ' diag')
+    assert.match(statusB.text, /顾问：已关闭（本对话）/)
     assert.match(statusB.text, /model=remote\/second-m \(remembered\)/)
     assert.match(statusB.text, /effort=high \(remembered\)/)
     assert.match(statusB.text, /strategy=breakthrough \(remembered\)/)
@@ -1144,8 +1144,8 @@ test('记住上次选择回归：新对话预填正确、未开启零派发、�
 
     assert.equal((await h.runAdvisorCommand(b.agent, ' session reasoningEffort clear')).kind, 'success')
     const c = h.makeSession('s-remember-c')
-    const statusC = await h.runAdvisorCommand(c.agent, ' status')
-    assert.match(statusC.text, /Advisor: off for this conversation/)
+    const statusC = await h.runAdvisorCommand(c.agent, ' diag')
+    assert.match(statusC.text, /顾问：已关闭（本对话）/)
     assert.match(statusC.text, /effort=adapter default \(default\)/)
     assert.match(statusC.text, /model=remote\/second-m \(remembered\)/)
     assert.match(statusC.text, /strategy=breakthrough \(remembered\)/)
@@ -1188,7 +1188,7 @@ test('思考深度派发：本对话覆盖生效且记住作下个对话预填�
     assert.equal(h.getProjection(b.session).reasoningEffort, 'low', 'B 对话已固化开启时保留 low')
     assert.equal(h.raw.reasoningEffort, 'high', '记住上次选择的思考深度用于下次新对话预填')
     assert.equal(h.raw.enabled, false, '不得写全局 enabled')
-    assert.equal((await h.runAdvisorCommand(a.agent, ' status')).text.includes('effort=high (session)'), true)
+    assert.equal((await h.runAdvisorCommand(a.agent, ' diag')).text.includes('effort=high (session)'), true)
 
     let resA = await fire(a.agent, 1)
     let resB = await fire(b.agent, 1)
@@ -1333,7 +1333,7 @@ test('原子开启重启回放：旧对话锁定自己的模型/策略/思考深
       { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '完成。' }] } } },
       { type: 'step/end', data: {} },
     ]) second.pushSessionEvent(session, ev)
-    const status = await second.runAdvisorCommand(agent, ' status')
+    const status = await second.runAdvisorCommand(agent, ' diag')
     assert.match(status.text, /model=remote\/old-m \(session\)/)
     assert.match(status.text, /strategy=breakthrough \(session\)/)
     assert.match(status.text, /effort=low \(session\)/)

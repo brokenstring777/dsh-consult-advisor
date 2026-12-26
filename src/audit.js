@@ -38,7 +38,6 @@ import {
   AUDIT_OUTPUT_CONTRACT,
   AUDIT_PROTOCOL,
   AUDIT_TEMPLATE_CHECKLISTS,
-  AUDIT_TEMPLATES,
   buildAuditStageNote,
   normalizeAuditTemplate,
   parseAuditOpinion,
@@ -372,67 +371,87 @@ function appendNotice(session, message) {
  */
 export function armAudit(deps) {
   const { config, route, auditState, sessionId, mode, template } = deps
+  const templateLabel = value => {
+    const normalized = normalizeAuditTemplate(value)
+    if (normalized === undefined) return '通用'
+    return { general: '通用', security: '安全', architecture: '架构', release: '发布' }[normalized] ?? normalized
+  }
+  const terminalLabel = terminal => {
+    const map = {
+      delivered: '已送达',
+      superseded: '已被新消息取代',
+      confirmation_timeout: '确认超时，未发送',
+      not_confirmed: '未获确认，未发送',
+      blocked_content: '内容被拦截，未发送',
+      cancelled: '已取消',
+      revoked: '已撤销',
+      failed: '执行失败',
+      dispatch_failed: '派发失败',
+      policy_off: '策略关闭，未执行',
+      resolved: '已处理完毕',
+    }
+    if (typeof terminal !== 'string' || terminal === '') return '已结束'
+    return map[terminal] ?? `已结束（${terminal}）`
+  }
   if (typeof sessionId !== 'string' || sessionId === '') {
-    return { kind: 'error', text: 'Advisor audit: no session to scope this mark to.' }
+    return { kind: 'error', text: '当前没有可用的对话会话，无法标记独立复核。' }
   }
 
   if (mode === 'status') {
     const status = auditState.statusOf(sessionId)
-    const activeTemplate = normalizeAuditTemplate(status.template)
-    const templateTag = activeTemplate !== undefined && activeTemplate !== 'general'
-      ? ` [template: ${activeTemplate}]`
-      : ''
+    const label = templateLabel(status.template)
     if (status.state === 'none') {
-      return { kind: 'success', text: 'Independent audit: not marked. Run `/advisor audit` to mark the next message.' }
+      return { kind: 'success', text: '独立复核：当前未标记。发送 /advisor audit 可标记下一条消息。' }
     }
     if (status.state === 'pending') {
       const minutes = status.expiresAt > 0 ? Math.max(1, Math.round((status.expiresAt - Date.now()) / 60000)) : 0
-      const expiry = minutes > 0 ? ` It expires in about ${minutes} min.` : ''
-      return { kind: 'success', text: `Independent audit: marked for your next message${templateTag}.${expiry} Run \`/advisor audit off\` to cancel.` }
+      const expiry = minutes > 0 ? `（约 ${minutes} 分钟后过期）` : ''
+      return { kind: 'success', text: `独立复核：已标记（${label}），将在下一条消息收尾触发${expiry}；发送 /advisor audit off 可取消。` }
     }
     if (status.state === 'expired') {
-      return { kind: 'success', text: 'Independent audit: the mark expired before a message arrived; nothing was sent.' }
+      return { kind: 'success', text: '独立复核：标记已过期，未发送任何内容。' }
     }
     if (status.state === 'armed') {
-      return { kind: 'success', text: `Independent audit: registered for this turn${templateTag}; it runs when the turn closes.` }
+      return { kind: 'success', text: `独立复核：已登记（${label}），将在本轮收尾时触发。` }
     }
     if (status.state === 'in_flight') {
-      return { kind: 'success', text: `Independent audit: running${templateTag}.` }
+      return { kind: 'success', text: `独立复核：本轮执行中（${label}）。` }
     }
     if (status.state === 'delivered') {
+      const riskCount = Number.isFinite(status.riskCount) ? status.riskCount : 0
+      const unresolved = Number.isFinite(status.unresolved) ? status.unresolved : 0
       return {
         kind: 'success',
-        text: `Independent audit: delivered${templateTag}, waiting for the main model's per-item disposition (${status.riskCount - status.unresolved} of ${status.riskCount} addressed).`,
+        text: `独立复核：已送达（${label}），待主模型逐条回应（已处理 ${riskCount - unresolved}/${riskCount}）。`,
       }
     }
-    const reason = status.reason !== '' ? ` (${status.reason})` : ''
-    return { kind: 'success', text: `Independent audit: closed as ${status.terminal ?? 'unknown'}${reason}.` }
+    return { kind: 'success', text: `独立复核：已结束（${terminalLabel(status.terminal)}）。` }
   }
 
   if (mode === 'revoke') {
     const result = auditState.revoke(sessionId)
-    if (result.ok) return { kind: 'success', text: 'Independent audit: mark cancelled; nothing will be sent.' }
+    if (result.ok) return { kind: 'success', text: '已取消独立复核标记，不会发送任何内容。' }
     if (result.status === 'busy') {
-      return { kind: 'error', text: 'Advisor audit: an audit for this turn is already running or delivered; it cannot be cancelled now.' }
+      return { kind: 'error', text: '本轮独立复核正在执行或已送达，暂不能取消。' }
     }
-    return { kind: 'success', text: 'Independent audit: nothing to cancel.' }
+    return { kind: 'success', text: '当前没有可取消的独立复核标记。' }
   }
 
   if (template !== undefined && normalizeAuditTemplate(template) === undefined) {
     return {
       kind: 'error',
-      text: `Advisor audit: unknown template "${String(template)}". Use one of: ${AUDIT_TEMPLATES.join(', ')}.`,
+      text: `独立复核模板无效："${String(template)}"；可选：general、security、architecture、release。`,
     }
   }
   const normalizedTemplate = normalizeAuditTemplate(template) ?? 'general'
   if (config.auditPolicy === 'off') {
-    return { kind: 'error', text: 'Advisor audit: this channel is turned off (auditPolicy: off).' }
+    return { kind: 'error', text: '独立复核已关闭（auditPolicy=off），无法标记。' }
   }
   if (config.enabled !== true) {
-    return { kind: 'error', text: 'Advisor audit: the advisor switch is off. Run `/advisor on` first — a mark would not run anyway.' }
+    return { kind: 'error', text: '顾问尚未开启，请先发送 /advisor on，再标记独立复核。' }
   }
   if (!route || route.provider === '' || route.model === '') {
-    return { kind: 'error', text: 'Advisor audit: no advisor model is configured.' }
+    return { kind: 'error', text: '未配置顾问模型，请先发送 /advisor <provider>/<model> 选择模型。' }
   }
   const result = auditState.mark(sessionId, config.auditMarkTtlMs, { template: normalizedTemplate })
   if (!result.ok) {
@@ -440,35 +459,28 @@ export function armAudit(deps) {
       return {
         kind: 'error',
         text: result.record?.state === 'delivered'
-          ? 'Advisor audit: an audit for this turn is already delivered and waiting for the main model\'s disposition.'
-          : 'Advisor audit: an audit for this turn is already registered or running.',
+          ? '本轮独立复核已送达，正在等待主模型逐条回应，暂不能重复标记。'
+          : '本轮独立复核已登记或正在执行，暂不能重复标记。',
       }
     }
-    return { kind: 'error', text: 'Advisor audit: could not register the mark for this session.' }
+    return { kind: 'error', text: '无法登记本会话的独立复核，请稍后重试。' }
   }
+  const label = templateLabel(normalizedTemplate)
   const checklistCount = AUDIT_TEMPLATE_CHECKLISTS[normalizedTemplate]?.length ?? 0
   if (result.status === 'already_pending') {
-    return {
-      kind: 'success',
-      text: normalizedTemplate === 'general'
-        ? 'Independent audit: already marked for your next message.'
-        : `Independent audit: already marked for your next message [template: ${normalizedTemplate}].`,
-    }
+    return { kind: 'success', text: `独立复核已标记（${label}），将在下一条消息收尾触发。` }
   }
   if (result.status === 'updated_pending') {
     return {
       kind: 'success',
       text: normalizedTemplate === 'general'
-        ? 'Independent audit: updated pending mark to the general template for your next message.'
-        : `Independent audit: updated pending mark to template "${normalizedTemplate}" (${checklistCount}-item domain checklist) for your next message.`,
+        ? '独立复核标记已更新为「通用」，将在下一条消息收尾触发。'
+        : `独立复核标记已更新为「${label}」（${checklistCount} 项领域清单），将在下一条消息收尾触发。`,
     }
   }
-  const templateIntro = normalizedTemplate === 'general'
-    ? ''
-    : ` [template: ${normalizedTemplate}, ${checklistCount}-item domain checklist]`
   return {
     kind: 'success',
-    text: `Independent audit: marked${templateIntro}. It runs once when your next message's turn closes and always shows a full-pack confirmation preview before sending. The evidence pack includes only the first task message, your next message, and this turn's tool results (middle turns are excluded; restate any multi-turn context in your message).`,
+    text: `已标记独立复核（${label}）：将在下一条消息收尾触发，发送前会弹出全包确认预览。发送 /advisor audit off 可取消。\n证据包仅含首条任务与本轮内容。`,
   }
 }
 

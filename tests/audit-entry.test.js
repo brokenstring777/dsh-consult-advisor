@@ -29,22 +29,22 @@ function statusOf(overrides = {}) {
     auditPolicy: 'explicit',
     auditFamilyPolicy: 'prefer_different',
     ...overrides,
-  })
+  }, true, { verbose: true })
 }
 
 test('status：无登记时仍显示 audit 可用性、策略、路由、谱系策略、用法与登记状态', () => {
   const text = statusOf()
-  assert.match(text, /Explicit audit: available · auditPolicy=explicit · route=antigravity\/claude-opus-5-5 · lineage=prefer_different · usage: \/advisor audit marks the next message · registration: none/)
+  assert.match(text, /独立复核：可用 · auditPolicy=explicit · 路由=antigravity\/claude-opus-5-5 · lineage=prefer_different · 用法：\/advisor audit 标记下一条消息 · 登记=none/)
   assert.doesNotMatch(text, /audit=(pending|armed|in_flight|delivered|closed)/, '无登记时不得伪造现行状态')
 })
 
 test('status：关闭总开关 / auditPolicy=off / 谱系强制不同 / 已有登记分别如实显示', () => {
-  assert.match(statusOf({ enabled: false }), /Explicit audit: unavailable \(advisor is off\)/)
-  assert.match(statusOf({ auditPolicy: 'off' }), /Explicit audit: unavailable \(auditPolicy=off\)/)
-  assert.match(statusOf({ auditFamilyPolicy: 'require_verified_different' }), /Explicit audit: blocked \(require_verified_different cannot be verified on this host/)
-  assert.match(statusOf({ auditStatus: { state: 'pending' } }), /registration: pending/)
-  assert.match(statusOf({ auditStatus: { state: 'closed', terminal: 'expired' } }), /registration: closed \(expired\)/)
-  assert.match(statusOf({ provider: '', model: '' }), /Explicit audit: unavailable \(no advisor route configured\)/)
+  assert.match(statusOf({ enabled: false }), /独立复核：不可用（顾问未开启）/)
+  assert.match(statusOf({ auditPolicy: 'off' }), /独立复核：不可用（auditPolicy=off）/)
+  assert.match(statusOf({ auditFamilyPolicy: 'require_verified_different' }), /独立复核：受阻（require_verified_different 在当前宿主无法核验，派发会以 family_unverified 被拒绝）/)
+  assert.match(statusOf({ auditStatus: { state: 'pending' } }), /登记=pending/)
+  assert.match(statusOf({ auditStatus: { state: 'closed', terminal: 'expired' } }), /登记=closed\(expired\)/)
+  assert.match(statusOf({ provider: '', model: '' }), /独立复核：不可用（未配置顾问模型）/)
 })
 
 test('/advisor status 命令在无登记会话下返回可用提示且不触发登记', async () => {
@@ -60,12 +60,12 @@ test('/advisor status 命令在无登记会话下返回可用提示且不触发�
     writeSession: () => ({}),
     resetSession: () => {},
   })
-  const result = await cmd.handler({ rawInput: 'status', agent: { session: { id: 's-audit-entry' } } })
+  const result = await cmd.handler({ rawInput: 'status --verbose', agent: { session: { id: 's-audit-entry' } } })
   assert.equal(result.kind, 'success')
-  assert.match(result.text, /Advisor: off for this conversation\./)
+  assert.match(result.text, /顾问：已关闭（本对话）· antigravity\/claude-opus-5-5（沿用上次）/)
   assert.match(result.text, /model=antigravity\/claude-opus-5-5 \(remembered\)/)
-  assert.match(result.text, /Explicit audit: unavailable \(advisor is off\) · auditPolicy=explicit · route=antigravity\/claude-opus-5-5 · lineage=prefer_different/)
-  assert.match(result.text, /usage: \/advisor audit marks the next message · registration: none/)
+  assert.match(result.text, /独立复核：不可用（顾问未开启） · auditPolicy=explicit · 路由=antigravity\/claude-opus-5-5 · lineage=prefer_different/)
+  assert.match(result.text, /用法：\/advisor audit 标记下一条消息 · 登记=none/)
   assert.equal(armCalls, 0, 'status 必须只读，不得调用 armAudit')
 })
 

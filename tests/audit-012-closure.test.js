@@ -252,8 +252,8 @@ test('截断 P1-9 新口径：显式上限原样透出、旧 maxInputTokens 静�
     maxConversationBytes: 120000,
     maxConversationBytesExplicit: true,
     maxResponseBytes: 16384,
-  })
+  }, true, { verbose: true })
   assert.ok(!statusText.includes('maxInputTokens'), statusText)
-  assert.ok(statusText.includes('maxConversationBytes: configured=120000B'), statusText)
-  assert.ok(statusText.includes('maxResponseBytes: configured=16384B (local response text limit, unchanged and independent of provider maxTokens)'), statusText)
+  assert.ok(statusText.includes('maxConversationBytes：configured=120000B'), statusText)
+  assert.ok(statusText.includes('maxResponseBytes：configured=16384B（本地响应文本上限，独立于 provider maxTokens）'), statusText)
 })
