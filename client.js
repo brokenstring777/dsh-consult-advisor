@@ -126,6 +126,14 @@ window.__ModuleLoader__.load({
         probeErrEmpty: '返回空正文，建议降低思考深度或重试',
         probeErrNoEndpoint: '当前环境未挂载测活接口，可在对话运行 /advisor test',
         probeErrGeneric: '测活失败：{detail}',
+        livePhaseThinking: '思考中',
+        livePhaseOutput: '输出中',
+        livePhaseClosing: '收尾中',
+        livePhaseQuiet: '等待上游响应',
+        livePhaseConnecting: '连接中',
+        liveUsageSessionCount: '本对话已调用 {n} 次',
+        liveUsageSessionLimit: '本对话 {used}/{max} 次',
+        liveUsageDayLimit: '今日 {used}/{max} 次',
       },
       en: {
         nav: 'Advisor',
@@ -240,6 +248,14 @@ window.__ModuleLoader__.load({
         probeErrEmpty: 'Empty reply body; try a lower thinking depth or retry',
         probeErrNoEndpoint: 'Probe endpoint unavailable here; run /advisor test in chat',
         probeErrGeneric: 'Probe failed: {detail}',
+        livePhaseThinking: 'Thinking',
+        livePhaseOutput: 'Writing',
+        livePhaseClosing: 'Finishing',
+        livePhaseQuiet: 'Waiting for upstream',
+        livePhaseConnecting: 'Connecting',
+        liveUsageSessionCount: '{n} calls in this chat',
+        liveUsageSessionLimit: 'This chat {used}/{max}',
+        liveUsageDayLimit: 'Today {used}/{max}',
       },
     }
 
@@ -255,6 +271,7 @@ window.__ModuleLoader__.load({
       // 仅做位移/缩放，不淡入：弹窗从第一帧起就完全不透明，不会在动画期间透出下层文字。
       '@keyframes ca-pop-in{from{transform:translateY(4px) scale(.985)}to{transform:translateY(0) scale(1)}}',
       '@keyframes ca-effort-in{from{opacity:0;transform:translateY(-2px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}',
+      '@keyframes ca-dot-pulse{0%,100%{opacity:.55;transform:scale(.9)}50%{opacity:1;transform:scale(1.1)}}',
       // ---- 通用提示与基础控件（0.15.0 的全局设置页样式见文件末尾 .ca-settings*） ----
       '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:600px}',
       '.ca-warnBanner{padding:7px 10px;border-radius:var(--dsw-radius-sm,8px);font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:rgba(245,158,11,.1);border:.5px solid rgba(245,158,11,.28)}',
@@ -286,6 +303,7 @@ window.__ModuleLoader__.load({
       '.ca-capsuleDot[data-enabled-dot="true"],.ca-capsuleDot[data-dot-state="on"]{background-color:var(--dsw-alias-state-success-primary,#10b981)}',
       '.ca-capsuleDot[data-dot-state="off"]{background-color:var(--dsw-static-neutral-400,#9ca3af)}',
       '.ca-capsuleDot[data-dot-state="pending"],.ca-capsuleDot[data-dot-state="warn"]{background-color:var(--dsw-alias-state-warn-primary,#f59e0b)}',
+      '.ca-capsuleDot[data-active="true"]{animation:ca-dot-pulse 1.4s ease-in-out infinite}',
       '@container (max-width:520px){.ca-capsule{padding:0 6px}}',
 
       // ---- 胶囊弹出菜单（对齐 DSH 原生模型选择器 ._9r0rkG_menu / settingsMenu） ----
@@ -387,6 +405,12 @@ window.__ModuleLoader__.load({
       '.ca-popSingle .ca-capsuleNotice.ca-hint[data-hint="need-model"],.ca-popSingle .ca-capsuleNotice.ca-hint[data-hint="need-model-before-enable"]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '.ca-pop .ca-warnBanner{color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background-color:var(--dsw-alias-state-warn-tertiary,rgba(245,158,11,.12));border:0}',
       '.ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#6D6B64);margin-top:0}',
+      '.ca-liveBar{display:flex;align-items:center;gap:6px;min-width:0;margin:2px 4px 4px;padding:6px 8px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.1));color:var(--dsw-alias-label-primary,#141413);font-size:11.5px;line-height:16px}',
+      '.ca-liveBarDot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#4c78ff);animation:ca-dot-pulse 1.4s ease-in-out infinite}',
+      '.ca-liveBarText{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.ca-liveBarRoute{color:var(--dsw-alias-label-tertiary,#6D6B64)}',
+      '.ca-liveBarTime{flex:none;color:var(--dsw-alias-label-secondary,#3D3D3A);font-variant-numeric:tabular-nums}',
+      '.ca-sessionUsage{margin:2px 8px 4px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}',
       '.ca-popCell:focus-visible,.ca-menuBackBtn:focus-visible,.ca-menuOption:focus-visible,.ca-menuItem:focus-visible,.ca-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:-1px}',
       '.ca-catalogStatus{padding:6px 8px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:12px;line-height:18px;white-space:normal}',
       // 开关：对齐 DSH 原生 .PoE2lq_switch（36×20，2px 内边距，16×16 滑块）。
@@ -400,13 +424,15 @@ window.__ModuleLoader__.load({
       // 深色主题对比度覆盖
       'body[data-ds-dark-theme] .ca-pop .ca-warnBanner{color:#fcd34d;background-color:rgba(245,158,11,.16)}',
       'body[data-ds-dark-theme] .ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#9C9A92)}',
+      'body[data-ds-dark-theme] .ca-liveBar{background:rgba(76,120,255,.16)}',
+      'body[data-ds-dark-theme] .ca-sessionUsage{color:var(--dsw-alias-label-tertiary,#9C9A92)}',
       '.ca-probeStatus{margin:1px 8px 4px;padding:4px 8px;border-radius:var(--dsw-radius-sm,6px);font-size:11.5px;line-height:16px;white-space:normal;word-break:break-word}',
       '.ca-probeOk{color:var(--dsw-alias-state-success-primary,#15803d);background:rgba(16,185,129,.1)}',
       '.ca-probeErr{color:var(--dsw-alias-state-danger,#b42318);background:rgba(239,68,68,.09)}',
       'body[data-ds-dark-theme] .ca-probeOk{color:#34d399;background:rgba(16,185,129,.16)}',
       'body[data-ds-dark-theme] .ca-probeErr{color:#fca5a5;background:rgba(239,68,68,.16)}',
       'body[data-ds-dark-theme] .ca-popSingle .ca-capsuleNotice.ca-hint{color:var(--dsw-alias-label-secondary,#C2C0B6);background-color:rgba(255,255,255,.06)}',
-      '@media (prefers-reduced-motion:reduce){.ca-pop{animation:none}.ca-switch,.ca-switchKnob,.ca-popCell,.ca-menuBackBtn,.ca-menuOption,.ca-menuItem{transition:none}}',
+      '@media (prefers-reduced-motion:reduce){.ca-pop{animation:none}.ca-switch,.ca-switchKnob,.ca-popCell,.ca-menuBackBtn,.ca-menuOption,.ca-menuItem{transition:none}.ca-capsuleDot[data-active="true"],.ca-liveBarDot{animation:none}}',
       '@media (max-width:300px){.ca-pop.ca-popSingle{padding:3px;border-radius:var(--dsw-radius-md,8px)}}',
       // ---- 设置页「顾问」小节（对齐 DSH 原生设置页卡片与开关风格，仅 4 项全局高级配置） ----
       '.ca-settingsPage{display:flex;flex-direction:column;gap:16px;padding:4px 0 16px;color:var(--dsw-alias-label-primary,inherit)}',
@@ -514,6 +540,7 @@ window.__ModuleLoader__.load({
 
     var NS = 'consult-advisor'
     var PROBE_PATH = '/plugins/consult-advisor/test'
+    var STATS_PATH = '/plugins/consult-advisor/stats'
     var REVIEW_ACTION_PATH = '/plugins/consult-advisor/review-action'
 
     function normalizeKey(provider, model) {
@@ -559,6 +586,14 @@ window.__ModuleLoader__.load({
       return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
     }
 
+    function formatElapsedSec(ms) {
+      var total = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0
+      var minutes = Math.floor(total / 60)
+      var seconds = total % 60
+      if (minutes <= 0) return total + 's'
+      return minutes + 'm ' + (seconds < 10 ? '0' : '') + seconds + 's'
+    }
+
     /**
      * 归一化预算上限：0 表示不限；非法值退回 0（不限）。
      * @param {unknown} raw 原始值。
@@ -581,6 +616,50 @@ window.__ModuleLoader__.load({
         return window.location.origin
       }
       return ''
+    }
+
+    /**
+     * 只读拉取当前会话的轻量统计与在途进度。
+     *
+     * 仅使用 GET + no-store；不发送任何会话正文。404/401/403 或网络异常视为
+     * 宿主未提供该只读端点（停止轮询），429 交由调用方退避重试。
+     * @param {string} sessionId 当前会话 id。
+     * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
+     */
+    function fetchSessionStats(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') {
+        return Promise.resolve({ ok: false, unsupported: true })
+      }
+      var fetchFn = resolveFetchFn()
+      if (!fetchFn) return Promise.resolve({ ok: false, unsupported: true })
+      var url = resolveHttpOrigin() + STATS_PATH + '?sessionId=' + encodeURIComponent(sessionId)
+      var request
+      try {
+        request = fetchFn(url, { method: 'GET', cache: 'no-store' })
+      } catch (_error) {
+        return Promise.resolve({ ok: false, unsupported: true })
+      }
+      return Promise.resolve(request).then(function (res) {
+        if (!res) return { ok: false, unsupported: true }
+        var status = typeof res.status === 'number' ? res.status : 0
+        if (status === 429) return { ok: false, rateLimited: true }
+        var ok = res.ok === true || (status >= 200 && status < 300)
+        if (!ok) return { ok: false, unsupported: true }
+        return Promise.resolve(res.json()).then(function (data) {
+          if (data && data.ok === true) {
+            return {
+              ok: true,
+              session: data.session === undefined || data.session === null ? null : data.session,
+              global: data.global === undefined || data.global === null ? null : data.global,
+            }
+          }
+          return { ok: false, unsupported: true }
+        }, function () {
+          return { ok: false, unsupported: true }
+        })
+      }, function () {
+        return { ok: false, unsupported: true }
+      })
     }
 
     function postProbe(payload) {
@@ -1393,6 +1472,14 @@ window.__ModuleLoader__.load({
         // 胶囊必须与 /advisor 状态一致显示为关闭，一次点击发送 session on 重新开启。
         var enabled = sessionProjection !== null && sessionProjection.enabled === true && !needsReenable
         var confirmBeforeSend = value.confirmBeforeSend === true
+        var currentMain = mainModelProjection
+          ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
+          : null
+        var mainRouteKey = currentMain && typeof currentMain.provider === 'string' && typeof currentMain.model === 'string'
+          ? normalizeKey(currentMain.provider, currentMain.model) : ''
+        var routeKey = hasModel ? normalizeKey(provider, model) : ''
+        var sameModelAsMain = mainRouteKey !== '' && routeKey !== '' && mainRouteKey === routeKey
+        var sameModelConflict = enabled && sameModelAsMain
 
         var openState = useState(false)
         var open = openState[0]
@@ -1430,11 +1517,15 @@ window.__ModuleLoader__.load({
         var probeStateHook = useState({ status: 'idle' })
         var probeState = probeStateHook[0]
         var setProbeState = probeStateHook[1]
+        var statsStateHook = useState({ sessionId: '', session: null, global: null })
+        var statsState = statsStateHook[0]
+        var setStatsState = statsStateHook[1]
 
         var wrapRef = useRef(null)
         var triggerRef = useRef(null)
         var popRef = useRef(null)
         var probeSeqRef = useRef(0)
+        var livePollMetaRef = useRef({ sessionId: '', unsupported: false, rateLimited: false })
         var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
         var probeDisabled = controlsDisabled || !hasModel || probeState.status === 'loading'
 
@@ -1465,6 +1556,113 @@ window.__ModuleLoader__.load({
           })
           return function () { live = false }
         }, [remoteReady, open, retryKey])
+
+        // 切换会话时清空旧统计并复位 unsupported / rateLimited；渲染侧再按 sessionId 匹配兜底，
+        // 避免新会话首帧误显示上一个会话的在途进度。
+        useEffect(function () {
+          livePollMetaRef.current = { sessionId: sessionId, unsupported: false, rateLimited: false }
+          setStatsState(function (prev) {
+            if (!prev || prev.sessionId === sessionId) return prev
+            return { sessionId: sessionId, session: null, global: null }
+          })
+        }, [sessionId])
+
+        // 只读轮询：仅在面板打开或本对话顾问已开启且路由不冲突时串行拉取。
+        // 有在途请求 1.5s；无在途且已开启 3s；只打开未开启且无在途时只拉一次。
+        useEffect(function () {
+          if (isSubagent || sessionId === '') return
+          var wantsLive = open === true || (enabled === true && !sameModelConflict)
+          if (!wantsLive) return
+          var meta = livePollMetaRef.current
+          if (!meta || meta.sessionId !== sessionId) {
+            meta = { sessionId: sessionId, unsupported: false, rateLimited: false }
+            livePollMetaRef.current = meta
+          }
+          if (meta.unsupported) return
+          var alive = true
+          var timer = null
+          var inFlight = false
+          var doc = typeof document !== 'undefined' ? document : null
+          var isHidden = function () {
+            return doc !== null && doc.visibilityState === 'hidden'
+          }
+          var clearTimer = function () {
+            if (timer !== null) {
+              if (typeof clearTimeout === 'function') clearTimeout(timer)
+              timer = null
+            }
+          }
+          var schedule = function (delay) {
+            if (!alive || meta.unsupported || isHidden() || timer !== null) return
+            timer = setTimeout(function () {
+              timer = null
+              if (!alive || meta.unsupported || isHidden()) return
+              poll()
+            }, delay)
+            if (timer && typeof timer.unref === 'function') timer.unref()
+          }
+          var poll = function () {
+            if (!alive || meta.unsupported || isHidden() || inFlight) return
+            inFlight = true
+            var request
+            try {
+              request = fetchSessionStats(sessionId)
+            } catch (_error) {
+              request = Promise.resolve({ ok: false, unsupported: true })
+            }
+            Promise.resolve(request).then(function (result) {
+              inFlight = false
+              if (!alive || meta.sessionId !== sessionId) return
+              if (result && result.ok === true) {
+                meta.rateLimited = false
+                var nextSession = result.session !== null && typeof result.session === 'object' ? result.session : null
+                var nextGlobal = result.global !== null && typeof result.global === 'object' ? result.global : null
+                setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal })
+                if (meta.unsupported || isHidden()) return
+                var activeCount = nextSession && Array.isArray(nextSession.activeRequests) ? nextSession.activeRequests.length : 0
+                var delay = activeCount > 0 ? 1500 : (enabled === true ? 3000 : 0)
+                if (delay > 0) schedule(delay)
+                return
+              }
+              if (result && result.rateLimited === true) {
+                meta.rateLimited = true
+                schedule(10000)
+                return
+              }
+              meta.unsupported = true
+              clearTimer()
+              setStatsState({ sessionId: sessionId, session: null, global: null })
+            }, function () {
+              inFlight = false
+              if (!alive || meta.sessionId !== sessionId) return
+              meta.unsupported = true
+              clearTimer()
+              setStatsState({ sessionId: sessionId, session: null, global: null })
+            })
+          }
+          var onVisibilityChange = function () {
+            if (!alive) return
+            if (isHidden()) { clearTimer(); return }
+            if (meta.unsupported) return
+            clearTimer()
+            poll()
+          }
+          if (doc && typeof doc.addEventListener === 'function') {
+            doc.addEventListener('visibilitychange', onVisibilityChange)
+          }
+          if (!isHidden()) {
+            if (meta.rateLimited) schedule(10000)
+            else if (open === true) poll()
+            else schedule(120)
+          }
+          return function () {
+            alive = false
+            clearTimer()
+            if (doc && typeof doc.removeEventListener === 'function') {
+              doc.removeEventListener('visibilitychange', onVisibilityChange)
+            }
+          }
+        }, [sessionId, isSubagent, open, enabled, sameModelConflict])
 
         useEffect(function () {
           if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
@@ -1551,14 +1749,59 @@ window.__ModuleLoader__.load({
         var hasEffortChoices = hasModel && effortChoices.length > 1
         var strategyLabel = strategy === 'proactive' ? t.strategyProactive : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
         var strategyShort = strategy === 'proactive' ? t.strategyProactiveShort : (strategy === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
-        var currentMain = mainModelProjection
-          ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
-          : null
-        var mainRouteKey = currentMain && typeof currentMain.provider === 'string' && typeof currentMain.model === 'string'
-          ? normalizeKey(currentMain.provider, currentMain.model) : ''
-        var routeKey = hasModel ? normalizeKey(provider, model) : ''
-        var sameModelAsMain = mainRouteKey !== '' && routeKey !== '' && mainRouteKey === routeKey
-        var sameModelConflict = enabled && sameModelAsMain
+        var isZh = t.nav === '顾问'
+        var currentStats = statsState && statsState.sessionId === sessionId ? statsState : null
+        var liveSession = currentStats && currentStats.session && typeof currentStats.session === 'object' ? currentStats.session : null
+        var liveActiveRequests = liveSession && Array.isArray(liveSession.activeRequests)
+          ? liveSession.activeRequests
+          : []
+        var liveCount = liveActiveRequests.length
+        var hasLive = liveCount > 0
+        var liveRequest = hasLive ? liveActiveRequests[0] : null
+        var livePhase = liveRequest && typeof liveRequest.phase === 'string' && liveRequest.phase !== '' ? liveRequest.phase : 'connecting'
+        var liveActivity = liveRequest && typeof liveRequest.activity === 'string' ? liveRequest.activity : ''
+        var livePhaseText = livePhase === 'thinking'
+          ? t.livePhaseThinking
+          : (livePhase === 'output'
+            ? t.livePhaseOutput
+            : (livePhase === 'closing'
+              ? t.livePhaseClosing
+              : (liveActivity === 'quiet' && livePhase !== 'output' ? t.livePhaseQuiet : t.livePhaseConnecting)))
+        var liveElapsedText = formatElapsedSec(liveRequest ? liveRequest.elapsedMs : 0)
+        var liveRoute = liveRequest && typeof liveRequest.route === 'string' ? liveRequest.route : ''
+        var liveExtraCount = liveCount > 1 ? ' +' + (liveCount - 1) : ''
+        var liveSummaryText = livePhaseText + liveExtraCount + ' · ' + liveElapsedText
+
+        var liveUsageText = ''
+        if (liveSession) {
+          var liveBudget = liveSession.budget && typeof liveSession.budget === 'object' ? liveSession.budget : null
+          var pickLiveNumber = function () {
+            for (var liveNumberIndex = 0; liveNumberIndex < arguments.length; liveNumberIndex += 1) {
+              var liveNumber = arguments[liveNumberIndex]
+              if (typeof liveNumber === 'number' && Number.isFinite(liveNumber)) return liveNumber
+            }
+            return 0
+          }
+          var liveSessionMax = liveBudget ? pickLiveNumber(liveBudget.limitSessionCalls, liveBudget.session && liveBudget.session.maxCalls, liveBudget.session && liveBudget.session.limit) : 0
+          var liveDayMax = liveBudget ? pickLiveNumber(liveBudget.limitDayCalls, liveBudget.day && liveBudget.day.maxCalls, liveBudget.day && liveBudget.day.limit) : 0
+          var liveTotalCalls = pickLiveNumber(liveSession.totalCalls)
+          var liveSessionUsed = liveSessionMax > 0
+            ? pickLiveNumber(liveBudget && liveBudget.sessionCalls, liveBudget && liveBudget.session && liveBudget.session.used, liveBudget && liveBudget.session && liveBudget.session.calls, liveTotalCalls)
+            : liveTotalCalls
+          var liveDayUsed = liveBudget ? pickLiveNumber(liveBudget.dayCalls, liveBudget.day && liveBudget.day.used, liveBudget.day && liveBudget.day.calls) : 0
+          if (liveTotalCalls > 0 || liveSessionMax > 0 || liveDayMax > 0) {
+            var liveUsageParts = []
+            if (liveSessionMax > 0) {
+              liveUsageParts.push(t.liveUsageSessionLimit.replace('{used}', String(liveSessionUsed)).replace('{max}', String(liveSessionMax)))
+            } else if (liveTotalCalls > 0) {
+              liveUsageParts.push(t.liveUsageSessionCount.replace('{n}', String(liveTotalCalls)))
+            }
+            if (liveDayMax > 0) {
+              liveUsageParts.push(t.liveUsageDayLimit.replace('{used}', String(liveDayUsed)).replace('{max}', String(liveDayMax)))
+            }
+            liveUsageText = liveUsageParts.join(' · ')
+          }
+        }
         var capsuleState = !enabled ? 'off' : (hasModel ? (sameModelConflict ? 'warn' : 'on') : 'warn')
         var dotState = needsReenable ? 'pending' : capsuleState
         var capsuleStatusText = needsReenable
@@ -1567,10 +1810,14 @@ window.__ModuleLoader__.load({
         var capsuleAria = needsReenable
           ? t.capsuleAriaReenable
           : (!enabled ? t.capsuleAriaOff : (!hasModel ? t.capsuleAriaNoModel : (sameModelConflict ? t.capsuleAriaSameModel : t.capsuleAriaOn)))
-        var isZh = t.nav === '顾问'
+        if (hasLive) {
+          capsuleAria = capsuleAria + (isZh ? '（' + liveSummaryText + '）' : ' (' + liveSummaryText + ')')
+        }
         var tooltipModel = hasModel ? displayName : t.menuNone
         var capsuleTitle = t.nav
-          + (isZh ? '（' + capsuleStatusText + '）：' : ' (' + capsuleStatusText + '): ')
+          + (isZh
+            ? '（' + capsuleStatusText + (hasLive ? ' · ' + liveSummaryText : '') + '）：'
+            : ' (' + capsuleStatusText + (hasLive ? ' · ' + liveSummaryText : '') + '): ')
           + tooltipModel
           + ' · ' + strategyLabel
           + ' · ' + t.thinkingDepth + (isZh ? '：' : ': ') + effortDisplay
@@ -1682,6 +1929,20 @@ window.__ModuleLoader__.load({
           : null
 
         var homeChildren = []
+        if (hasLive) {
+          homeChildren.push(h('div', {
+            key: 'advisorLive',
+            className: 'ca-liveBar',
+            role: 'status',
+            'data-advisor-live': 'true',
+            'data-active-phase': livePhase,
+          },
+          h('span', { className: 'ca-liveBarDot', 'aria-hidden': 'true' }),
+          h('span', { className: 'ca-liveBarText' },
+            livePhaseText + liveExtraCount,
+            liveRoute !== '' ? h('span', { className: 'ca-liveBarRoute' }, ' · ' + liveRoute) : null),
+          h('span', { className: 'ca-liveBarTime' }, liveElapsedText)))
+        }
         if (!hasModel) {
           homeChildren.push(h('div', { key: 'needModel', className: 'ca-capsuleNotice ca-hint', 'data-hint': 'need-model' }, t.enabledHintNeedModel))
         }
@@ -1785,6 +2046,13 @@ window.__ModuleLoader__.load({
         homeChildren.push(sameModelWarnNode)
         if (confirmBeforeSend && enabled) {
           homeChildren.push(h('div', { key: 'confirm', className: 'ca-capsuleNotice ca-hint' }, t.enableConfirmNotice))
+        }
+        if (liveUsageText !== '') {
+          homeChildren.push(h('div', {
+            key: 'sessionUsage',
+            className: 'ca-sessionUsage',
+            'data-advisor-session-usage': 'true',
+          }, liveUsageText))
         }
 
         function renderSubHeader(titleText) {
@@ -1901,6 +2169,8 @@ window.__ModuleLoader__.load({
           className: 'ca-capsule',
           'data-state': capsuleState,
           'data-dot-state': dotState,
+          'data-active': hasLive ? 'true' : undefined,
+          'data-active-phase': hasLive ? livePhase : undefined,
           'data-same-model': sameModelConflict ? 'true' : 'false',
           'data-enabled': enabled ? 'true' : 'false',
           'data-strategy': strategy,
@@ -1919,6 +2189,7 @@ window.__ModuleLoader__.load({
           className: 'ca-capsuleDot',
           'data-enabled-dot': enabled ? 'true' : 'false',
           'data-dot-state': dotState,
+          'data-active': hasLive ? 'true' : undefined,
           'aria-hidden': 'true',
         }))
 
@@ -3020,6 +3291,11 @@ window.__ModuleLoader__.load({
     exports.__catalog = {
       loadCatalogFromRemote: loadCatalogFromRemote,
       resolveCatalogNamespace: resolveCatalogNamespace,
+    }
+    exports.__liveStats = {
+      STATS_PATH: STATS_PATH,
+      fetchSessionStats: fetchSessionStats,
+      formatElapsedSec: formatElapsedSec,
     }
     exports.__reviewRow = {
       isAdvisorReviewMessageEvent: isAdvisorReviewMessageEvent,

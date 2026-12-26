@@ -2,6 +2,7 @@
 
 var NS = 'consult-advisor'
 var PROBE_PATH = '/plugins/consult-advisor/test'
+var STATS_PATH = '/plugins/consult-advisor/stats'
 var REVIEW_ACTION_PATH = '/plugins/consult-advisor/review-action'
 
 function normalizeKey(provider, model) {
@@ -47,6 +48,14 @@ function formatDurationMs(ms) {
   return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
 }
 
+function formatElapsedSec(ms) {
+  var total = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0
+  var minutes = Math.floor(total / 60)
+  var seconds = total % 60
+  if (minutes <= 0) return total + 's'
+  return minutes + 'm ' + (seconds < 10 ? '0' : '') + seconds + 's'
+}
+
 /**
  * 归一化预算上限：0 表示不限；非法值退回 0（不限）。
  * @param {unknown} raw 原始值。
@@ -69,6 +78,50 @@ function resolveHttpOrigin() {
     return window.location.origin
   }
   return ''
+}
+
+/**
+ * 只读拉取当前会话的轻量统计与在途进度。
+ *
+ * 仅使用 GET + no-store；不发送任何会话正文。404/401/403 或网络异常视为
+ * 宿主未提供该只读端点（停止轮询），429 交由调用方退避重试。
+ * @param {string} sessionId 当前会话 id。
+ * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
+ */
+function fetchSessionStats(sessionId) {
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    return Promise.resolve({ ok: false, unsupported: true })
+  }
+  var fetchFn = resolveFetchFn()
+  if (!fetchFn) return Promise.resolve({ ok: false, unsupported: true })
+  var url = resolveHttpOrigin() + STATS_PATH + '?sessionId=' + encodeURIComponent(sessionId)
+  var request
+  try {
+    request = fetchFn(url, { method: 'GET', cache: 'no-store' })
+  } catch (_error) {
+    return Promise.resolve({ ok: false, unsupported: true })
+  }
+  return Promise.resolve(request).then(function (res) {
+    if (!res) return { ok: false, unsupported: true }
+    var status = typeof res.status === 'number' ? res.status : 0
+    if (status === 429) return { ok: false, rateLimited: true }
+    var ok = res.ok === true || (status >= 200 && status < 300)
+    if (!ok) return { ok: false, unsupported: true }
+    return Promise.resolve(res.json()).then(function (data) {
+      if (data && data.ok === true) {
+        return {
+          ok: true,
+          session: data.session === undefined || data.session === null ? null : data.session,
+          global: data.global === undefined || data.global === null ? null : data.global,
+        }
+      }
+      return { ok: false, unsupported: true }
+    }, function () {
+      return { ok: false, unsupported: true }
+    })
+  }, function () {
+    return { ok: false, unsupported: true }
+  })
 }
 
 function postProbe(payload) {

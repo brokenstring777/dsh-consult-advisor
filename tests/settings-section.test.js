@@ -395,7 +395,8 @@ test('未开启顾问时改高级项零派发，且保留新对话预填默认�
     const frToggle = findNodes(capsuleTree, n => n.type === 'button' && n.props?.['data-action'] === 'toggle-final-review')[0]
     assert.equal(frToggle.props['aria-checked'], false, '全局 finalReview=true 不得静默生效')
     assert.equal(clientEnv.commandCalls.length, 0)
-    assert.equal(clientEnv.fetchCalls.length, 0)
+    assert.equal(clientEnv.fetchCalls.length, 1, '打开胶囊仅允许只读拉取一次会话统计')
+    assert.match(String(clientEnv.fetchCalls[0][0]), /\/plugins\/consult-advisor\/stats\?sessionId=sess-new$/)
   } finally {
     clientEnv.harness.unmount()
     clientEnv.ctx.dispose()

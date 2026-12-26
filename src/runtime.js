@@ -1949,16 +1949,17 @@ export function createRuntime(options = {}) {
       const main = mainUsageOfSessionId(sessionId)
       // 预算状态挂在会话统计上：状态面板与只读统计路由共用这一份快照。
       const budget = insights?.budget?.snapshot(sessionId)
+      const activeRequests = runtime.activeRequestStats(sessionId).filter(item => item.outcome === 'pending')
       // 主模型用量与顾问调用次数互相独立：主模型每一轮都在花 token，哪怕
       // 这一轮没有问过顾问。所以任何一边有数据都要能读出来。
-      if (stat === undefined && main === undefined && budget === undefined) return undefined
+      if (stat === undefined && main === undefined && budget === undefined && activeRequests.length === 0) return undefined
       const base = stat ?? emptyStats()
       return {
         ...base,
         buckets: cloneBuckets(base.buckets),
         ...(main ?? {}),
         ...(budget === undefined ? {} : { budget }),
-        activeRequests: runtime.activeRequestStats(sessionId).filter(item => item.outcome === 'pending'),
+        activeRequests,
       }
     },
 
