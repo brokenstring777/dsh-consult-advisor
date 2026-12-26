@@ -264,7 +264,18 @@ function createAdvisorCapsule(deps) {
     useEffect(function () {
       if (isSubagent || sessionId === '') return
       var wantsLive = open === true || (enabled === true && !sameModelConflict)
-      if (!wantsLive) return
+      if (!wantsLive) {
+        setStatsState(function (prev) {
+          if (!prev || prev.sessionId !== sessionId || !prev.session || typeof prev.session !== 'object') return prev
+          if (!Array.isArray(prev.session.activeRequests) || prev.session.activeRequests.length === 0) return prev
+          return {
+            sessionId: prev.sessionId,
+            session: Object.assign({}, prev.session, { activeRequests: [] }),
+            global: prev.global,
+          }
+        })
+        return
+      }
       var meta = livePollMetaRef.current
       if (!meta || meta.sessionId !== sessionId) {
         meta = { sessionId: sessionId, unsupported: false, rateLimited: false }
@@ -452,13 +463,13 @@ function createAdvisorCapsule(deps) {
     var liveRequest = hasLive ? liveActiveRequests[0] : null
     var livePhase = liveRequest && typeof liveRequest.phase === 'string' && liveRequest.phase !== '' ? liveRequest.phase : 'connecting'
     var liveActivity = liveRequest && typeof liveRequest.activity === 'string' ? liveRequest.activity : ''
-    var livePhaseText = livePhase === 'thinking'
-      ? t.livePhaseThinking
-      : (livePhase === 'output'
-        ? t.livePhaseOutput
-        : (livePhase === 'closing'
-          ? t.livePhaseClosing
-          : (liveActivity === 'quiet' && livePhase !== 'output' ? t.livePhaseQuiet : t.livePhaseConnecting)))
+    var livePhaseText = livePhase === 'output'
+      ? t.livePhaseOutput
+      : (liveActivity === 'quiet'
+        ? t.livePhaseQuiet
+        : (livePhase === 'thinking'
+          ? t.livePhaseThinking
+          : (livePhase === 'closing' ? t.livePhaseClosing : t.livePhaseConnecting)))
     var liveElapsedText = formatElapsedSec(liveRequest ? liveRequest.elapsedMs : 0)
     var liveRoute = liveRequest && typeof liveRequest.route === 'string' ? liveRequest.route : ''
     var liveExtraCount = liveCount > 1 ? ' +' + (liveCount - 1) : ''

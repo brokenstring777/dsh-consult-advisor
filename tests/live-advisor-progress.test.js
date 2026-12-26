@@ -615,3 +615,84 @@ test('空 sessionId 或子代理不启动轮询', async () => {
     sub.close()
   }
 })
+
+test('在途态下关闭顾问且收起弹窗（wantsLive 变 false）立即清除 data-active，圆点不卡在脉冲态', async () => {
+  const timers = createFakeTimers()
+  const fetch = async () => response(200, { ok: true, session: activeSession() })
+  const env = await mountLiveCapsule({ fetch, timers })
+  try {
+    await env.open()
+    await env.settle(2)
+    assert.equal(findTrigger(env.tree).props['data-active'], 'true')
+    let dot = findNodes(findTrigger(env.tree), n => n.props?.className === 'ca-capsuleDot')[0]
+    assert.equal(dot.props['data-active'], 'true')
+
+    // 先关闭顾问开关（弹窗还开着时 wantsLive 仍为 true，保持拉取），再收起弹窗使 wantsLive 变 false。
+    env.tree = env.renderProps({
+      ...env.props,
+      useProjection: key => key === 'consultAdvisorSession'
+        ? { enabled: false, provider: 'p', model: 'm', strategy: 'breakthrough', reasoningEffort: 'high' }
+        : null,
+    })
+    await env.settle(2)
+    assert.equal(findTrigger(env.tree).props['data-active'], 'true', '仅关闭开关但弹窗仍开时仍属拉取态')
+
+    findTrigger(env.tree).props.onClick()
+    env.tree = env.harness.rerender()
+    await env.settle(3)
+    assert.equal(findTrigger(env.tree).props['data-active'], undefined, 'wantsLive 变 false 后外层 data-active 必须立即清除')
+    dot = findNodes(findTrigger(env.tree), n => n.props?.className === 'ca-capsuleDot')[0]
+    assert.equal(dot.props['data-active'], undefined, '圆点不得永久停留在脉冲态')
+    assert.equal(timers.pending.size, 0, '停止轮询后不得残留定时器')
+  } finally {
+    env.close()
+  }
+})
+
+test('阶段判定优先级：thinking+quiet 显示等待上游响应，output+quiet 仍保持输出中', async () => {
+  const timers = createFakeTimers()
+  let count = 0
+  const fetch = async () => {
+    count += 1
+    const phase = count === 1 ? 'thinking' : 'output'
+    return response(200, {
+      ok: true,
+      session: {
+        totalCalls: 1,
+        activeRequests: [{
+          requestId: 'req-' + count,
+          sessionId: 'sess-a',
+          channel: 'tool',
+          route: 'p/m',
+          phase,
+          activity: 'quiet',
+          elapsedMs: count === 1 ? 12000 : 15000,
+        }],
+      },
+    })
+  }
+  const env = await mountLiveCapsule({ fetch, timers })
+  try {
+    await env.open()
+    await env.settle(2)
+    let liveText = collectText(findLive(env.tree)).join(' ')
+    assert.match(liveText, /等待上游响应/)
+    assert.doesNotMatch(liveText, /思考中/)
+    let trigger = findTrigger(env.tree)
+    assert.match(trigger.props.title, /等待上游响应/)
+    assert.match(trigger.props.title, /12s/)
+    assert.equal(timers.pending.size, 1)
+    assert.equal([...timers.pending.values()][0].delay, 1500)
+
+    assert.equal(await timers.runNext(), true)
+    await env.settle(3)
+    liveText = collectText(findLive(env.tree)).join(' ')
+    assert.match(liveText, /输出中/)
+    assert.doesNotMatch(liveText, /等待上游响应/)
+    trigger = findTrigger(env.tree)
+    assert.match(trigger.props.title, /输出中/)
+    assert.match(trigger.props.title, /15s/)
+  } finally {
+    env.close()
+  }
+})
