@@ -2,6 +2,25 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
+## 0.15.3 (2026-12-26)
+
+### 新增能力与体验优化
+- 桌面胶囊实时在途进度与用量摘要（PR #67）：`statsOf(sessionId)` 提前计算 `pending` 态 `activeRequests`；胶囊按需串行轮询只读元数据（`429` 退避、隐藏态暂停、停表清态），在途时展示阶段、路由与已等待秒数。
+- 审阅失败人话化与一键恢复（PR #68）：补齐 8 类 `FAILURE_KIND` 中英短标签（PR #85 另补 `not_confirmed` / `未获确认`），保留 `data-advisor-review-failure-kind` 与 `title` 原始机器码；失败行提供独立的「降一档思考深度 / 测试连通 / 切换顾问模型」恢复动作区（绝不自动重发，与引用/忽略隔离）。
+- 胶囊快捷入口与说明精简（PR #69）：精简三档协作模式与收尾复核说明；`/stats` 透传白名单 `audit` 元数据，胶囊新增「独立复核（`/advisor audit`）」一键子页与「临时会诊（`/advisor ask`）」零自动发送快捷入口。
+- `/advisor` 全命令族精简中文化与按需诊断分层（PR #73）：默认输出 3 行紧凑中文状态与 1–2 行写命令短回执；新增 `/advisor diag`、`/advisor status --verbose` / `-v` 与 `/advisor help`，保留会话投影标记与机器协议标签。
+- 零依赖 DSH 宿主契约自动校验脚本（PR #72）：新增 `scripts/check-host-contracts.mjs` 与 `npm run check:host`，可直接解析 Electron `app.asar` 与源码目录核验 7 组核心契约。
+
+### 修复与可靠性硬化
+- 桌面端转发 `POST` 省略 `Origin` 误拒与测活/确认文案细分（PR #85）：`TRUSTED_APP_ORIGIN_RE` 补入 `dsh-app://app`（含尾斜杠），`rejectIfUntrusted(ctx, req, peer)` 仅在 `peer.principal.kind === 'owner'` 且回环/Host/非 cross-site 校验通过时允许写请求省略 `Origin`，`registerProbeRoute`、`registerStatsRoute` 与 `registerReviewActionRoute` 透传第 3 参数 `peer`；拆分 `untrusted_request`、`route_not_allowed` 与上游 401/403 报错文案；`src/consent.js` 显式映射 `ASK_CANCELLED` -> `cancelled` 与 `NO_PROVIDER` -> `no_answerer`，审阅行补齐 `failureKindNotConfirmed`（`未获确认` / `Not confirmed`）。
+- 独立复核终态文案统一与胶囊弹窗右对齐（PR #84）：`src/audit-protocol.js` 导出 `AUDIT_TERMINAL_LABELS` 与 `formatAuditTerminalLabel`，消除双重括号与英文原码泄漏（`/advisor diag` 保留原码）；胶囊弹窗改为优先右对齐胶囊并保留视口左右边距钳制。
+- 性能、内存上限与边界可靠性收口（PR #77）：预算闸门按需读日额度与决策日志读侧指纹缓存；`sessionById` 仅索引 `state.meta` 恢复 `WeakMap` 回收；`audit` `inFlight` 按 `${sessionId}#${turn}` 去重；终审外层异常补记账与可见失败行；进程级 Map/Set 统一有界上限；`requestConsent` 按 `UserQuestionError.code` 精确分流；更新本地 HTTP 来源校验契约说明。
+- 确认预览重排与 DSH `0.3.0-rc.5` 全部 54 项 `LLM_FAILURE_CODES` 闭合（PR #76）：确认预览将「本轮对话与图片哈希」置顶、「固定系统策略」后置；补齐 13 个请求/路由错误码归类并单列 10 个注册期内部码，`npm run check:host -- --strict` 达成 `7 pass, 0 warn, 0 fail`。
+- 客户端与 DSH Go 体验对齐（PR #75）：桌面胶囊不再受全局 `configForms` 只读锁死；巡检失败行接入统一 `AdvisorReviewRow` 与一键恢复；`/stats` 白名单透传真实 `modelEfforts` 并在换模时清旧防串；DSH Go 面板 `pickerStep` 按会话隔离并读取真实思考档位。
+- 第一批可靠性修复（PR #74）：移除 `probeAdvisorRoute` 硬编码 `maxTokens: 64` 并用 `sanitizeFailureCode` 保留机器码；在途进度句柄 `finally` 兜底与 15 分钟僵尸 TTL；`final-review` 通知补 `session.append` 同步重入退避；`/advisor ask` 异常补记账；修复 `/advisor diag` 统计括号错位。
+- DSH `0.3.0-rc.5` 宿主契约对齐（PR #71）：「临时问一次」改用 `captureInsertion()` + `insertText()`（降级 `setDraft()`）；支持 `image/offload` 事件投影与 `originalDimensions` 白名单；`block-start` 对齐 `chunk.blockType` 与 `IMAGE_OFFLOAD_REQUIRED` 去图重试；对齐 `providerRetryAfterMs` 与大写 `LLM_FAILURE_CODES`。
+- 脱敏 ReDoS 与二次复杂度封口（PR #70）：重写 `NATURAL_LANGUAGE_CN_PREFIX`、将 XML 截断尾扫描改为单趟索引、收窄 `UNICODE_KEY_PREFIX` 并消除 `UNCLOSED_CRED_ASSIGN_START_RE` 前缀重叠，新增独立 Worker 硬超时回归防线。
+
 ## 0.15.2 (2026-12-26)
 
 ### 新增能力
