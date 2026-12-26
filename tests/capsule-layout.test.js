@@ -88,12 +88,12 @@ test('单页顺序与禁用态：启用开关 → 顾问模型 → 思考深度 
     const strategyPop = findNodes(tree, n => n.props?.['data-pane'] === 'strategy')[0]
     assert.ok(strategyPop, '协作模式应下钻到子页')
     const stText = collectText(strategyPop).join(' ')
-    for (const phrase of ['遇难题请顾问', '关键节点复核', '定时巡查']) assert.ok(stText.includes(phrase), `缺少一句说明：${phrase}`)
+    for (const phrase of ['仅遇难题求助，不拖慢普通回复', '关键节点把关，均衡介入', '按步定时巡查，介入更频']) assert.ok(stText.includes(phrase), `缺少一句说明：${phrase}`)
     for (const stale of ['尚未在本对话配置顾问模型', '常规直出任务尽量少打扰', '对齐 MiniMax Code', '每隔固定步数自动请顾问']) {
       assert.ok(!stText.includes(stale), `不应再出现旧长文案：${stale}`)
     }
     const descs = findNodes(strategyPop, n => n.props?.className === 'ca-menuOptionDesc').map(n => collectText(n).join(''))
-    assert.deepEqual(descs, ['遇难题请顾问', '关键节点复核', '定时巡查'], '三档模式各带一句说明')
+    assert.deepEqual(descs, ['仅遇难题求助，不拖慢普通回复', '关键节点把关，均衡介入', '按步定时巡查，介入更频'], '三档模式各带一句说明')
   } finally {
     env.harness.unmount()
     env.ctx.dispose()
@@ -116,7 +116,7 @@ test('已选模型：开关可点，不再禁用；主页紧凑展示当前值�
     const strategyPop = findNodes(tree, n => n.props?.['data-pane'] === 'strategy')[0]
     const active = findNodes(strategyPop, n => n.type === 'button' && n.props?.['data-strategy'] === 'minimax')[0]
     assert.equal(active.props['data-active'], 'true')
-    assert.ok(collectText(active).join(' ').includes('关键节点复核'))
+    assert.ok(collectText(active).join(' ').includes('关键节点把关，均衡介入'))
   } finally {
     env.harness.unmount()
     env.ctx.dispose()

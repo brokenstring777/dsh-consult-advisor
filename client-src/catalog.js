@@ -115,7 +115,7 @@ function resolveHttpOrigin() {
  * 仅使用 GET + no-store；不发送任何会话正文。404/401/403 或网络异常视为
  * 宿主未提供该只读端点（停止轮询），429 交由调用方退避重试。
  * @param {string} sessionId 当前会话 id。
- * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
+ * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, audit?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
  */
 function fetchSessionStats(sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') {
@@ -142,6 +142,7 @@ function fetchSessionStats(sessionId) {
           ok: true,
           session: data.session === undefined || data.session === null ? null : data.session,
           global: data.global === undefined || data.global === null ? null : data.global,
+          audit: data.audit && typeof data.audit === 'object' ? data.audit : null,
         }
       }
       return { ok: false, unsupported: true }
@@ -392,6 +393,25 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
 var REASONING_EFFORT_DESCENT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'off']
 // 模型未声明具体档位时的默认降档阶梯。
 var REASONING_EFFORT_DEFAULT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low']
+
+// `/advisor ask` 草稿允许写入 `--effort` 的合法枚举值（与后端 REASONING_EFFORT_LEVELS 同口径）。
+var ASK_DRAFT_EFFORT_LEVELS = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true }
+
+/**
+ * 构造 `/advisor ask` 命令草稿（只用于填入输入框或复制，绝不自动提交）。
+ * @param {unknown} provider 临时顾问 provider。
+ * @param {unknown} model 临时顾问 model。
+ * @param {unknown} effort 思考深度；仅合法枚举值会写入 `--effort`。
+ * @returns {string} 命令草稿；provider 或 model 任一为空时返回空串。
+ */
+function buildAdvisorAskDraft(provider, model, effort) {
+  var p = typeof provider === 'string' ? provider.trim() : ''
+  var m = typeof model === 'string' ? model.trim() : ''
+  if (p === '' || m === '') return ''
+  var rawEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+  var level = rawEffort !== '' && ASK_DRAFT_EFFORT_LEVELS[rawEffort] === true ? rawEffort : ''
+  return '/advisor ask ' + p + '/' + m + (level !== '' ? ' --effort ' + level : '') + ' '
+}
 
 /**
  * 归一化模型声明的推理强度列表：去空白、转小写、过滤非法档位并去重。

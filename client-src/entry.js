@@ -491,6 +491,7 @@ exports.__catalog = {
   loadCatalogFromRemote: loadCatalogFromRemote,
   resolveCatalogNamespace: resolveCatalogNamespace,
   nextLowerReasoningEffort: nextLowerReasoningEffort,
+  buildAdvisorAskDraft: buildAdvisorAskDraft,
 }
 exports.__liveStats = {
   STATS_PATH: STATS_PATH,

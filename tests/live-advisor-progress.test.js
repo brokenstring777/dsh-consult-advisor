@@ -266,13 +266,13 @@ test('fetchSessionStats：只读 GET 归一化 2xx/404/401/403/429/网络异常�
   const plain = value => JSON.parse(JSON.stringify(value))
 
   const ok = await api.fetchSessionStats('sess a+b')
-  assert.deepEqual(plain(ok), { ok: true, session: { totalCalls: 1 }, global: { totalCalls: 2 } })
+  assert.deepEqual(plain(ok), { ok: true, session: { totalCalls: 1 }, global: { totalCalls: 2 }, audit: null })
   assert.equal(calls[0].url, 'http://127.0.0.1:3000/plugins/consult-advisor/stats?sessionId=sess%20a%2Bb')
   assert.equal(calls[0].init.method, 'GET')
   assert.equal(calls[0].init.cache, 'no-store')
 
   handler = async () => response(200, { ok: true })
-  assert.deepEqual(plain(await api.fetchSessionStats('sess-empty')), { ok: true, session: null, global: null })
+  assert.deepEqual(plain(await api.fetchSessionStats('sess-empty')), { ok: true, session: null, global: null, audit: null })
 
   for (const status of [404, 401, 403]) {
     handler = async () => response(status, { ok: false })

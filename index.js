@@ -694,6 +694,7 @@ export function apply(ctx, rawConfig) {
   })
   const disposeStatsRoute = registerStatsRoute(ctx, runtime, {
     auditSummary: () => auditState.registrationSummary?.(),
+    readAuditStatus: sessionId => auditState.statusOf?.(sessionId),
   })
   // 审阅行的「忽略」动作：把用户的表态写回决策日志（仅在有 webServer 时挂载）。
   const disposeReviewActionRoute = registerReviewActionRoute(ctx, { insights })
