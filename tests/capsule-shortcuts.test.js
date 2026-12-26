@@ -432,10 +432,12 @@ test('胶囊 audit 子页：armed / in_flight / delivered 态禁用模板与取�
 })
 
 test('胶囊 ask 入口：关闭顾问但有记住模型时仍可点击；优先 insertText 且绝不 submit', async () => {
-  const inputCalls = { insertText: [], setText: [], insertQuote: [], submit: [] }
+  const inputCalls = { captureInsertion: [], insertText: [], setDraft: [], insertQuote: [], submit: [] }
+  const span = { draftRev: 7, start: 0, end: 0 }
   const inputActions = {
-    insertText(text) { inputCalls.insertText.push(text); return true },
-    setText(text) { inputCalls.setText.push(text); return true },
+    captureInsertion() { inputCalls.captureInsertion.push('capture'); return span },
+    insertText(text, tokenSpan) { inputCalls.insertText.push([text, tokenSpan]); return tokenSpan === span },
+    setDraft(text) { inputCalls.setDraft.push(text); return true },
     insertQuote(text) { inputCalls.insertQuote.push(text); return true },
     submit(...args) { inputCalls.submit.push(args); return true },
   }
@@ -447,8 +449,9 @@ test('胶囊 ask 入口：关闭顾问但有记住模型时仍可点击；优先
     assert.equal(ask.props.disabled, false, '关闭顾问但有记住模型时应可点击')
     await env.after(() => ask.props.onClick())
     pop = env.getPop()
-    assert.deepEqual(inputCalls.insertText, ['/advisor ask p/m --effort high '])
-    assert.deepEqual(inputCalls.setText, [])
+    assert.equal(inputCalls.captureInsertion.length, 1, '应先 captureInsertion() 取 TokenSpan')
+    assert.deepEqual(inputCalls.insertText, [['/advisor ask p/m --effort high ', span]])
+    assert.deepEqual(inputCalls.setDraft, [])
     assert.deepEqual(inputCalls.insertQuote, [])
     assert.equal(inputCalls.submit.length, 0, '绝不触发 submit')
     assert.equal(env.calls.commands.length, 0, '绝不自动发送命令/消息')
@@ -462,21 +465,52 @@ test('胶囊 ask 入口：关闭顾问但有记住模型时仍可点击；优先
   }
 })
 
-test('胶囊 ask 入口：insertText 返回 false 时依次降级 setText / insertQuote', async () => {
-  const calls = { insertText: [], setText: [] }
+test('胶囊 ask 入口：真实 insertText(text, span) 返回 false 时直接降级 clipboard，不调用 setDraft / insertQuote', async () => {
+  const calls = { insertText: [], setDraft: [], insertQuote: [], copied: [] }
+  const span = { draftRev: 3, start: 2, end: 2 }
   const env = makeCapsuleEnv({
     sessionProjection: null,
+    navigator: { clipboard: { async writeText(text) { calls.copied.push(text); return true } } },
     inputActions: {
-      insertText(text) { calls.insertText.push(text); return false },
-      setText(text) { calls.setText.push(text); return true },
+      captureInsertion() { return span },
+      insertText(text, tokenSpan) { calls.insertText.push([text, tokenSpan]); return false },
+      setDraft(text) { calls.setDraft.push(text); return true },
+      insertQuote(text) { calls.insertQuote.push(text); return true },
       submit() { throw new Error('不得调用 submit') },
     },
   })
   try {
     const pop = await env.open()
     await env.after(() => byAction(pop, 'copy-ask-command').props.onClick())
-    assert.deepEqual(calls.insertText, ['/advisor ask p/m --effort high '])
-    assert.deepEqual(calls.setText, ['/advisor ask p/m --effort high '])
+    assert.deepEqual(calls.insertText, [['/advisor ask p/m --effort high ', span]])
+    assert.deepEqual(calls.setDraft, [], 'insertText 返回 false 时不得改走 setDraft')
+    assert.deepEqual(calls.insertQuote, [], '绝不调用 insertQuote')
+    assert.deepEqual(calls.copied, ['/advisor ask p/m --effort high '])
+  } finally {
+    env.close()
+  }
+})
+
+test('胶囊 ask 入口：无 insertText 时走真实 setDraft(text)，返回 undefined 也视为写入成功', async () => {
+  const calls = { setDraft: [], insertQuote: [], submit: [] }
+  const env = makeCapsuleEnv({
+    sessionProjection: null,
+    inputActions: {
+      setDraft(text) { calls.setDraft.push(text) },
+      insertQuote(text) { calls.insertQuote.push(text); return true },
+      submit(...args) { calls.submit.push(args); return true },
+    },
+  })
+  try {
+    let pop = await env.open()
+    await env.after(() => byAction(pop, 'copy-ask-command').props.onClick())
+    pop = env.getPop()
+    assert.deepEqual(calls.setDraft, ['/advisor ask p/m --effort high '])
+    assert.deepEqual(calls.insertQuote, [])
+    assert.equal(calls.submit.length, 0)
+    const notice = findNodes(pop, node => node.props?.['data-ask-notice'] === 'true')[0]
+    assert.ok(notice)
+    assert.ok(collectText(notice).join('').includes('已填入输入框，补充问题后发送'))
   } finally {
     env.close()
   }
@@ -555,7 +589,10 @@ test('胶囊 ask 入口：clipboard 失败时回退手动命令条；未选模�
 test('胶囊 ask 提示态在关闭弹窗后复位', async () => {
   const env = makeCapsuleEnv({
     sessionProjection: null,
-    inputActions: { insertText: () => true },
+    inputActions: {
+      captureInsertion: () => ({ draftRev: 1 }),
+      insertText: () => true,
+    },
   })
   try {
     let pop = await env.open()
