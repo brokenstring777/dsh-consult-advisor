@@ -137,11 +137,13 @@ export async function requestConsent(ctx, input) {
       // 阶段超时与被新输入取代要分开报，两者对主模型的意义完全不同。
       return { confirmed: false, reason: isPhaseTimeout(signal.reason) ? 'confirmation_timeout' : 'cancelled' }
     }
+    if (error?.code === 'ASK_CANCELLED') return { confirmed: false, reason: 'cancelled' }
     if (error?.code === 'ASK_TIMED_OUT') return { confirmed: false, reason: 'confirmation_timeout' }
     if (error?.code === 'CALLER_NOT_LIVE' || error?.code === 'DELEGATED_CALLER') {
       return { confirmed: false, reason: 'session_not_interactive' }
     }
     if (error?.code === 'PROVIDER_ERROR') return { confirmed: false, reason: 'confirm_provider_error' }
+    if (error?.code === 'NO_PROVIDER') return { confirmed: false, reason: 'no_answerer' }
     return { confirmed: false, reason: 'no_answerer' }
   }
 

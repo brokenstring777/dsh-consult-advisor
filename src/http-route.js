@@ -58,7 +58,7 @@ function remoteAddressOf(req) {
   return typeof candidate === 'string' ? candidate.trim() : ''
 }
 
-const TRUSTED_APP_ORIGIN_RE = /^(?:dsh-app:\/\/(?:localhost|local|dsh|\.)(?:\/|$)|app:\/\/(?:localhost|dsh|deepseek-harness|\.)(?:\/|$)|vscode-webview:\/\/[a-z0-9-]+$)/i
+const TRUSTED_APP_ORIGIN_RE = /^(?:dsh-app:\/\/(?:localhost|local|dsh|app|\.)(?:\/|$)|app:\/\/(?:localhost|dsh|deepseek-harness|\.)(?:\/|$)|vscode-webview:\/\/[a-z0-9-]+$)/i
 
 /**
  * 判断一个 host 是不是回环地址。
@@ -71,19 +71,28 @@ export function isLoopbackHost(host) {
   return bare === 'localhost' || isLoopbackAddress(bare)
 }
 
+function isOwnerPeer(peer) {
+  return peer !== null && typeof peer === 'object'
+    && peer.principal !== null && typeof peer.principal === 'object'
+    && peer.principal.kind === 'owner'
+}
+
 /**
  * 来源校验：只接受宿主自己的连接与自家客户端。
  *
  * DSH 0.3.0-rc.5 已移除 `connection.requestRejection`（迁移指南注明改由路由准入取代）：
  * 当前实际保护由宿主 `webServer` 路由默认 `auth: 'required'`（`authPolicy` 未传时回落 `'required'`）
  * 与本插件的回环对端 / Host / 非跨站 / 收窄 Origin 校验共同提供双重保护。
+ * Electron 桌面端转发 `dsh-app://app` 请求时会剥离 `Origin` 并注入宿主私有会话 Cookie，
+ * 因此仅在宿主已传入 `principal.kind === 'owner'` 的 `peer` 时允许写请求省略 `Origin`；
  * 保留对可选 `connection?.requestRejection` 的向后兼容判断（旧宿主或外部 mock 提供时按其拒绝结果且不放宽），
  * 未提供时走回退到「对端回环 + Host 必为回环 + 非跨站 + 收窄 Origin」的保守判断；不调用未验证的 `connection.admit`。
  * @param {object} ctx 宿主上下文。
  * @param {object} req 请求。
+ * @param {object} [peer] 宿主 `webServer` 准入后传入的第 3 参数（已认证 Peer）。
  * @returns {number|undefined} 需要拒绝时的 HTTP 状态码；通过时是 undefined。
  */
-export function rejectIfUntrusted(ctx, req) {
+export function rejectIfUntrusted(ctx, req, peer) {
   const connection = typeof ctx?.get === 'function' ? ctx.get('connection') : undefined
   if (typeof connection?.requestRejection === 'function') {
     const rejection = connection.requestRejection({ headers: req.headers ?? {} })
@@ -104,7 +113,7 @@ export function rejectIfUntrusted(ctx, req) {
   const host = headerValue(req.headers, 'host')
   if (host === '' || !isLoopbackHost(host)) return 403
   const origin = headerValue(req.headers, 'origin')
-  if (isWrite && origin === '') return 403
+  if (isWrite && origin === '' && !isOwnerPeer(peer)) return 403
   if (origin !== '' && !TRUSTED_APP_ORIGIN_RE.test(origin)) {
     try {
       const parsed = new URL(origin)

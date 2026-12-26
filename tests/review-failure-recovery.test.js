@@ -729,7 +729,7 @@ test('probe：限流与鉴权错误复用共享人话映射', async () => {
   tree = renderRow(authSetup, authProps, 'probe-auth')
   notice = recoveryNoticeOf(tree)
   assert.equal(notice.props['data-advisor-recovery-notice'], 'error')
-  assert.equal(collectText(notice).join(''), '鉴权失败或当前路由受限')
+  assert.equal(collectText(notice).join(''), '测活路由与当前对话配置不一致（route_not_allowed）')
   assert.equal(recoveryButton(tree, 'probe').props.disabled, false)
 })
 

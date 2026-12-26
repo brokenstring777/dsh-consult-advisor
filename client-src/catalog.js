@@ -75,7 +75,9 @@ function formatProbeFailureText(t, res) {
       ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
       : t.probeErrRateLimited
   }
-  if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
+  if (reason === 'untrusted_request') return t.probeErrUntrusted || t.probeErrAuth
+  if (reason === 'route_not_allowed') return t.probeErrRouteNotAllowed || t.probeErrAuth
+  if (httpStatus === 401 || httpStatus === 403) {
     return t.probeErrAuth
   }
   if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout

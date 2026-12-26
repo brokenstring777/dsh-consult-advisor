@@ -351,6 +351,7 @@ function formatFailureKindLabel(lang, failureKind) {
     case 'unparsable_output': return lang.failureKindUnparsableOutput || failureKind
     case 'truncated_output': return lang.failureKindTruncatedOutput || failureKind
     case 'cancelled': return lang.failureKindCancelled || failureKind
+    case 'not_confirmed': return lang.failureKindNotConfirmed || failureKind
     case 'unknown': return lang.failureKindUnknown || failureKind
     default: return failureKind
   }
