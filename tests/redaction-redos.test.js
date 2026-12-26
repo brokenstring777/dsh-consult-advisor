@@ -5,7 +5,7 @@ import { Worker, isMainThread, parentPort } from 'node:worker_threads'
 import * as redaction from '../src/redaction.js'
 
 const HARD_TIMEOUT_MS = 500
-const TOTAL_BUDGET_MS = 1000
+const TOTAL_BUDGET_MS = 3000
 
 if (!isMainThread) {
   parentPort.on('message', ({ id, op, input }) => {
@@ -14,6 +14,12 @@ if (!isMainThread) {
       switch (op) {
         case 'maskSecrets':
           result = redaction.maskSecrets(input)
+          break
+        case 'scrubText':
+          result = redaction.scrubText(input)
+          break
+        case 'sanitizeText':
+          result = redaction.sanitizeText(input)
           break
         case 'scanHighConfidenceSecrets':
           result = redaction.scanHighConfidenceSecrets(input)
@@ -150,9 +156,16 @@ if (!isMainThread) {
 
         const deepPathSpaces = `path: ${'C:\\'.repeat(20000)}${' '.repeat(30000)}x`
         assert.equal(await run('maskSecrets', deepPathSpaces), deepPathSpaces)
+        const deepPathScrubbed = await run('scrubText', deepPathSpaces)
+        assert.ok(deepPathScrubbed.includes('[路径已省略]'))
+        assert.ok(!deepPathScrubbed.includes('C:\\'))
+        assert.equal(await run('sanitizeText', deepPathSpaces), deepPathScrubbed)
         const unclosedPath = `path="${'a'.repeat(100000)}`
+        assert.equal(await run('maskSecrets', unclosedPath), unclosedPath)
         assert.equal(await run('scanTruncatedTailSecrets', unclosedPath), false)
         assert.equal(await run('maskTruncatedTailSecrets', unclosedPath), unclosedPath)
+        assert.equal(await run('scrubText', unclosedPath), unclosedPath)
+        assert.equal(await run('sanitizeText', unclosedPath), unclosedPath)
 
         const pem = `-----BEGIN PRIVATE KEY-----\n${'A'.repeat(100000)}`
         assert.equal(await run('maskSecrets', pem), '[私钥已脱敏]')
@@ -168,6 +181,15 @@ if (!isMainThread) {
         const email = `contact: ${'a'.repeat(50000)}@example.com`
         assert.equal(await run('maskSecrets', email), email)
         assert.deepEqual(await run('scanHighConfidenceSecrets', email), [])
+        assert.equal(await run('scrubText', email), 'contact: [邮箱已省略]')
+        assert.equal(await run('sanitizeText', email), 'contact: [邮箱已省略]')
+
+        const longGroupedNumber = '138 0013 8000 '.repeat(3000).trim()
+        assert.equal(await run('maskSecrets', longGroupedNumber), longGroupedNumber)
+        const groupedScrubbed = await run('scrubText', longGroupedNumber)
+        assert.equal((groupedScrubbed.match(/\[编号已省略\]/g) ?? []).length, 3000)
+        assert.ok(!groupedScrubbed.includes('138 0013 8000'))
+        assert.equal(await run('sanitizeText', longGroupedNumber), groupedScrubbed)
 
         const cookie = `Cookie: session=${'A'.repeat(100000)}`
         assert.equal(await run('maskSecrets', cookie), 'Cookie: [凭据已脱敏]')
@@ -246,6 +268,7 @@ if (!isMainThread) {
         const truncatedCases = [
           String.raw`{"pass\u0077ord":"SyntheticRealPass99`,
           String.raw`\"pass\\u0077ord\":\"SyntheticRealPass99`,
+          String.raw`{"p\u0061ss\u0077ord":"SyntheticRealPass99`,
         ]
         for (const input of truncatedCases) {
           assert.equal(await run('scanTruncatedTailSecrets', input), true, `截断尾应命中：${input}`)

@@ -2784,7 +2784,7 @@ function maskCookieHeaderValue(rawVal, ctx) {
  * 仅在调用方确认文本被扫描字节上限截断时调用，做到 fail-closed 且对常规未截断文本零开销。
  */
 const UNCLOSED_CRED_ASSIGN_START_RE = new RegExp(
-  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.\\\\-]{0,64}(?:${CREDENTIAL_KEY_CORE}|authorization|cookies?|set[_-]?cookie)|[A-Za-z0-9_.-]{0,64}\\\\{1,2}u[0-9a-fA-F]{4}[A-Za-z0-9_.-]{0,64})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)(\\\\?["'\`])`,
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.\\\\-]{0,64}(?:${CREDENTIAL_KEY_CORE}|authorization|cookies?|set[_-]?cookie)|[A-Za-z0-9_.-]{0,64}(?:\\\\{1,2}u[0-9a-fA-F]{4}[A-Za-z0-9_.-]{0,64}){1,12})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)(\\\\?["'\`])`,
   'gi',
 )
 const XML_CRED_TAG_LOCAL =
