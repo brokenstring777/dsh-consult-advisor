@@ -152,8 +152,8 @@ export function registerReviewActionRoute(ctx, deps, options = {}) {
       disposeRoute = webServer.register({
         kind: 'exact',
         path: REVIEW_ACTION_ROUTE_PATH,
-        handler: async (req, res) => {
-          const rejected = rejectIfUntrusted(ctx, req)
+        handler: async (req, res, peer) => {
+          const rejected = rejectIfUntrusted(ctx, req, peer)
           if (rejected !== undefined) {
             sendJson(res, rejected, { ok: false, status: 'forbidden', reason: 'untrusted_request' })
             return

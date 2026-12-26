@@ -535,6 +535,7 @@ test('P2-5 requestConsent 按 error.code 精确分流确认失败原因', async 
     ['DELEGATED_CALLER', 'session_not_interactive'],
     ['PROVIDER_ERROR', 'confirm_provider_error'],
     ['NO_PROVIDER', 'no_answerer'],
+    ['ASK_CANCELLED', 'cancelled'],
     ['ASK_TIMED_OUT', 'confirmation_timeout'],
     ['ASK_ABORTED', 'cancelled'],
     ['SOMETHING_ELSE', 'no_answerer'],

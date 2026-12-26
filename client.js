@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
         failureKindUnparsableOutput: '输出无法解析',
         failureKindTruncatedOutput: '输出被截断',
         failureKindCancelled: '已取消',
+        failureKindNotConfirmed: '未获确认',
         failureKindUnknown: '调用失败',
         reviewActionIgnore: '忽略',
         reviewActionQuote: '引用到输入框',
@@ -135,6 +136,8 @@ window.__ModuleLoader__.load({
         probeErrRateLimitedRetry: '触发限流，请 {s} 秒后重试',
         probeErrRateLimited: '触发限流，请稍后再试',
         probeErrAuth: '鉴权失败或当前路由受限',
+        probeErrUntrusted: '本地请求来源校验未通过（untrusted_request）',
+        probeErrRouteNotAllowed: '测活路由与当前对话配置不一致（route_not_allowed）',
         probeErrTimeout: '测活响应超时',
         probeErrEmpty: '返回空正文，建议降低思考深度或重试',
         probeErrNoEndpoint: '当前环境未挂载测活接口，可在对话运行 /advisor test',
@@ -217,6 +220,7 @@ window.__ModuleLoader__.load({
         failureKindUnparsableOutput: 'Unparsable output',
         failureKindTruncatedOutput: 'Output truncated',
         failureKindCancelled: 'Cancelled',
+        failureKindNotConfirmed: 'Not confirmed',
         failureKindUnknown: 'Call failed',
         reviewActionIgnore: 'Ignore',
         reviewActionQuote: 'Quote to input',
@@ -295,6 +299,8 @@ window.__ModuleLoader__.load({
         probeErrRateLimitedRetry: 'Rate limited, retry in {s}s',
         probeErrRateLimited: 'Rate limited, please try again later',
         probeErrAuth: 'Authentication failed or route restricted',
+        probeErrUntrusted: 'Local request origin check failed (untrusted_request)',
+        probeErrRouteNotAllowed: 'Probe route does not match this chat configuration (route_not_allowed)',
         probeErrTimeout: 'Probe request timed out',
         probeErrEmpty: 'Empty reply body; try a lower thinking depth or retry',
         probeErrNoEndpoint: 'Probe endpoint unavailable here; run /advisor test in chat',
@@ -705,7 +711,9 @@ window.__ModuleLoader__.load({
           ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
           : t.probeErrRateLimited
       }
-      if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
+      if (reason === 'untrusted_request') return t.probeErrUntrusted || t.probeErrAuth
+      if (reason === 'route_not_allowed') return t.probeErrRouteNotAllowed || t.probeErrAuth
+      if (httpStatus === 401 || httpStatus === 403) {
         return t.probeErrAuth
       }
       if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
@@ -3087,6 +3095,7 @@ window.__ModuleLoader__.load({
         case 'unparsable_output': return lang.failureKindUnparsableOutput || failureKind
         case 'truncated_output': return lang.failureKindTruncatedOutput || failureKind
         case 'cancelled': return lang.failureKindCancelled || failureKind
+        case 'not_confirmed': return lang.failureKindNotConfirmed || failureKind
         case 'unknown': return lang.failureKindUnknown || failureKind
         default: return failureKind
       }

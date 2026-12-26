@@ -292,8 +292,8 @@ export function registerProbeRoute(ctx, _readConfig, options = {}) {
       disposeRoute = webServer.register({
         kind: 'exact',
         path: PROBE_ROUTE_PATH,
-        handler: async (req, res) => {
-          const rejected = rejectIfUntrusted(ctx, req)
+        handler: async (req, res, peer) => {
+          const rejected = rejectIfUntrusted(ctx, req, peer)
           if (rejected !== undefined) {
             sendJson(res, rejected, { ok: false, status: 'forbidden', reason: 'untrusted_request' })
             return
@@ -501,8 +501,8 @@ export function registerStatsRoute(ctx, runtime, options = {}) {
       disposeRoute = webServer.register({
         kind: 'exact',
         path: STATS_ROUTE_PATH,
-        handler: async (req, res) => {
-          const rejected = rejectIfUntrusted(ctx, req)
+        handler: async (req, res, peer) => {
+          const rejected = rejectIfUntrusted(ctx, req, peer)
           if (rejected !== undefined) {
             sendJson(res, rejected, { ok: false, status: 'forbidden', reason: 'untrusted_request' })
             return

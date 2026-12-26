@@ -594,3 +594,152 @@ test('P1 registerProbeRoute：必须带真实 sessionId；空/坏 body 与缺失
   assert.equal(prepareCalls, 2)
   dispose()
 })
+
+test('桌面端转发回归：owner peer 允许写端点省略 Origin，无 peer/非 owner/越界来源仍 fail-closed，dsh-app://app 放行', async () => {
+  const ownerPeer = { principal: { kind: 'owner' } }
+  const guestPeer = { principal: { kind: 'guest' } }
+
+  // 1) 无 Origin 的写请求：无 peer / 非 owner 一律 403；owner peer 且回环通过时放行。
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000' },
+  }), 403)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000' },
+  }, guestPeer), 403)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000' },
+  }, {}), 403)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000' },
+  }, ownerPeer), undefined)
+
+  // 2) 即使带 owner peer，缺对端地址、非回环对端/Host、cross-site 或非法 Origin 仍必须 403。
+  for (const badReq of [
+    { method: 'POST', headers: { host: '127.0.0.1:3000' } },
+    { method: 'POST', socket: { remoteAddress: '10.0.0.9' }, headers: { host: '127.0.0.1:3000' } },
+    { method: 'POST', socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'evil.example:3000' } },
+    { method: 'POST', socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3000', 'sec-fetch-site': 'cross-site' } },
+    { method: 'POST', socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3000', origin: 'https://evil.example' } },
+    { method: 'POST', socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3000', origin: 'dsh-app://evil.example' } },
+    { method: 'POST', socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3000', origin: 'dsh-app://app.evil.example' } },
+  ]) {
+    assert.equal(rejectIfUntrusted({}, badReq, ownerPeer), 403)
+  }
+
+  // 3) dsh-app://app 放行，防止桌面端未来保留 Origin 转发时再次误杀。
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000', origin: 'dsh-app://app' },
+  }), undefined)
+  assert.equal(rejectIfUntrusted({}, {
+    method: 'POST',
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: { host: '127.0.0.1:3000', origin: 'dsh-app://app/' },
+  }), undefined)
+
+  // 4) 三个宿主路由都必须把 webServer 第 3 参数 peer 透传给 rejectIfUntrusted。
+  const routes = new Map()
+  const scopedConfig = { provider: 'session-p', model: 'session-m', reasoningEffort: '', fallbackRoute: '' }
+  let recorded = 0
+  const ctx = {
+    get: () => undefined,
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      async prepareCall() {
+        return {
+          config: {},
+          stream: async function* () {
+            yield { type: 'text-delta', index: 0, text: 'OK' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+    inject(deps, cb) {
+      if (deps.includes('webServer')) {
+        cb({
+          webServer: {
+            register(route) {
+              routes.set(route.path, route)
+              return () => {}
+            },
+          },
+        })
+      }
+    },
+  }
+  const disposeProbe = registerProbeRoute(ctx, () => scopedConfig, {
+    rateMax: 10, rateWindowMs: 60_000, dailyMax: 10,
+    readSessionConfig: id => (id === 's1' ? scopedConfig : undefined),
+  })
+  const disposeStats = registerStatsRoute(ctx, {
+    globalStats: () => ({ totalCalls: 1 }),
+    statsOf: () => ({ totalCalls: 1 }),
+  })
+  const disposeReview = registerReviewActionRoute(ctx, {
+    insights: {
+      recordIgnore() {
+        recorded += 1
+        return { recorded: true, id: 'd-a-1' }
+      },
+    },
+  })
+  const invokeRoute = async (path, method, headers, bodyText, peer) => {
+    const req = new EventEmitter()
+    req.method = method
+    req.url = method === 'GET' ? `${path}?sessionId=s1` : path
+    req.socket = { remoteAddress: '127.0.0.1' }
+    req.headers = headers
+    let statusCode = 0
+    let raw = ''
+    const res = {
+      writableEnded: false,
+      on() {},
+      off() {},
+      writeHead(code) { statusCode = code },
+      end(chunk) { raw += chunk ?? ''; this.writableEnded = true },
+    }
+    const pending = routes.get(path).handler(req, res, peer)
+    if (bodyText !== undefined) req.emit('data', Buffer.from(bodyText, 'utf8'))
+    req.emit('end')
+    await pending
+    return { statusCode, body: JSON.parse(raw) }
+  }
+
+  const probeNoPeer = await invokeRoute(PROBE_ROUTE_PATH, 'POST', { host: '127.0.0.1:3000' }, '{"sessionId":"s1"}', undefined)
+  assert.equal(probeNoPeer.statusCode, 403)
+  assert.equal(probeNoPeer.body.reason, 'untrusted_request')
+
+  const probeOwner = await invokeRoute(PROBE_ROUTE_PATH, 'POST', { host: '127.0.0.1:3000' }, '{"sessionId":"s1"}', ownerPeer)
+  assert.equal(probeOwner.statusCode, 200)
+  assert.equal(probeOwner.body.ok, true)
+
+  const reviewNoPeer = await invokeRoute(REVIEW_ACTION_ROUTE_PATH, 'POST', { host: '127.0.0.1:3000' }, '{"action":"ignore","decisionId":"d-a-1"}', undefined)
+  assert.equal(reviewNoPeer.statusCode, 403)
+  assert.equal(reviewNoPeer.body.reason, 'untrusted_request')
+  assert.equal(recorded, 0)
+
+  const reviewOwner = await invokeRoute(REVIEW_ACTION_ROUTE_PATH, 'POST', { host: '127.0.0.1:3000' }, '{"action":"ignore","decisionId":"d-a-1"}', ownerPeer)
+  assert.equal(reviewOwner.statusCode, 200)
+  assert.equal(reviewOwner.body.ok, true)
+  assert.equal(recorded, 1)
+
+  const statsOwner = await invokeRoute(STATS_ROUTE_PATH, 'GET', { host: '127.0.0.1:3000' }, undefined, ownerPeer)
+  assert.equal(statsOwner.statusCode, 200)
+  const statsCrossSite = await invokeRoute(STATS_ROUTE_PATH, 'GET', { host: '127.0.0.1:3000', 'sec-fetch-site': 'cross-site' }, undefined, ownerPeer)
+  assert.equal(statsCrossSite.statusCode, 403)
+  assert.equal(statsCrossSite.body.reason, 'untrusted_request')
+
+  disposeProbe()
+  disposeStats()
+  disposeReview()
+})
