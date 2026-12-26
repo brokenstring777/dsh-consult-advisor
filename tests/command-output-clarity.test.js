@@ -208,7 +208,7 @@ test('/advisor diag 与 /advisor status --verbose 输出完整分节中文诊断
     assert.match(text, /maxConversationBytes：configured=120000B（显式硬上限）；dynamicTarget=模型窗口已核验时最高 320000B（声明窗口 200000）/)
     assert.match(text, /maxEvents：configured=2000（显式旧事件窗口；默认=4000；约束=event_window；移除 maxEvents 可改用默认 4000）/)
     assert.match(text, /运行时状态：audit=pending · auto-channels=paused（用户已拒绝本任务） · epoch=2/)
-    assert.match(text, /本对话统计：共 9 次（成功 5 \/ 失败 3 · 均值 1\.1s · 末次：ok（on_track, 1\.0s） · 用量：1900 入 \/ 600 出，缓存 6000 读 \/ 800 写（3\/9 次已上报，6 次未上报）/)
+    assert.match(text, /本对话统计：共 9 次（成功 5 \/ 失败 3） · 均值 1\.1s · 末次：ok（on_track, 1\.0s） · 用量：1900 入 \/ 600 出，缓存 6000 读 \/ 800 写（3\/9 次已上报，6 次未上报）/)
     assert.match(text, /结果与落桶：delivered 2（最近 .*） · gated 1（仅 nit 已过滤）/)
     for (const banned of ['not an unlimited claim', 'no legacy cap to remove', 'Output budget:', 'Triggers:', 'Explicit audit:', 'Disposition & runtime:', 'Session stats:', 'Outcomes & drops:']) {
       assert.ok(!text.includes(banned), `详细诊断不应残留英文工程废话：${banned}`)

@@ -894,6 +894,7 @@ export function createAuditHook(deps) {
           dispatched: true,
         })
       } finally {
+        activity?.finish(response ?? { status: requestWindow.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
         requestWindow.dispose()
       }
       const durationMs = Date.now() - startedAt

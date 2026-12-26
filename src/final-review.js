@@ -171,6 +171,26 @@ export function buildReviewFailureMessage(input) {
   }
 }
 
+function appendReviewNotice(session, message) {
+  try {
+    session.append('user/message', message, { surfaceOp: 'append' })
+    return true
+  } catch (error) {
+    // 宿主禁止在事件同步回调内重入 session.append 时，退后一个微任务重投，避免通知静默丢失。
+    if (/reenter|another append/i.test(String(error?.message ?? error))) {
+      queueMicrotask(() => {
+        try {
+          session.append('user/message', message, { surfaceOp: 'append' })
+        } catch {
+          // 会话已卸载时忽略。
+        }
+      })
+      return true
+    }
+    return false
+  }
+}
+
 /**
  * 把「顾问这一轮没给出意见」的提示挂进会话，让用户看得见。
  *
@@ -205,7 +225,7 @@ function noticeReviewFailure(runtime, agent, info) {
       return
     }
     const message = buildReviewFailureMessage(info)
-    session.append('user/message', message, { surfaceOp: 'append' })
+    appendReviewNotice(session, message)
   } catch {
     // 提示失败不影响回合关闭。
   }
@@ -250,8 +270,7 @@ function noticePartialReview(agent, info) {
     const session = agent?.session
     if (!session || typeof session.append !== 'function') return false
     const message = buildPartialReviewNoticeMessage(info)
-    session.append('user/message', message, { surfaceOp: 'append' })
-    return true
+    return appendReviewNotice(session, message)
   } catch {
     return false
   }
@@ -665,8 +684,13 @@ export function createFinalReviewHook(deps) {
 
         const startedAt = Date.now()
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'finalReview', route })
-        const response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
-        reservations = response.reservations ?? []
+        let response
+        try {
+          response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
+          reservations = response.reservations ?? []
+        } finally {
+          activity?.finish(response ?? { status: guard.signal.aborted ? 'cancelled' : 'failed' })
+        }
         const durationMs = Date.now() - startedAt
         const payloadBytes = response.payloadBytes
         const recordUsage = response.usage
