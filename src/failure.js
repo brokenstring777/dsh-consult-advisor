@@ -173,6 +173,58 @@ const REASON_KIND = Object.freeze({
 })
 
 /**
+ * dsh-llm/src/error.ts 的 `LLM_FAILURE_CODES` 稳定机器码 → 失败类别。
+ * 严格全串相等、大小写敏感匹配（同时检查 `code` 与 `failure.code`），不靠宽泛正则猜测。
+ * 鉴权/请求类错误映射为 UNKNOWN（客户端错误），`isClientErrorFailure` 明确返回 true，
+ * 由 `failureCode` 保留短码尾注。
+ */
+const LLM_FAILURE_CODE_KINDS = Object.freeze({
+  RATE_LIMIT: FAILURE_KIND.RATE_LIMITED,
+  QUOTA: FAILURE_KIND.RATE_LIMITED,
+  ACCOUNT_QUOTA: FAILURE_KIND.RATE_LIMITED,
+  SERVER: FAILURE_KIND.SERVER_ERROR,
+  STREAM_CLOSED: FAILURE_KIND.SERVER_ERROR,
+  TRANSPORT: FAILURE_KIND.SERVER_ERROR,
+  TIMEOUT: FAILURE_KIND.TIMEOUT,
+  ABORTED: FAILURE_KIND.CANCELLED,
+  NO_ADAPTER: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  UNKNOWN_MODEL: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  MODEL_UNSUPPORTED: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  MISSING_CREDENTIAL: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  INVALID_CONFIG: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  INVALID_ADAPTER: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  REGISTRATION_DISPOSED: FAILURE_KIND.ROUTE_UNAVAILABLE,
+  EMPTY_RESPONSE: FAILURE_KIND.UNPARSABLE_OUTPUT,
+  INVALID_RESPONSE: FAILURE_KIND.UNPARSABLE_OUTPUT,
+  MALFORMED_RESPONSE: FAILURE_KIND.UNPARSABLE_OUTPUT,
+  INVALID_TOOL_ARGUMENTS: FAILURE_KIND.UNPARSABLE_OUTPUT,
+  AUTH: FAILURE_KIND.UNKNOWN,
+  ACCOUNT_SIGN_IN_REQUIRED: FAILURE_KIND.UNKNOWN,
+  ACCOUNT_TOKEN_INVALID: FAILURE_KIND.UNKNOWN,
+  INVALID_CREDENTIAL: FAILURE_KIND.UNKNOWN,
+  CONTENT_REFUSED: FAILURE_KIND.UNKNOWN,
+  CONTEXT_WINDOW_EXCEEDED: FAILURE_KIND.UNKNOWN,
+  INVALID_REQUEST: FAILURE_KIND.UNKNOWN,
+  UNSUPPORTED_CONTENT: FAILURE_KIND.UNKNOWN,
+  UNSUPPORTED_OPTION: FAILURE_KIND.UNKNOWN,
+  UNSUPPORTED_REASONING_EFFORT: FAILURE_KIND.UNKNOWN,
+})
+
+/** 归入客户端/请求错误的稳定机器码集合。 */
+const LLM_CLIENT_ERROR_CODES = Object.freeze(new Set(
+  Object.keys(LLM_FAILURE_CODE_KINDS).filter(code => LLM_FAILURE_CODE_KINDS[code] === FAILURE_KIND.UNKNOWN),
+))
+
+/** 从候选错误码里取第一个在 LLM_FAILURE_CODES 码表内的精确大写码。 */
+function exactLlmFailureCode(candidates) {
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue
+    if (Object.prototype.hasOwnProperty.call(LLM_FAILURE_CODE_KINDS, candidate)) return candidate
+  }
+  return undefined
+}
+
+/**
  * 解析 HTTP 状态码（同时接受合法整数与 3 位数字字符串，如 `401` / `'401'`）。
  * @param {unknown} value 原始状态值。
  * @returns {number|undefined} 100–599 范围内的整数状态码；否则 undefined。
@@ -340,7 +392,7 @@ export function retryAfterSecondsOf(failure, nowMs = Date.now()) {
 
   // ② 显式毫秒字段。
   for (const node of nodes) {
-    for (const key of ['retryAfterMs', 'retry_after_ms']) {
+    for (const key of ['providerRetryAfterMs', 'retryAfterMs', 'retry_after_ms']) {
       const ms = parsePositiveFiniteNumber(node[key])
       if (ms !== undefined) return clampRetryAfterSeconds(ms / 1000)
     }
@@ -373,6 +425,8 @@ export function isClientErrorFailure(input = {}) {
   const httpStatus = parseHttpStatus(input?.httpStatus) ?? httpStatusOf(input?.failure)
   if (httpStatus === 429) return false
   if (typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus <= 499) return true
+  const exactCode = exactLlmFailureCode([input?.code, input?.failure?.code])
+  if (exactCode !== undefined && LLM_CLIENT_ERROR_CODES.has(exactCode)) return true
   const reason = typeof input?.reason === 'string' ? input.reason : ''
   const code = typeof input?.code === 'string' ? input.code : ''
   const failureCodeStr = typeof input?.failure?.code === 'string' ? input.failure.code : ''
@@ -432,6 +486,10 @@ export function classifyFailure(input = {}) {
   if (typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599) {
     return FAILURE_KIND.SERVER_ERROR
   }
+
+  // ④0 dsh-llm LLM_FAILURE_CODES 稳定机器码精确映射（严格全串相等，先于宽松文本线索）。
+  const exactCode = exactLlmFailureCode([code, failureCodeStr])
+  if (exactCode !== undefined) return LLM_FAILURE_CODE_KINDS[exactCode]
 
   // ④' 无数字状态码时先拦住明确客户端/鉴权错误（如 `{message:'unauthorized'}`、`{code:'FORBIDDEN'}`），绝不误判为可换路。
   if (CLIENT_ERROR_MARKERS.test(fullHint)) return FAILURE_KIND.UNKNOWN

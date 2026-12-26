@@ -169,6 +169,8 @@ function buildThrownFailure(error) {
  */
 function isUnsupportedImageError(result) {
   if (!result || result.status !== 'unavailable') return false
+  // DSH 0.3.0-rc.5 图片预算超限的稳定失败码：多图会话触及顾问路由上限时剥图降级纯文本重试一次。
+  if (result.code === 'IMAGE_OFFLOAD_REQUIRED' || result.failure?.code === 'IMAGE_OFFLOAD_REQUIRED') return true
   const status = parseHttpStatus(result.httpStatus) ?? failureHttpStatus(result.failure)
   if (status !== undefined && status !== 400) return false
   const codeCandidates = [result.code, result.failure?.code].filter(v => typeof v === 'string')
@@ -492,8 +494,18 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         }
         continue
       }
-      if (chunk.type === 'block-start' && (chunk.block?.type === 'reasoning' || chunk.block?.type === 'thinking')) {
-        sawReasoning = true
+      if (chunk.type === 'block-start') {
+        // dsh-llm/src/types.ts 真实 StreamChunk：block-start 用顶层 blockType 标识块类型。
+        const startedBlockType = chunk.blockType ?? chunk.block?.type
+        if (startedBlockType === 'reasoning' || startedBlockType === 'thinking') {
+          sawReasoning = true
+          continue
+        }
+        if (startedBlockType === 'tool-call') {
+          sawToolCall = true
+          streamAbort.abort('advisor_emitted_tool_call')
+          break
+        }
         continue
       }
       // 所有文本块共享上限；已有增量的块不再重复收录整块终值。
@@ -513,8 +525,7 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
         collected += delta.length
         continue
       }
-      if (chunk.type === 'tool-call' || chunk.type === 'tool-call-start' || chunk.type === 'tool-call-delta'
-        || (chunk.type === 'block-start' && chunk.block?.type === 'tool-call')) {
+      if (chunk.type === 'tool-call' || chunk.type === 'tool-call-start' || chunk.type === 'tool-call-delta') {
         sawToolCall = true
         streamAbort.abort('advisor_emitted_tool_call')
         break

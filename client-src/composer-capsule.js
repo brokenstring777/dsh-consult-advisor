@@ -728,15 +728,23 @@ function createAdvisorCapsule(deps) {
       var inputActions = props && props.inputActions ? props.inputActions : null
       var inserted = false
       if (inputActions !== null && typeof inputActions === 'object') {
-        var insertMethods = ['insertText', 'setText', 'insertQuote']
-        for (var methodIndex = 0; methodIndex < insertMethods.length; methodIndex += 1) {
-          var method = inputActions[insertMethods[methodIndex]]
-          if (typeof method !== 'function') continue
+        // DSH 0.3.0-rc.5 真实 InputActions 契约：captureInsertion() 取 TokenSpan，
+        // insertText(text, span) 写入；旧版 setDraft(text) 兜底。
+        // 严禁用 insertQuote：它会把命令包成 Markdown 引用块，导致 /advisor ask ... 无法执行。
+        if (typeof inputActions.captureInsertion === 'function' && typeof inputActions.insertText === 'function') {
+          var span = null
           try {
-            if (method.call(inputActions, draft) === true) {
-              inserted = true
-              break
-            }
+            span = inputActions.captureInsertion()
+          } catch (_error) {}
+          if (span !== null && typeof span === 'object') {
+            try {
+              if (inputActions.insertText(draft, span) === true) inserted = true
+            } catch (_error) {}
+          }
+        } else if (typeof inputActions.setDraft === 'function') {
+          try {
+            inputActions.setDraft(draft)
+            inserted = true
           } catch (_error) {}
         }
       }
