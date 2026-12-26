@@ -8,6 +8,7 @@
 import { requestAdvisor } from './advisor-client.js'
 import { normalizeAuditTemplate } from './audit-protocol.js'
 import { normalizeModelKey } from './config.js'
+import { sanitizeFailureCode } from './failure.js'
 import { dayKey } from './decision-log.js'
 import { MAX_BODY_BYTES, READ_RATE_MAX_REQUESTS, READ_RATE_WINDOW_MS, createRateLimiter, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
 import { makePhaseSignal } from './runtime.js'
@@ -63,6 +64,7 @@ export function validateProbeReasoningEffort(value, configured = '') {
  *   model: string,
  *   reasoningEffort?: string,
  *   timeoutMs?: number,
+ *   maxTokens?: number,
  *   signal?: AbortSignal,
  * }} options 测活参数。
  * @returns {Promise<{
@@ -121,7 +123,7 @@ export async function probeAdvisorRoute(ctx, options = {}) {
       provider,
       model,
       reasoningEffort,
-      maxTokens: 64,
+      ...(Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0 ? { maxTokens: options.maxTokens } : {}),
       payloadText: 'Connectivity check from DSH advisor settings. Reply with: OK',
       images: [],
       reviewProfile: 'probe',
@@ -130,7 +132,7 @@ export async function probeAdvisorRoute(ctx, options = {}) {
     })
     const durationMs = Date.now() - startedAt
     const rawCode = response.code ?? response.failure?.code
-    const code = typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : undefined
+    const code = sanitizeFailureCode(rawCode)
     const httpStatus = Number.isInteger(response.httpStatus)
       ? response.httpStatus
       : (Number.isInteger(response.failure?.status) ? response.failure.status : undefined)

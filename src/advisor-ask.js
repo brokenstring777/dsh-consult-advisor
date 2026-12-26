@@ -739,7 +739,6 @@ export function createAdvisorAsk({
         coverageStatus: outbound.coverage?.status,
       })
 
-      const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
       const prepared = await prepareDispatch(ctx, {
         agent,
         config: askConfig,
@@ -754,7 +753,6 @@ export function createAdvisorAsk({
         signal: guard.signal,
         versionCheck: guard.check,
         readRoute: readAskRoute,
-        activity,
         reserve: payload => (typeof runtime.reserveDispatch === 'function'
           ? runtime.reserveDispatch({
             sessionId,
@@ -772,7 +770,6 @@ export function createAdvisorAsk({
         },
       })
       if (!prepared.request) {
-        activity?.finish(prepared)
         if (prepared.status === 'not_confirmed' || prepared.status === 'blocked_content') {
           runtime.recordAdvisorCall?.(sessionId, {
             status: prepared.status,
@@ -791,14 +788,12 @@ export function createAdvisorAsk({
 
       const beforeRequest = guard.check()
       if (beforeRequest) {
-        activity?.finish(beforeRequest)
         return {
           kind: 'error',
           text: formatAskError({ status: beforeRequest.status, reason: beforeRequest.reason, route }),
         }
       }
       if (runtime.inFlight >= readAskConfig().maxConcurrentPerProfile) {
-        activity?.finish({ status: 'busy' })
         return {
           kind: 'error',
           text: formatAskError({ status: 'busy', reason: 'concurrency_limit', route }),
@@ -807,10 +802,11 @@ export function createAdvisorAsk({
 
       const startedAt = Date.now()
       const requestWindow = makePhaseSignal([guard.signal], askConfig.requestTimeoutMs, 'request')
+      const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
       let response
       let superseded = false
       try {
-        response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal })
+        response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal, activity })
         reservations = response.reservations ?? []
         superseded = guard.signal.aborted
         if (!superseded && requestWindow.signal.aborted) {
@@ -827,17 +823,30 @@ export function createAdvisorAsk({
         const status = guard.signal.aborted
           ? (isPhaseTimeout(guard.signal.reason) ? 'timeout' : 'cancelled')
           : (requestWindow.signal.aborted ? 'timeout' : 'unavailable')
+        const failureKind = status === 'timeout' ? 'timeout' : (status === 'cancelled' ? 'cancelled' : 'route_unavailable')
+        runtime.recordAdvisorCall?.(sessionId, {
+          status,
+          route,
+          durationMs,
+          proactive: false,
+          failureKind,
+          dispatched: false,
+          countFailureStat: true,
+          channel: 'tool',
+          ...baseMeta,
+        })
         return {
           kind: 'error',
           text: formatAskError({
             status,
             reason: status === 'unavailable' ? 'dispatch_failed' : (status === 'timeout' ? 'request_timeout' : 'cancelled'),
-            failureKind: status === 'timeout' ? 'timeout' : (status === 'cancelled' ? 'cancelled' : 'route_unavailable'),
+            failureKind,
             route,
             durationMs,
           }),
         }
       } finally {
+        activity?.finish(response ?? { status: requestWindow.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
         requestWindow.dispose()
       }
 

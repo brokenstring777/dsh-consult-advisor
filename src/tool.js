@@ -563,13 +563,11 @@ export function createTool(
         })
 
         if (config.confirmBeforeSend === true) runtime.notePrompt(turnKey)
-        const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
         const prepared = await prepareDispatch(ctx, {
           agent, config, readConfig: readSessionConfig, route: sessionRoute, mainModel: exec.modelSelection,
           reviewProfile, advisorMode, outbound, maxOutputTokens: effectiveMaxOutputTokens, routeCapacity: primaryCapacity,
           signal: guard.signal, versionCheck: guard.check,
           readRoute,
-          activity,
           // 物理派发的同步预占：并发名额 + 预算额度一次占住（每次派发各一条）；
           // 预占 TTL 与请求超时对齐，并在流式传输中按事件续期。
           reserve: payload => (typeof runtime.reserveDispatch === 'function'
@@ -589,7 +587,6 @@ export function createTool(
           },
         })
         if (!prepared.request) {
-          activity?.finish(prepared)
           if (prepared.status === 'not_confirmed') runtime.noteDeclined?.(turnKey)
           // 用户明确不发：同一任务里自动通道（巡检、收尾审阅）不再追问。
           if (isUserDeclined(prepared.status, prepared.reason)) {
@@ -634,10 +631,11 @@ export function createTool(
           ...parseOptions,
           clipForDelivery: phase === 'final' ? (body, original) => clipFinalFindings(body, upstream, original) : undefined,
         })
+        const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'tool', route })
         let response
         let superseded = false
         try {
-          response = await requestAdvisor(ctx, { ...prepared.request, onPhysicalDispatch, signal: requestWindow.signal })
+          response = await requestAdvisor(ctx, { ...prepared.request, onPhysicalDispatch, signal: requestWindow.signal, activity })
           reservations = response.reservations ?? []
           superseded = guard.signal.aborted
           if (!superseded && requestWindow.signal.aborted) {
@@ -651,6 +649,7 @@ export function createTool(
             }
           }
         } finally {
+          activity?.finish(response ?? { status: requestWindow.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
           requestWindow.dispose()
         }
 

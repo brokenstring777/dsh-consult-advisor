@@ -413,6 +413,7 @@ export function createProactivePreStep(deps) {
         response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal, activity })
         reservations = response?.reservations ?? []
       } finally {
+        activity?.finish(response ?? { status: requestWindow.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
         requestWindow.dispose()
       }
 

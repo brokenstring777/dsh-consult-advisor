@@ -33,6 +33,7 @@ function newTurnCounters() {
 
 // stuck-nudge-v2：新观察断点。以下阈值均为试点初值（内部常量，不新增配置项）。
 export const STUCK_NUDGE_MECHANISM_VERSION = 'stuck-nudge-v2'
+export const ACTIVITY_STALE_PENDING_MS = 15 * 60_000
 export const STUCK_NUDGE_L1_STEPS = 4
 export const STUCK_NUDGE_L2_STEPS = 8
 export const STUCK_NUDGE_MAX_PER_EVENT = 3
@@ -288,6 +289,11 @@ export function createRuntime(options = {}) {
   let nextActivityId = 1
   const pruneAdvisorActivities = current => {
     for (const [id, state] of advisorActivities) {
+      if (state.terminalAt === undefined && current - state.lastActivityAt >= ACTIVITY_STALE_PENDING_MS) {
+        state.outcome = 'failed'
+        state.phase = 'closing'
+        state.terminalAt = current
+      }
       if (state.terminalAt !== undefined && current - state.terminalAt >= ACTIVITY_RETENTION_MS) advisorActivities.delete(id)
     }
     while (advisorActivities.size > MAX_ACTIVITY_RECORDS) {
@@ -340,7 +346,12 @@ export function createRuntime(options = {}) {
       }
       else if (type === 'reasoning-delta') { state.counts.reasoningDelta += 1; state.phase = 'thinking' }
       else if (type === 'text-delta') { state.counts.textDelta += 1; state.phase = 'output' }
-      else if (type === 'block-end') { state.counts.blockEnd += 1; state.phase = 'closing' }
+      else if (type === 'block-end') {
+        state.counts.blockEnd += 1
+        const endedBlockType = event?.block?.type
+        if (endedBlockType === 'text' || endedBlockType === undefined) state.phase = 'closing'
+        else if (endedBlockType === 'reasoning' || endedBlockType === 'thinking') state.phase = 'thinking'
+      }
       else if (type === 'usage') state.counts.usage += 1
       else if (type === 'finish') { state.counts.finish += 1; state.phase = 'closing' }
     }
@@ -1738,6 +1749,9 @@ export function createRuntime(options = {}) {
       // 未真正发起 LLM 派发（如 audit 前置闸门拦截）：不污染调用次数、失败次数与用量未知计数，
       // 但仍将终态写入决策日志以保留完整分母。
       const dispatched = entry.dispatched !== false
+      // 已进入 requestAdvisor 但抛错早退的兜底记账：entry.dispatched 按约定记 false，
+      // 同时通过 countFailureStat 允许失败次数与耗时计入统计快照，避免异常分支漏账。
+      const statsCounted = dispatched || entry.countFailureStat === true
       const physicalOnly = entry.physicalOnly === true
       const outcome = physicalOnly ? 'physical_attempt' : outcomeOfEntry(entry)
       if (typeof sessionId === 'string' && sessionId !== '') {
@@ -1780,11 +1794,11 @@ export function createRuntime(options = {}) {
           }
         }
       }
-      if (dispatched) applyStatEntry(globalStat, entry)
+      if (statsCounted) applyStatEntry(globalStat, entry)
       // O3 纯内存分桶：无论是否实际派发，逻辑终态均记入内存分桶（physicalOnly 重试不重复计桶）。
       if (!physicalOnly) {
         const at = now()
-        const bucketKey = classifyStatBucket(entry, outcome, dispatched)
+        const bucketKey = classifyStatBucket(entry, outcome, statsCounted)
         recordBucket(globalStat, bucketKey, at)
         if (typeof sessionId === 'string' && sessionId.length > 0) {
           recordBucket(getOrCreateSessionStat(sessionId), bucketKey, at)
@@ -1848,7 +1862,7 @@ export function createRuntime(options = {}) {
         // 独立复核元数据（只有枚举、计数与短哈希；decision-log 侧再白名单化一次）。
         ...entry.audit === undefined ? {} : { audit: entry.audit },
       })
-      if (!dispatched) return id ?? ''
+      if (!statsCounted) return id ?? ''
       if (typeof sessionId !== 'string' || sessionId.length === 0) return id ?? ''
       const stat = getOrCreateSessionStat(sessionId)
       applyStatEntry(stat, entry)

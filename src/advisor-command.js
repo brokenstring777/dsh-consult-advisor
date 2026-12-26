@@ -676,7 +676,7 @@ export function renderAdvisorStatus(state, isDefault = true, options = {}) {
   const hasCalls = stats && typeof stats.totalCalls === 'number' && stats.totalCalls > 0
   if (!hasCalls && bucketParts.length === 0) return lines.join('\n')
   if (hasCalls) {
-    const parts = [`共 ${stats.totalCalls} 次（成功 ${stats.okCalls ?? 0} / 失败 ${stats.failedCalls ?? 0}`]
+    const parts = [`共 ${stats.totalCalls} 次（成功 ${stats.okCalls ?? 0} / 失败 ${stats.failedCalls ?? 0}）`]
     if (stats.proactiveCalls > 0) parts.push(`主动调用 ${stats.proactiveCalls}`)
     if (typeof stats.totalDurationMs === 'number' && stats.totalCalls > 0) {
       parts.push(`均值 ${formatDuration(stats.totalDurationMs / stats.totalCalls)}`)
@@ -707,7 +707,7 @@ export function renderAdvisorStatus(state, isDefault = true, options = {}) {
     if (typeof stats.lastActivityAt === 'number' && Number.isFinite(stats.lastActivityAt) && stats.lastActivityAt > 0) {
       parts.push(`最近活动：${new Date(stats.lastActivityAt).toISOString()}`)
     }
-    lines.push(`本对话统计：${parts.join(' · ')}）`)
+    lines.push(`本对话统计：${parts.join(' · ')}`)
   }
   if (bucketParts.length > 0) {
     lines.push(`结果与落桶：${bucketParts.join(' · ')}`)
