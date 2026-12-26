@@ -538,6 +538,7 @@ export function createAuditHook(deps) {
     if (!agent || !agent.session) return
     const sessionId = agent.session.id
     if (typeof sessionId !== 'string' || sessionId === '') return
+    const inFlightKey = turn !== undefined ? `${sessionId}#${turn}` : sessionId
     // 接管必须是**同步**的：普通终审靠它让位，中间不能有 await。
     let record
     try {
@@ -642,7 +643,7 @@ export function createAuditHook(deps) {
       void writeDiag('audit:start', { sessionId, turn, route, template })
 
       // ---- 闸门（顺序即优先级）：任何一道不过都结成终态，并让用户看见 ----
-      if (inFlight.has(sessionId)) {
+      if (inFlight.has(inFlightKey)) {
         return finish('busy', 'another audit for this session is already in flight.')
       }
       if (signal?.aborted) return finish('cancelled', 'the turn was already cancelled.')
@@ -677,7 +678,7 @@ export function createAuditHook(deps) {
         return finish('budget_exhausted', `the advisor budget is exhausted (${budget.reason ?? 'unknown'}).`)
       }
 
-      inFlight.add(sessionId)
+      inFlight.add(inFlightKey)
       inFlightAcquired = true
       // 确认阶段不计入 auditTimeoutMs 请求总预算（只受确认窗口与用户取消/改题约束）；
       // 请求阶段在确认通过后用独立 makePhaseSignal 启动完整 auditTimeoutMs 预算。
@@ -1245,7 +1246,7 @@ export function createAuditHook(deps) {
     } finally {
       runtime.settleDispatches?.(reservations)
       guard?.dispose()
-      if (inFlightAcquired) inFlight.delete(sessionId)
+      if (inFlightAcquired) inFlight.delete(inFlightKey)
     }
   }
 }

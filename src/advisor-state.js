@@ -1,4 +1,5 @@
 import { normalizeAuditTemplate } from './audit-protocol.js'
+import { setBounded } from './bounded-map.js'
 
 /**
  * 会话级顾问覆盖（`/advisor session ...` 与旧 `/advisor <provider>/<model>` 写入）。
@@ -44,8 +45,8 @@ export function createAdvisorState() {
         else next[key] = value
       }
       if (typeof sessionId === 'string' && sessionId !== '') {
-        perSession.set(sessionId, next)
-        revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1)
+        setBounded(perSession, sessionId, next, 500)
+        setBounded(revisions, sessionId, (revisions.get(sessionId) ?? 0) + 1, 500)
       }
       return next
     },
@@ -67,8 +68,8 @@ export function createAdvisorState() {
         && Object.entries(normalized).every(([key, value]) => current[key] === value)
       if (same) return current
       if (Object.keys(normalized).length === 0) perSession.delete(sessionId)
-      else perSession.set(sessionId, normalized)
-      revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1)
+      else setBounded(perSession, sessionId, normalized, 500)
+      setBounded(revisions, sessionId, (revisions.get(sessionId) ?? 0) + 1, 500)
       return normalized
     },
 
@@ -85,7 +86,7 @@ export function createAdvisorState() {
     reset(sessionId) {
       if (typeof sessionId === 'string') {
         perSession.delete(sessionId)
-        revisions.set(sessionId, (revisions.get(sessionId) ?? 0) + 1)
+        setBounded(revisions, sessionId, (revisions.get(sessionId) ?? 0) + 1, 500)
       }
       return {}
     },
@@ -339,7 +340,7 @@ export function createAuditState(options = {}) {
       current.state = 'in_flight'
       current.turn = turn
       const turnKey = turnKeyOf(turn)
-      if (turnKey !== '') ownedTurns.set(key, turnKey)
+      if (turnKey !== '') setBounded(ownedTurns, key, turnKey, 500)
       if (payload !== null && typeof payload === 'object') claimedPayloads.add(payload)
       return current
     },
@@ -353,7 +354,7 @@ export function createAuditState(options = {}) {
     blockTurn(sessionId, turn, payload) {
       const key = keyOf(sessionId)
       const turnKey = turnKeyOf(turn)
-      if (key !== '' && turnKey !== '') ownedTurns.set(key, turnKey)
+      if (key !== '' && turnKey !== '') setBounded(ownedTurns, key, turnKey, 500)
       if (payload !== null && typeof payload === 'object') claimedPayloads.add(payload)
     },
 

@@ -58,6 +58,7 @@ import {
 } from './review.js'
 import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
 import { beginTurnGuard } from './turn-guard.js'
+import { setBounded } from './bounded-map.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
 export const FINAL_REVIEW_SOURCE_KIND = 'plugin:consult-advisor'
@@ -435,7 +436,7 @@ export function createFinalReviewHook(deps) {
     }
 
     inFlight.add(sessionId)
-    reviewCount.set(sessionId, { turn: turnKey, count: done + 1 })
+    setBounded(reviewCount, sessionId, { turn: turnKey, count: done + 1 }, 500)
     void writeDiag('final-review:start', {
       sessionId,
       turn,
@@ -450,6 +451,14 @@ export function createFinalReviewHook(deps) {
     let guard
     // 本次逻辑请求的预占句柄：每次物理派发一条，记完实际用量后在 finally 结算。
     let reservations = []
+    // 外层异常兜底用的在途元数据与「是否已记账结案」标记（避免正常终态后再次记账）。
+    let activeRoute = route
+    let activeReviewMeta = {}
+    let recordedOutcome = false
+    const recordCall = entry => {
+      recordedOutcome = true
+      runtime.recordAdvisorCall?.(sessionId, entry)
+    }
     try {
       guard = beginTurnGuard({
         runtime,
@@ -492,6 +501,7 @@ export function createFinalReviewHook(deps) {
         },
         turn,
       }
+      activeReviewMeta = reviewMeta
       const primaryCapacity = await lookupRouteCapacity(ctx, routeInfo, config, guard.signal)
       const maxTokensMetaForCapacity = routeCapacity => resolveEffectiveMaxOutputTokensWithMeta({
         config,
@@ -537,7 +547,7 @@ export function createFinalReviewHook(deps) {
       })
       const outbound = prepareOutbound(conversation.messages, snapshot, primaryCapacity)
       if (outbound.blocked) {
-        runtime.recordAdvisorCall?.(sessionId, {
+        recordCall({
           status: 'blocked_content',
           route,
           finalReview: true,
@@ -549,7 +559,7 @@ export function createFinalReviewHook(deps) {
         return
       }
       if (outbound.insufficientCapacity === true) {
-        runtime.recordAdvisorCall?.(sessionId, {
+        recordCall({
           status: 'unavailable',
           route,
           finalReview: true,
@@ -585,7 +595,7 @@ export function createFinalReviewHook(deps) {
       // 作废（取消 / 超时 / 任务版本或实际设置变了）的统一记账：
       // 旧建议**零送达、零覆盖**，但已派发的资源照记（usage 进决策日志）。
       const recordSuperseded = (blocked, extra = {}) => {
-        runtime.recordAdvisorCall?.(sessionId, {
+        recordCall({
           status: blocked.status,
           route,
           finalReview: true,
@@ -613,7 +623,7 @@ export function createFinalReviewHook(deps) {
         }) ?? { allowed: true }
         if (pendingBudget.allowed !== true) {
           runtime.noteTurnSkipReason?.(agent.session, 'budget_exhausted')
-          runtime.recordAdvisorCall?.(sessionId, {
+          recordCall({
             status: 'unavailable',
             route,
             finalReview: true,
@@ -649,7 +659,7 @@ export function createFinalReviewHook(deps) {
           },
         })
         if (!prepared.request) {
-          runtime.recordAdvisorCall?.(sessionId, {
+          recordCall({
             status: prepared.status, route, finalReview: true,
             finalOutcome: prepared.status === 'not_confirmed' ? 'not_confirmed' : 'blocked',
             dispatched: false,
@@ -659,13 +669,18 @@ export function createFinalReviewHook(deps) {
           if (isUserDeclined(prepared.status, prepared.reason)) {
             runtime.noteUserDeclined?.(agent.session, { channel: 'finalReview', reason: prepared.reason })
             runtime.noteTurnSkipReason?.(agent.session, 'declined')
-          } else if (prepared.reason === 'no_answerer' || prepared.reason === 'no_answer' || prepared.reason === 'confirmation_timeout') {
-            // 未获确认（无确认入口 / 卡片未回答 / 确认超时）时复用既有失败通知行（已有同任务去重），避免用户误读成「无异议」。
+          } else if (prepared.reason === 'no_answerer' || prepared.reason === 'no_answer' || prepared.reason === 'confirmation_timeout'
+            || prepared.reason === 'session_not_interactive' || prepared.reason === 'confirm_provider_error') {
+            // 未获确认（无确认入口 / 卡片未回答 / 确认超时 / 会话不可交互 / 确认通道异常）时复用既有失败通知行（已有同任务去重），避免用户误读成「无异议」。
             const noticeText = prepared.reason === 'no_answerer'
               ? '当前环境没有发送前确认入口，已按确认设置取消本次收尾复核，本轮没有给出意见。'
               : prepared.reason === 'no_answer'
                 ? '发送前确认卡未收到回答，已取消本次收尾复核，本轮没有给出意见。'
-                : '发送前确认等待超时，已取消本次收尾复核，本轮没有给出意见。'
+                : prepared.reason === 'confirmation_timeout'
+                  ? '发送前确认等待超时，已取消本次收尾复核，本轮没有给出意见。'
+                  : prepared.reason === 'session_not_interactive'
+                    ? '当前会话已不可交互，已跳过本次收尾复核，本轮没有给出意见。'
+                    : '发送前确认通道异常，已取消本次收尾复核，本轮没有给出意见。'
             noticeReviewFailure(runtime, agent, {
               route,
               kind: prepared.reason,
@@ -742,7 +757,7 @@ export function createFinalReviewHook(deps) {
           const effectiveFailureText = response.status === 'truncated' && response.reason === 'max_tokens'
             ? `${response.failureText ?? ''}（${maxTokensHint}）`
             : (response.failureText ?? '')
-          runtime.recordAdvisorCall?.(sessionId, {
+          recordCall({
             status: response.status,
             route: effectiveRoute,
             durationMs,
@@ -811,7 +826,7 @@ export function createFinalReviewHook(deps) {
             maxResponseBytes: config.maxResponseBytes,
             hostVisibility: 'not_delivered',
           })
-          runtime.recordAdvisorCall?.(sessionId, {
+          recordCall({
             status: 'invalid_output',
             route: effectiveRoute,
             durationMs,
@@ -900,7 +915,7 @@ export function createFinalReviewHook(deps) {
             }
             noticePartialReview(agent, { route: effectiveRoute, advice: gate.advice })
           }
-          runtime.recordAdvisorCall?.(sessionId, {
+          recordCall({
             status: 'ok',
             verdict,
             route: effectiveRoute,
@@ -961,7 +976,7 @@ export function createFinalReviewHook(deps) {
           return
         }
         const recordHandoffFailure = reason => {
-          runtime.recordAdvisorCall?.(sessionId, {
+          recordCall({
             id: decisionId,
             status: 'handoff_failed',
             route: effectiveRoute,
@@ -1007,7 +1022,7 @@ export function createFinalReviewHook(deps) {
           return
         }
         // 已提交：现在才记送达、才推进覆盖基线、才让采纳推断开始等这条建议。
-        runtime.recordAdvisorCall?.(sessionId, {
+        recordCall({
           id: decisionId,
           status: 'ok',
           verdict,
@@ -1048,7 +1063,30 @@ export function createFinalReviewHook(deps) {
         })
       }
     } catch (error) {
-      ctx.logger?.warn?.('consult-advisor: 交付前审阅失败（已忽略）：%s', String(error))
+      try {
+        ctx.logger?.warn?.('consult-advisor: 交付前审阅失败（已忽略）：%s', String(error))
+        if (!recordedOutcome) {
+          recordedOutcome = true
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'unavailable',
+            route: activeRoute,
+            finalReview: true,
+            channel: 'finalReview',
+            finalOutcome: 'failed',
+            failureKind: 'unknown',
+            dispatched: false,
+            countFailureStat: true,
+            ...activeReviewMeta,
+          })
+          noticeReviewFailure(runtime, agent, {
+            route: activeRoute || 'unknown',
+            kind: 'unknown',
+            text: '收尾复核发生未预期异常，本轮没有给出意见。',
+          })
+        }
+      } catch {
+        // fail-open：兜底记账或提示失败也绝不影响 finally 清理与回合关闭。
+      }
     } finally {
       // 预占在**记账之后**结算（幂等）：先有实际用量，再归还估算额度。
       runtime.settleDispatches?.(reservations)

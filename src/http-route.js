@@ -74,7 +74,11 @@ export function isLoopbackHost(host) {
 /**
  * 来源校验：只接受宿主自己的连接与自家客户端。
  *
- * 有连接服务时以它的判定为准；没有时退回到「对端回环 + Host 必为回环 + 非跨站 + 收窄 Origin」的保守判断。
+ * DSH 0.3.0-rc.5 已移除 `connection.requestRejection`（迁移指南注明改由路由准入取代）：
+ * 当前实际保护由宿主 `webServer` 路由默认 `auth: 'required'`（`authPolicy` 未传时回落 `'required'`）
+ * 与本插件的回环对端 / Host / 非跨站 / 收窄 Origin 校验共同提供双重保护。
+ * 保留对可选 `connection?.requestRejection` 的向后兼容判断（旧宿主或外部 mock 提供时按其拒绝结果且不放宽），
+ * 未提供时走回退到「对端回环 + Host 必为回环 + 非跨站 + 收窄 Origin」的保守判断；不调用未验证的 `connection.admit`。
  * @param {object} ctx 宿主上下文。
  * @param {object} req 请求。
  * @returns {number|undefined} 需要拒绝时的 HTTP 状态码；通过时是 undefined。
