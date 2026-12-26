@@ -102,23 +102,45 @@ const HOST_FIXTURE = Object.freeze({
     '  ACCOUNT_SIGN_IN_REQUIRED: {},',
     '  ACCOUNT_TOKEN_INVALID: {},',
     '  AUTH: {},',
+    '  CLIENT_UPGRADE_REQUIRED: {},',
     '  CONTENT_REFUSED: {},',
     '  CONTEXT_WINDOW_EXCEEDED: {},',
+    '  DISCOVERY_FAILED: {},',
+    '  DISCOVERY_UNSUPPORTED: {},',
+    '  DUPLICATE_ADAPTER: {},',
+    '  DUPLICATE_DIRECTORY: {},',
+    '  DUPLICATE_DISCOVERY: {},',
     '  EMPTY_RESPONSE: { retryChoice: true },',
+    '  FILES_API: {},',
     '  IMAGE_OFFLOAD_REQUIRED: {},',
     '  INVALID_ADAPTER: {},',
+    '  INVALID_CATALOG: {},',
     '  INVALID_CONFIG: {},',
     '  INVALID_CREDENTIAL: {},',
+    '  INVALID_DIRECTORY: {},',
+    '  INVALID_DISCOVERY: {},',
+    '  INVALID_MODEL_CONTEXT: {},',
+    '  INVALID_MODEL_INFO: {},',
+    '  INVALID_MODEL_MAX_TOKENS: {},',
+    '  INVALID_MODEL_REASONING: {},',
+    '  INVALID_PREPARED_CALL: {},',
+    '  INVALID_REPLAY_STATE: {},',
     '  INVALID_REQUEST: {},',
     '  INVALID_RESPONSE: {},',
     '  INVALID_TOOL_ARGUMENTS: { retryChoice: true },',
     '  MALFORMED_RESPONSE: { retryChoice: true },',
     '  MISSING_CREDENTIAL: {},',
+    '  MODEL_SWITCH_COMPACTION_FAILED: {},',
     '  MODEL_UNSUPPORTED: {},',
     '  NO_ADAPTER: {},',
+    '  NO_CREDENTIAL_STORE: {},',
+    '  NO_DISCOVERY: {},',
+    '  PI_AI_ERROR: {},',
     '  QUOTA: { retryChoice: true },',
     '  RATE_LIMIT: { retryChoice: true },',
     '  REGISTRATION_DISPOSED: {},',
+    '  REQUEST_EXTENSION: {},',
+    '  REQUEST_HEADERS: {},',
     '  SERVER: { retryChoice: true },',
     '  STREAM_CLOSED: { retryChoice: true },',
     '  TIMEOUT: { retryChoice: true },',
@@ -128,10 +150,10 @@ const HOST_FIXTURE = Object.freeze({
     '  UNSUPPORTED_CONTENT: {},',
     '  UNSUPPORTED_OPTION: {},',
     '  UNSUPPORTED_REASONING_EFFORT: {},',
+    '  UNSTORABLE_PROVIDER_ID: {},',
     '} as const',
     '',
-  ].join('\n'),
-  'dsh-compaction-image-offload/src/projection.ts': [
+  ].join('\n'),  'dsh-compaction-image-offload/src/projection.ts': [
     'export interface ImageOffloadTarget {',
     '  seq: SessionSeq',
     '  imageIndexes: number[]',
@@ -381,11 +403,11 @@ test('宿主新增未映射 LLM_FAILURE_CODES：返回 warn（非 fail），退�
 
 test('parseLlmFailureCodes 解析全部键名，支持数组/Set/对象输入', () => {
   const codes = parseLlmFailureCodes(HOST_FIXTURE['dsh-llm/src/error.ts'])
-  assert.equal(codes.length, 31)
+  assert.equal(codes.length, 54)
   assert.ok(codes.includes('STREAM_CLOSED'))
   assert.ok(codes.includes('IMAGE_OFFLOAD_REQUIRED'))
   assert.ok(codes.has('UNKNOWN'))
-  assert.equal(codes.size, 31)
+  assert.equal(codes.size, 54)
   assert.deepEqual(parseLlmFailureCodes(['A', 'B', 'A']), ['A', 'B'])
   assert.deepEqual(parseLlmFailureCodes({ B: {}, A: {} }), ['B', 'A'])
 })

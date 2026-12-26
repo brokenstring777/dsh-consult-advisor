@@ -65,11 +65,11 @@ export function buildPreview(route, previewText, system = ADVISOR_POLICY) {
     `接收方：${route.provider} / ${route.model}`,
     '用途：独立复核；顾问仅给建议，无工具。以下为两条完整模型消息；传输封装和认证信息另由宿主管理。',
     ...(breakdownLine ? [breakdownLine] : []),
-    `固定系统策略（${Buffer.byteLength(system)} 字节）`,
-    fenced(system),
     ...(route.imageHashes ?? []).map((hash, i) => `图片 ${i + 1}（请求块 SHA-256）：${hash}`),
     payloadHeading,
     fenced(previewText),
+    `固定系统策略（${Buffer.byteLength(system)} 字节）`,
+    fenced(system),
   ].join('\n\n')
 }
 
