@@ -426,6 +426,11 @@ exports.__catalog = {
   loadCatalogFromRemote: loadCatalogFromRemote,
   resolveCatalogNamespace: resolveCatalogNamespace,
 }
+exports.__liveStats = {
+  STATS_PATH: STATS_PATH,
+  fetchSessionStats: fetchSessionStats,
+  formatElapsedSec: formatElapsedSec,
+}
 exports.__reviewRow = {
   isAdvisorReviewMessageEvent: isAdvisorReviewMessageEvent,
   extractAdviceBody: extractAdviceBody,

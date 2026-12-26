@@ -164,6 +164,14 @@ function createAdvisorCapsule(deps) {
     // 胶囊必须与 /advisor 状态一致显示为关闭，一次点击发送 session on 重新开启。
     var enabled = sessionProjection !== null && sessionProjection.enabled === true && !needsReenable
     var confirmBeforeSend = value.confirmBeforeSend === true
+    var currentMain = mainModelProjection
+      ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
+      : null
+    var mainRouteKey = currentMain && typeof currentMain.provider === 'string' && typeof currentMain.model === 'string'
+      ? normalizeKey(currentMain.provider, currentMain.model) : ''
+    var routeKey = hasModel ? normalizeKey(provider, model) : ''
+    var sameModelAsMain = mainRouteKey !== '' && routeKey !== '' && mainRouteKey === routeKey
+    var sameModelConflict = enabled && sameModelAsMain
 
     var openState = useState(false)
     var open = openState[0]
@@ -201,11 +209,15 @@ function createAdvisorCapsule(deps) {
     var probeStateHook = useState({ status: 'idle' })
     var probeState = probeStateHook[0]
     var setProbeState = probeStateHook[1]
+    var statsStateHook = useState({ sessionId: '', session: null, global: null })
+    var statsState = statsStateHook[0]
+    var setStatsState = statsStateHook[1]
 
     var wrapRef = useRef(null)
     var triggerRef = useRef(null)
     var popRef = useRef(null)
     var probeSeqRef = useRef(0)
+    var livePollMetaRef = useRef({ sessionId: '', unsupported: false, rateLimited: false })
     var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
     var probeDisabled = controlsDisabled || !hasModel || probeState.status === 'loading'
 
@@ -236,6 +248,124 @@ function createAdvisorCapsule(deps) {
       })
       return function () { live = false }
     }, [remoteReady, open, retryKey])
+
+    // 切换会话时清空旧统计并复位 unsupported / rateLimited；渲染侧再按 sessionId 匹配兜底，
+    // 避免新会话首帧误显示上一个会话的在途进度。
+    useEffect(function () {
+      livePollMetaRef.current = { sessionId: sessionId, unsupported: false, rateLimited: false }
+      setStatsState(function (prev) {
+        if (!prev || prev.sessionId === sessionId) return prev
+        return { sessionId: sessionId, session: null, global: null }
+      })
+    }, [sessionId])
+
+    // 只读轮询：仅在面板打开或本对话顾问已开启且路由不冲突时串行拉取。
+    // 有在途请求 1.5s；无在途且已开启 3s；只打开未开启且无在途时只拉一次。
+    useEffect(function () {
+      if (isSubagent || sessionId === '') return
+      var wantsLive = open === true || (enabled === true && !sameModelConflict)
+      if (!wantsLive) {
+        setStatsState(function (prev) {
+          if (!prev || prev.sessionId !== sessionId || !prev.session || typeof prev.session !== 'object') return prev
+          if (!Array.isArray(prev.session.activeRequests) || prev.session.activeRequests.length === 0) return prev
+          return {
+            sessionId: prev.sessionId,
+            session: Object.assign({}, prev.session, { activeRequests: [] }),
+            global: prev.global,
+          }
+        })
+        return
+      }
+      var meta = livePollMetaRef.current
+      if (!meta || meta.sessionId !== sessionId) {
+        meta = { sessionId: sessionId, unsupported: false, rateLimited: false }
+        livePollMetaRef.current = meta
+      }
+      if (meta.unsupported) return
+      var alive = true
+      var timer = null
+      var inFlight = false
+      var doc = typeof document !== 'undefined' ? document : null
+      var isHidden = function () {
+        return doc !== null && doc.visibilityState === 'hidden'
+      }
+      var clearTimer = function () {
+        if (timer !== null) {
+          if (typeof clearTimeout === 'function') clearTimeout(timer)
+          timer = null
+        }
+      }
+      var schedule = function (delay) {
+        if (!alive || meta.unsupported || isHidden() || timer !== null) return
+        timer = setTimeout(function () {
+          timer = null
+          if (!alive || meta.unsupported || isHidden()) return
+          poll()
+        }, delay)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+      }
+      var poll = function () {
+        if (!alive || meta.unsupported || isHidden() || inFlight) return
+        inFlight = true
+        var request
+        try {
+          request = fetchSessionStats(sessionId)
+        } catch (_error) {
+          request = Promise.resolve({ ok: false, unsupported: true })
+        }
+        Promise.resolve(request).then(function (result) {
+          inFlight = false
+          if (!alive || meta.sessionId !== sessionId) return
+          if (result && result.ok === true) {
+            meta.rateLimited = false
+            var nextSession = result.session !== null && typeof result.session === 'object' ? result.session : null
+            var nextGlobal = result.global !== null && typeof result.global === 'object' ? result.global : null
+            setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal })
+            if (meta.unsupported || isHidden()) return
+            var activeCount = nextSession && Array.isArray(nextSession.activeRequests) ? nextSession.activeRequests.length : 0
+            var delay = activeCount > 0 ? 1500 : (enabled === true ? 3000 : 0)
+            if (delay > 0) schedule(delay)
+            return
+          }
+          if (result && result.rateLimited === true) {
+            meta.rateLimited = true
+            schedule(10000)
+            return
+          }
+          meta.unsupported = true
+          clearTimer()
+          setStatsState({ sessionId: sessionId, session: null, global: null })
+        }, function () {
+          inFlight = false
+          if (!alive || meta.sessionId !== sessionId) return
+          meta.unsupported = true
+          clearTimer()
+          setStatsState({ sessionId: sessionId, session: null, global: null })
+        })
+      }
+      var onVisibilityChange = function () {
+        if (!alive) return
+        if (isHidden()) { clearTimer(); return }
+        if (meta.unsupported) return
+        clearTimer()
+        poll()
+      }
+      if (doc && typeof doc.addEventListener === 'function') {
+        doc.addEventListener('visibilitychange', onVisibilityChange)
+      }
+      if (!isHidden()) {
+        if (meta.rateLimited) schedule(10000)
+        else if (open === true) poll()
+        else schedule(120)
+      }
+      return function () {
+        alive = false
+        clearTimer()
+        if (doc && typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('visibilitychange', onVisibilityChange)
+        }
+      }
+    }, [sessionId, isSubagent, open, enabled, sameModelConflict])
 
     useEffect(function () {
       if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
@@ -322,14 +452,59 @@ function createAdvisorCapsule(deps) {
     var hasEffortChoices = hasModel && effortChoices.length > 1
     var strategyLabel = strategy === 'proactive' ? t.strategyProactive : (strategy === 'breakthrough' ? t.strategyBreakthrough : t.strategyMinimax)
     var strategyShort = strategy === 'proactive' ? t.strategyProactiveShort : (strategy === 'breakthrough' ? t.strategyBreakthroughShort : t.strategyMinimaxShort)
-    var currentMain = mainModelProjection
-      ? (mainModelProjection.next && typeof mainModelProjection.next === 'object' ? mainModelProjection.next : mainModelProjection.lastUsed)
-      : null
-    var mainRouteKey = currentMain && typeof currentMain.provider === 'string' && typeof currentMain.model === 'string'
-      ? normalizeKey(currentMain.provider, currentMain.model) : ''
-    var routeKey = hasModel ? normalizeKey(provider, model) : ''
-    var sameModelAsMain = mainRouteKey !== '' && routeKey !== '' && mainRouteKey === routeKey
-    var sameModelConflict = enabled && sameModelAsMain
+    var isZh = t.nav === '顾问'
+    var currentStats = statsState && statsState.sessionId === sessionId ? statsState : null
+    var liveSession = currentStats && currentStats.session && typeof currentStats.session === 'object' ? currentStats.session : null
+    var liveActiveRequests = liveSession && Array.isArray(liveSession.activeRequests)
+      ? liveSession.activeRequests
+      : []
+    var liveCount = liveActiveRequests.length
+    var hasLive = liveCount > 0
+    var liveRequest = hasLive ? liveActiveRequests[0] : null
+    var livePhase = liveRequest && typeof liveRequest.phase === 'string' && liveRequest.phase !== '' ? liveRequest.phase : 'connecting'
+    var liveActivity = liveRequest && typeof liveRequest.activity === 'string' ? liveRequest.activity : ''
+    var livePhaseText = livePhase === 'output'
+      ? t.livePhaseOutput
+      : (liveActivity === 'quiet'
+        ? t.livePhaseQuiet
+        : (livePhase === 'thinking'
+          ? t.livePhaseThinking
+          : (livePhase === 'closing' ? t.livePhaseClosing : t.livePhaseConnecting)))
+    var liveElapsedText = formatElapsedSec(liveRequest ? liveRequest.elapsedMs : 0)
+    var liveRoute = liveRequest && typeof liveRequest.route === 'string' ? liveRequest.route : ''
+    var liveExtraCount = liveCount > 1 ? ' +' + (liveCount - 1) : ''
+    var liveSummaryText = livePhaseText + liveExtraCount + ' · ' + liveElapsedText
+
+    var liveUsageText = ''
+    if (liveSession) {
+      var liveBudget = liveSession.budget && typeof liveSession.budget === 'object' ? liveSession.budget : null
+      var pickLiveNumber = function () {
+        for (var liveNumberIndex = 0; liveNumberIndex < arguments.length; liveNumberIndex += 1) {
+          var liveNumber = arguments[liveNumberIndex]
+          if (typeof liveNumber === 'number' && Number.isFinite(liveNumber)) return liveNumber
+        }
+        return 0
+      }
+      var liveSessionMax = liveBudget ? pickLiveNumber(liveBudget.limitSessionCalls, liveBudget.session && liveBudget.session.maxCalls, liveBudget.session && liveBudget.session.limit) : 0
+      var liveDayMax = liveBudget ? pickLiveNumber(liveBudget.limitDayCalls, liveBudget.day && liveBudget.day.maxCalls, liveBudget.day && liveBudget.day.limit) : 0
+      var liveTotalCalls = pickLiveNumber(liveSession.totalCalls)
+      var liveSessionUsed = liveSessionMax > 0
+        ? pickLiveNumber(liveBudget && liveBudget.sessionCalls, liveBudget && liveBudget.session && liveBudget.session.used, liveBudget && liveBudget.session && liveBudget.session.calls, liveTotalCalls)
+        : liveTotalCalls
+      var liveDayUsed = liveBudget ? pickLiveNumber(liveBudget.dayCalls, liveBudget.day && liveBudget.day.used, liveBudget.day && liveBudget.day.calls) : 0
+      if (liveTotalCalls > 0 || liveSessionMax > 0 || liveDayMax > 0) {
+        var liveUsageParts = []
+        if (liveSessionMax > 0) {
+          liveUsageParts.push(t.liveUsageSessionLimit.replace('{used}', String(liveSessionUsed)).replace('{max}', String(liveSessionMax)))
+        } else if (liveTotalCalls > 0) {
+          liveUsageParts.push(t.liveUsageSessionCount.replace('{n}', String(liveTotalCalls)))
+        }
+        if (liveDayMax > 0) {
+          liveUsageParts.push(t.liveUsageDayLimit.replace('{used}', String(liveDayUsed)).replace('{max}', String(liveDayMax)))
+        }
+        liveUsageText = liveUsageParts.join(' · ')
+      }
+    }
     var capsuleState = !enabled ? 'off' : (hasModel ? (sameModelConflict ? 'warn' : 'on') : 'warn')
     var dotState = needsReenable ? 'pending' : capsuleState
     var capsuleStatusText = needsReenable
@@ -338,10 +513,14 @@ function createAdvisorCapsule(deps) {
     var capsuleAria = needsReenable
       ? t.capsuleAriaReenable
       : (!enabled ? t.capsuleAriaOff : (!hasModel ? t.capsuleAriaNoModel : (sameModelConflict ? t.capsuleAriaSameModel : t.capsuleAriaOn)))
-    var isZh = t.nav === '顾问'
+    if (hasLive) {
+      capsuleAria = capsuleAria + (isZh ? '（' + liveSummaryText + '）' : ' (' + liveSummaryText + ')')
+    }
     var tooltipModel = hasModel ? displayName : t.menuNone
     var capsuleTitle = t.nav
-      + (isZh ? '（' + capsuleStatusText + '）：' : ' (' + capsuleStatusText + '): ')
+      + (isZh
+        ? '（' + capsuleStatusText + (hasLive ? ' · ' + liveSummaryText : '') + '）：'
+        : ' (' + capsuleStatusText + (hasLive ? ' · ' + liveSummaryText : '') + '): ')
       + tooltipModel
       + ' · ' + strategyLabel
       + ' · ' + t.thinkingDepth + (isZh ? '：' : ': ') + effortDisplay
@@ -453,6 +632,20 @@ function createAdvisorCapsule(deps) {
       : null
 
     var homeChildren = []
+    if (hasLive) {
+      homeChildren.push(h('div', {
+        key: 'advisorLive',
+        className: 'ca-liveBar',
+        role: 'status',
+        'data-advisor-live': 'true',
+        'data-active-phase': livePhase,
+      },
+      h('span', { className: 'ca-liveBarDot', 'aria-hidden': 'true' }),
+      h('span', { className: 'ca-liveBarText' },
+        livePhaseText + liveExtraCount,
+        liveRoute !== '' ? h('span', { className: 'ca-liveBarRoute' }, ' · ' + liveRoute) : null),
+      h('span', { className: 'ca-liveBarTime' }, liveElapsedText)))
+    }
     if (!hasModel) {
       homeChildren.push(h('div', { key: 'needModel', className: 'ca-capsuleNotice ca-hint', 'data-hint': 'need-model' }, t.enabledHintNeedModel))
     }
@@ -556,6 +749,13 @@ function createAdvisorCapsule(deps) {
     homeChildren.push(sameModelWarnNode)
     if (confirmBeforeSend && enabled) {
       homeChildren.push(h('div', { key: 'confirm', className: 'ca-capsuleNotice ca-hint' }, t.enableConfirmNotice))
+    }
+    if (liveUsageText !== '') {
+      homeChildren.push(h('div', {
+        key: 'sessionUsage',
+        className: 'ca-sessionUsage',
+        'data-advisor-session-usage': 'true',
+      }, liveUsageText))
     }
 
     function renderSubHeader(titleText) {
@@ -672,6 +872,8 @@ function createAdvisorCapsule(deps) {
       className: 'ca-capsule',
       'data-state': capsuleState,
       'data-dot-state': dotState,
+      'data-active': hasLive ? 'true' : undefined,
+      'data-active-phase': hasLive ? livePhase : undefined,
       'data-same-model': sameModelConflict ? 'true' : 'false',
       'data-enabled': enabled ? 'true' : 'false',
       'data-strategy': strategy,
@@ -690,6 +892,7 @@ function createAdvisorCapsule(deps) {
       className: 'ca-capsuleDot',
       'data-enabled-dot': enabled ? 'true' : 'false',
       'data-dot-state': dotState,
+      'data-active': hasLive ? 'true' : undefined,
       'aria-hidden': 'true',
     }))
 

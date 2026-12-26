@@ -4,6 +4,7 @@ var CSS = [
   // 仅做位移/缩放，不淡入：弹窗从第一帧起就完全不透明，不会在动画期间透出下层文字。
   '@keyframes ca-pop-in{from{transform:translateY(4px) scale(.985)}to{transform:translateY(0) scale(1)}}',
   '@keyframes ca-effort-in{from{opacity:0;transform:translateY(-2px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}',
+  '@keyframes ca-dot-pulse{0%,100%{opacity:.55;transform:scale(.9)}50%{opacity:1;transform:scale(1.1)}}',
   // ---- 通用提示与基础控件（0.15.0 的全局设置页样式见文件末尾 .ca-settings*） ----
   '.ca-hint{color:var(--dsw-alias-label-secondary,#777);margin-top:3px;font-size:12px;line-height:18px;max-width:600px}',
   '.ca-warnBanner{padding:7px 10px;border-radius:var(--dsw-radius-sm,8px);font-size:12px;line-height:18px;color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background:rgba(245,158,11,.1);border:.5px solid rgba(245,158,11,.28)}',
@@ -35,6 +36,7 @@ var CSS = [
   '.ca-capsuleDot[data-enabled-dot="true"],.ca-capsuleDot[data-dot-state="on"]{background-color:var(--dsw-alias-state-success-primary,#10b981)}',
   '.ca-capsuleDot[data-dot-state="off"]{background-color:var(--dsw-static-neutral-400,#9ca3af)}',
   '.ca-capsuleDot[data-dot-state="pending"],.ca-capsuleDot[data-dot-state="warn"]{background-color:var(--dsw-alias-state-warn-primary,#f59e0b)}',
+  '.ca-capsuleDot[data-active="true"]{animation:ca-dot-pulse 1.4s ease-in-out infinite}',
   '@container (max-width:520px){.ca-capsule{padding:0 6px}}',
 
   // ---- 胶囊弹出菜单（对齐 DSH 原生模型选择器 ._9r0rkG_menu / settingsMenu） ----
@@ -136,6 +138,12 @@ var CSS = [
   '.ca-popSingle .ca-capsuleNotice.ca-hint[data-hint="need-model"],.ca-popSingle .ca-capsuleNotice.ca-hint[data-hint="need-model-before-enable"]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
   '.ca-pop .ca-warnBanner{color:var(--dsw-alias-state-warn-label,var(--dsw-alias-state-warn-primary,#92400e));background-color:var(--dsw-alias-state-warn-tertiary,rgba(245,158,11,.12));border:0}',
   '.ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#6D6B64);margin-top:0}',
+  '.ca-liveBar{display:flex;align-items:center;gap:6px;min-width:0;margin:2px 4px 4px;padding:6px 8px;border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-state-business-tertiary,rgba(76,120,255,.1));color:var(--dsw-alias-label-primary,#141413);font-size:11.5px;line-height:16px}',
+  '.ca-liveBarDot{flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-business-primary,#4c78ff);animation:ca-dot-pulse 1.4s ease-in-out infinite}',
+  '.ca-liveBarText{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+  '.ca-liveBarRoute{color:var(--dsw-alias-label-tertiary,#6D6B64)}',
+  '.ca-liveBarTime{flex:none;color:var(--dsw-alias-label-secondary,#3D3D3A);font-variant-numeric:tabular-nums}',
+  '.ca-sessionUsage{margin:2px 8px 4px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:11px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}',
   '.ca-popCell:focus-visible,.ca-menuBackBtn:focus-visible,.ca-menuOption:focus-visible,.ca-menuItem:focus-visible,.ca-switch:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4c78ff);outline-offset:-1px}',
   '.ca-catalogStatus{padding:6px 8px;color:var(--dsw-alias-label-tertiary,#6D6B64);font-size:12px;line-height:18px;white-space:normal}',
   // 开关：对齐 DSH 原生 .PoE2lq_switch（36×20，2px 内边距，16×16 滑块）。
@@ -149,13 +157,15 @@ var CSS = [
   // 深色主题对比度覆盖
   'body[data-ds-dark-theme] .ca-pop .ca-warnBanner{color:#fcd34d;background-color:rgba(245,158,11,.16)}',
   'body[data-ds-dark-theme] .ca-pop .ca-hint{color:var(--dsw-alias-label-tertiary,#9C9A92)}',
+  'body[data-ds-dark-theme] .ca-liveBar{background:rgba(76,120,255,.16)}',
+  'body[data-ds-dark-theme] .ca-sessionUsage{color:var(--dsw-alias-label-tertiary,#9C9A92)}',
   '.ca-probeStatus{margin:1px 8px 4px;padding:4px 8px;border-radius:var(--dsw-radius-sm,6px);font-size:11.5px;line-height:16px;white-space:normal;word-break:break-word}',
   '.ca-probeOk{color:var(--dsw-alias-state-success-primary,#15803d);background:rgba(16,185,129,.1)}',
   '.ca-probeErr{color:var(--dsw-alias-state-danger,#b42318);background:rgba(239,68,68,.09)}',
   'body[data-ds-dark-theme] .ca-probeOk{color:#34d399;background:rgba(16,185,129,.16)}',
   'body[data-ds-dark-theme] .ca-probeErr{color:#fca5a5;background:rgba(239,68,68,.16)}',
   'body[data-ds-dark-theme] .ca-popSingle .ca-capsuleNotice.ca-hint{color:var(--dsw-alias-label-secondary,#C2C0B6);background-color:rgba(255,255,255,.06)}',
-  '@media (prefers-reduced-motion:reduce){.ca-pop{animation:none}.ca-switch,.ca-switchKnob,.ca-popCell,.ca-menuBackBtn,.ca-menuOption,.ca-menuItem{transition:none}}',
+  '@media (prefers-reduced-motion:reduce){.ca-pop{animation:none}.ca-switch,.ca-switchKnob,.ca-popCell,.ca-menuBackBtn,.ca-menuOption,.ca-menuItem{transition:none}.ca-capsuleDot[data-active="true"],.ca-liveBarDot{animation:none}}',
   '@media (max-width:300px){.ca-pop.ca-popSingle{padding:3px;border-radius:var(--dsw-radius-md,8px)}}',
   // ---- 设置页「顾问」小节（对齐 DSH 原生设置页卡片与开关风格，仅 4 项全局高级配置） ----
   '.ca-settingsPage{display:flex;flex-direction:column;gap:16px;padding:4px 0 16px;color:var(--dsw-alias-label-primary,inherit)}',
