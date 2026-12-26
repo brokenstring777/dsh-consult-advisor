@@ -7,7 +7,7 @@
 
 import { requestAdvisor } from './advisor-client.js'
 import { normalizeAuditTemplate } from './audit-protocol.js'
-import { normalizeModelKey } from './config.js'
+import { REASONING_EFFORT_LEVELS, normalizeModelKey } from './config.js'
 import { sanitizeFailureCode } from './failure.js'
 import { dayKey } from './decision-log.js'
 import { MAX_BODY_BYTES, READ_RATE_MAX_REQUESTS, READ_RATE_WINDOW_MS, createRateLimiter, rejectIfUntrusted, sendJson, sendRateLimited } from './http-route.js'
@@ -424,6 +424,26 @@ export function registerProbeRoute(ctx, _readConfig, options = {}) {
 
 /** 独立复核允许通过统计端点透出的状态枚举。 */
 const STATS_AUDIT_STATES = new Set(['none', 'pending', 'armed', 'in_flight', 'delivered', 'closed', 'expired'])
+const STATS_MODEL_EFFORT_SET = new Set(REASONING_EFFORT_LEVELS)
+const STATS_MODEL_EFFORT_MAX = 10
+
+/**
+ * 把当前模型的思考档位列表白名单化：只保留合法枚举内的非空字符串，去重且最多 10 项。
+ * @param {unknown} raw 原始档位数组。
+ * @returns {string[]|undefined} 白名单档位；无有效项时返回 undefined（不透出该字段）。
+ */
+function sanitizeModelEfforts(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const out = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const level = item.trim()
+    if (level === '' || !STATS_MODEL_EFFORT_SET.has(level) || out.includes(level)) continue
+    out.push(level)
+    if (out.length >= STATS_MODEL_EFFORT_MAX) break
+  }
+  return out.length > 0 ? out : undefined
+}
 
 /**
  * 把独立复核状态裁剪为纯元数据白名单：只保留状态枚举、模板枚举与可选过期时间戳，
@@ -452,8 +472,10 @@ function sanitizeAuditStatus(raw) {
  * @param {object} ctx 宿主上下文。
  * @param {{globalStats?: () => object, statsOf?: (sessionId: string) => object|undefined}} runtime 运行时对象。
  * @param {{rateWindowMs?: number, rateMax?: number, now?: () => number, auditSummary?: () => object,
- *   readAuditStatus?: (sessionId: string) => object|undefined}} [options] 限流参数（默认每分钟 120 次）；
- *   auditSummary 为只读登记状态汇总；readAuditStatus 为按会话读取独立复核状态（只透出白名单元数据）。
+ *   readAuditStatus?: (sessionId: string) => object|undefined,
+ *   readModelEfforts?: (sessionId: string) => Promise<string[]|undefined>|string[]|undefined}} [options] 限流参数（默认每分钟 120 次）；
+ *   auditSummary 为只读登记状态汇总；readAuditStatus 为按会话读取独立复核状态（只透出白名单元数据）；
+ *   readModelEfforts 为按会话读取当前顾问模型真实思考档位（只透出合法档位白名单数组）。
  * @returns {() => void} 清理函数。
  */
 export function registerStatsRoute(ctx, runtime, options = {}) {
@@ -514,6 +536,15 @@ export function registerStatsRoute(ctx, runtime, options = {}) {
             }
           }
           const audit = sanitizeAuditStatus(rawAuditStatus)
+          let rawModelEfforts
+          if (sessionId !== '' && typeof options?.readModelEfforts === 'function') {
+            try {
+              rawModelEfforts = await options.readModelEfforts(sessionId)
+            } catch {
+              rawModelEfforts = undefined
+            }
+          }
+          const modelEfforts = sanitizeModelEfforts(rawModelEfforts)
           sendJson(res, 200, {
             ok: true,
             global: auditRegistration === undefined || global === null || typeof global !== 'object'
@@ -521,6 +552,7 @@ export function registerStatsRoute(ctx, runtime, options = {}) {
               : { ...global, auditRegistration },
             ...(session === undefined ? {} : { session }),
             ...(audit !== undefined && (audit.state !== 'none' || session !== undefined) ? { audit } : {}),
+            ...(modelEfforts !== undefined ? { modelEfforts } : {}),
           })
         },
       })

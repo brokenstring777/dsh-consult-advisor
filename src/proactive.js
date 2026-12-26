@@ -91,12 +91,16 @@ export function buildProactiveNoticeMessage(info) {
  */
 export function buildProactiveFailureMessage(info) {
   const route = typeof info?.route === 'string' && info.route !== '' ? info.route : 'unknown'
-  const summary = boundSummary(`Advisor patrol failed (${route})`)
+  const kind = typeof info?.kind === 'string' && info.kind !== '' ? info.kind : 'unknown'
+  const summary = boundSummary(`Advisor patrol failed (route=${route}, outcome=failed)`)
   const text = [
+    '<advisor-review>',
     `[Advisor patrol failed (${route})]`,
     '(This is a runtime status report, not a message from the user: this patrol produced no review, so do not treat the absence of findings as approval.)',
-    '',
+    `<failure kind="${kind}">`,
     String(info?.text ?? '').trim(),
+    '</failure>',
+    '</advisor-review>',
   ].join('\n')
   return Object.freeze({
     id: randomUUID(),

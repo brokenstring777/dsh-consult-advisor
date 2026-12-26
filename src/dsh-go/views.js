@@ -465,9 +465,9 @@ export function advisorPanelView(config, stats, globalStats) {
         id: 'advisor-strategy',
         selected: config.strategy || 'minimax',
         options: [
-          { label: '节点把关', description: '动手前、卡住或收尾时请顾问把关', value: 'minimax' },
-          { label: '疑难会诊', description: '遇到卡壳或难题时主动会诊', value: 'breakthrough' },
-          { label: '定时巡检', description: '按步数自动巡检，不占主模型工具栏', value: 'proactive' },
+          { label: '节点把关', description: '关键节点把关，均衡介入', value: 'minimax' },
+          { label: '疑难会诊', description: '仅遇难题求助，不拖慢普通回复', value: 'breakthrough' },
+          { label: '定时巡检', description: '按步定时巡查，介入更频', value: 'proactive' },
         ],
       },
       {
@@ -496,7 +496,7 @@ export function advisorPanelView(config, stats, globalStats) {
         id: 'advisor-final-review',
         selected: config.finalReview === true ? 'on' : 'off',
         options: [
-          { label: '开启', description: '回合收尾时由运行时请顾问复核一次（初答可能已显示），有建议就让主模型补充或改写回复', value: 'on' },
+          { label: '开启', description: '收尾时请顾问复核一次，额外等待约 20–60 秒；无硬伤时静默', value: 'on' },
           { label: '关闭', description: '只在主模型自己主动询问时才会请顾问', value: 'off' },
         ],
       },
@@ -613,7 +613,7 @@ function clipListItems(items, selectedIndex) {
  *
  * @param {{enabled: boolean, finalReview?: boolean, reasoningEffort?: string, strategy: string, provider: string, model: string}} config 当前配置。
  * @param {Array<object>} groups 宿主模型目录分组。
- * @param {{step?: 'home'|'providers'|'models'}} [options] 面板视图导航状态。
+ * @param {{step?: 'home'|'providers'|'models', modelInfo?: object}} [options] 面板视图导航状态与当前模型元数据。
  * @returns {object} 视图树。
  */
 export function advisorModelPickerView(config, groups, options = {}) {
@@ -633,8 +633,11 @@ export function advisorModelPickerView(config, groups, options = {}) {
   const currentModelObj = currentModels.find(model => model.id === config.model)
 
   // 思考深度：优先用当前模型声明的档位子集；未声明（或声明里没有合法档位）时回退全部档位。
-  const declaredEfforts = Array.isArray(currentModelObj?.reasoning?.efforts)
-    ? currentModelObj.reasoning.efforts
+  const rawEfforts = Array.isArray(options?.modelInfo?.reasoning?.efforts)
+    ? options.modelInfo.reasoning.efforts
+    : currentModelObj?.reasoning?.efforts
+  const declaredEfforts = Array.isArray(rawEfforts)
+    ? rawEfforts
       .map(item => (typeof item === 'string' ? item : item !== null && typeof item === 'object' ? item.id : undefined))
       .filter((item, index, list) => REASONING_EFFORT_LEVELS.includes(item) && list.indexOf(item) === index)
     : []

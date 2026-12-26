@@ -280,9 +280,16 @@ test('客户端：结局判定结构化优先，兼容没有 outcome= 的旧文�
   assert.equal(longState.outcome, 'failed')
   assert.equal(longState.failureKind, 'rate_limited')
 
-  // 巡检失败提示（宿主 notice 行，不是顾问行）：客户端不认领，绝不冒充建议行。
+  // 巡检失败提示：客户端按统一审阅折叠行认领并解析失败类别（channel=proactive 区分子标题与尾注）。
   const patrol = toEvent(buildProactiveFailureMessage({ route: ROUTE, kind: 'timeout', text: failureText('timeout') }), 55)
-  assert.equal(def.match(patrol), null, '巡检失败走宿主 notice 行，不进顾问行')
+  const patrolMatch = def.match(patrol)
+  assert.equal(patrolMatch?.id, patrol.data.id, '巡检失败进统一顾问审阅行')
+  assert.equal(patrolMatch?.role, 'start')
+  assert.equal(patrolMatch?.exclusive, true)
+  const patrolState = start(patrol)
+  assert.equal(patrolState.channel, 'proactive')
+  assert.equal(patrolState.outcome, 'failed')
+  assert.equal(patrolState.failureKind, 'timeout')
 })
 
 test('运行时：失败提示首次可见、同因合并成计数，新任务或成功后复位', () => {
