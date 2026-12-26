@@ -14,6 +14,19 @@ import { fileURLToPath } from 'node:url'
 const HOST_SCOPE = '@deepseek-ai'
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SPECIAL_FAILURE_CODES = new Set(['IMAGE_OFFLOAD_REQUIRED', 'UNKNOWN'])
+// 仅在插件注册 / 模型目录发现阶段出现，不会在单次顾问推理调用中返回。
+export const HOST_REGISTRY_ONLY_FAILURE_CODES = new Set([
+  'DISCOVERY_FAILED',
+  'DISCOVERY_UNSUPPORTED',
+  'DUPLICATE_ADAPTER',
+  'DUPLICATE_DIRECTORY',
+  'DUPLICATE_DISCOVERY',
+  'INVALID_CATALOG',
+  'INVALID_DIRECTORY',
+  'INVALID_DISCOVERY',
+  'NO_DISCOVERY',
+  'UNSTORABLE_PROVIDER_ID',
+])
 
 function isRegularFile(filePath) {
   try {
@@ -891,11 +904,14 @@ function checkLlmFailureCodes(reader, pluginRoot) {
   const pluginSet = new Set(pluginCodes)
   const stale = pluginCodes.filter(code => !hostSet.has(code))
   const unmappedAll = hostCodes.filter(code => !pluginSet.has(code))
-  const knownSpecial = unmappedAll.filter(code => SPECIAL_FAILURE_CODES.has(code))
-  const unmapped = unmappedAll.filter(code => !SPECIAL_FAILURE_CODES.has(code))
+  const special = unmappedAll.filter(code => SPECIAL_FAILURE_CODES.has(code))
+  const registryOnly = unmappedAll.filter(code => HOST_REGISTRY_ONLY_FAILURE_CODES.has(code))
+  const unmapped = unmappedAll.filter(code => !SPECIAL_FAILURE_CODES.has(code) && !HOST_REGISTRY_ONLY_FAILURE_CODES.has(code))
   const suffix = []
   if (unmapped.length > 0) suffix.push(`host adds unmapped code(s): ${unmapped.join(', ')}`)
-  if (knownSpecial.length > 0) suffix.push(`known special-handled: ${knownSpecial.join(', ')}`)
+  if (special.length > 0 || registryOnly.length > 0) {
+    suffix.push(`known special-handled: ${special.length + registryOnly.length} (special ${special.length}, registry-only ${registryOnly.length})`)
+  }
   const extra = suffix.length > 0 ? `; ${suffix.join('; ')}` : ''
 
   if (stale.length > 0) {
