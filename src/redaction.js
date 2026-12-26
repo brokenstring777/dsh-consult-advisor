@@ -890,7 +890,7 @@ const ASSIGNED_BARE_RE = new RegExp(
 
 // Unicode 转义键名（如 `{"pass\u0077ord":"..."}` 或二次转义 `\"pass\\u0077ord\":\"...\"`），仅在文本含 `\u` 时触发。
 const UNICODE_KEY_PREFIX =
-  '((?:\\\\?["\'])((?:[^"\'\\\\\\r\\n]|\\\\{1,2}u[0-9a-fA-F]{4}){1,96})(?:\\\\?["\'])\\s*[:=\\uff1a\\uff1d]\\s*)'
+  '((?:\\\\?["\'])([^"\'\\\\\\r\\n]{0,90}\\\\{1,2}u[0-9a-fA-F]{4}(?:[^"\'\\\\\\r\\n]|\\\\{1,2}u[0-9a-fA-F]{4}){0,90})(?:\\\\?["\'])\\s*[:=\\uff1a\\uff1d]\\s*)'
 
 const UNICODE_KEY_DOUBLE_QUOTED_RE = new RegExp(
   `${UNICODE_KEY_PREFIX}(?<!\\\\)(")(?!\\[凭据已脱敏\\])(${DOUBLE_QUOTED_CRED_VALUE})"`,
@@ -918,7 +918,7 @@ const UNICODE_KEY_BARE_RE = new RegExp(
 )
 
 function decodeUnicodeEscapedKey(rawKey) {
-  if (typeof rawKey !== 'string' || !rawKey.includes('\\u')) return null
+  if (typeof rawKey !== 'string' || rawKey.length > 96 || !rawKey.includes('\\u')) return null
   let changed = false
   const decoded = rawKey.replace(/\\{1,2}u([0-9a-fA-F]{4})/g, (_m, hex) => {
     changed = true
@@ -1041,7 +1041,7 @@ const NATURAL_LANGUAGE_EN_PROSE_WORDS = new Set([
   'blank', 'null', 'none', 'secret', 'password', 'token', 'string',
 ])
 
-const NATURAL_LANGUAGE_CN_PREFIX = '((?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)\\s*(?:(?:是|为|為)\\s*)?[:=\\uff1a\\uff1d]\\s*|(?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)\\s*(?:是|为|為)\\s*[:=\\uff1a\\uff1d]?\\s*)'
+const NATURAL_LANGUAGE_CN_PREFIX = '((?:密[ _]?码|密[ _]?碼|口[ _]?令|密[ _]?钥|密[ _]?鑰)\\s*(?:(?:是|为|為)\\s*(?:[:=\\uff1a\\uff1d]\\s*)?|[:=\\uff1a\\uff1d]\\s*))'
 const NATURAL_LANGUAGE_EN_KEY =
   '(?:api\\s+(?:key|token|secret)|secret\\s+(?:key|token)|client\\s+(?:key|secret)|signing\\s+(?:key|secret)|consumer\\s+(?:key|secret)|private\\s+key|access\\s+(?:key|token)|auth\\s+token|refresh\\s+token|session\\s+token|master\\s+key|encryption\\s+key|seed\\s+phrase|recovery\\s+(?:key|code|phrase)|totp\\s+secret|otp(?:\\s+(?:code|secret|token))?|passphrase|passwd|password|mnemonic)'
 const NATURAL_LANGUAGE_EN_PREFIX =
@@ -2784,7 +2784,7 @@ function maskCookieHeaderValue(rawVal, ctx) {
  * 仅在调用方确认文本被扫描字节上限截断时调用，做到 fail-closed 且对常规未截断文本零开销。
  */
 const UNCLOSED_CRED_ASSIGN_START_RE = new RegExp(
-  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.\\\\-]{0,64}(?:${CREDENTIAL_KEY_CORE}|authorization|cookies?|set[_-]?cookie|[A-Za-z0-9_.-]*\\\\u[0-9a-fA-F]{4}[A-Za-z0-9_.-]*))(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)(\\\\?["'\`])`,
+  `((?:\\\\?["'])?(?<![A-Za-z0-9_.-])([A-Za-z0-9_.\\\\-]{0,64}(?:${CREDENTIAL_KEY_CORE}|authorization|cookies?|set[_-]?cookie)|[A-Za-z0-9_.-]{0,64}(?:\\\\{1,2}u[0-9a-fA-F]{4}[A-Za-z0-9_.-]{0,64}){1,12})(?:\\\\?["'])?\\s*[:=\\uff1a\\uff1d]\\s*)(\\\\?["'\`])`,
   'gi',
 )
 const XML_CRED_TAG_LOCAL =
@@ -2925,14 +2925,22 @@ function findTruncatedTailSecretSpan(text) {
   }
 
   // 2) 未闭合 XML/HTML 凭据标签（例如 <password>200KB... 被截断）
-  UNCLOSED_CRED_TAG_RE.lastIndex = 0
-  while ((match = UNCLOSED_CRED_TAG_RE.exec(text)) !== null) {
-    const tagName = match[1]
-    const valueStart = match.index + match[0].length
-    const closeRe = new RegExp(`</${tagName}\\s*>`, 'i')
-    const rest = text.slice(valueStart)
-    if (!closeRe.test(rest) && rest.trim().length >= 4 && !rest.trimStart().startsWith('[凭据已脱敏]')) {
-      return { valueStart }
+  if (text.includes('<')) {
+    const lastCloseByTag = new Map()
+    CLOSED_CRED_TAG_RE.lastIndex = 0
+    let closeMatch
+    while ((closeMatch = CLOSED_CRED_TAG_RE.exec(text)) !== null) {
+      lastCloseByTag.set(closeMatch[1].toLowerCase(), closeMatch.index)
+    }
+    UNCLOSED_CRED_TAG_RE.lastIndex = 0
+    while ((match = UNCLOSED_CRED_TAG_RE.exec(text)) !== null) {
+      const key = match[1].toLowerCase()
+      const valueStart = match.index + match[0].length
+      if ((lastCloseByTag.get(key) ?? -1) >= valueStart) continue
+      const rest = text.slice(valueStart)
+      if (rest.trim().length >= 4 && !rest.trimStart().startsWith('[凭据已脱敏]')) {
+        return { valueStart }
+      }
     }
   }
 
