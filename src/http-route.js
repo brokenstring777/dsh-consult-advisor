@@ -60,15 +60,55 @@ function remoteAddressOf(req) {
 
 const TRUSTED_APP_ORIGIN_RE = /^(?:dsh-app:\/\/(?:localhost|local|dsh|app|\.)(?:\/|$)|app:\/\/(?:localhost|dsh|deepseek-harness|\.)(?:\/|$)|vscode-webview:\/\/[a-z0-9-]+$)/i
 
+/** 严格点分十进制 IPv4：四段、每段 0–255、无前导零（避免 `127.1` / `0x7f.0.0.1` 等被 URL 解析器规范化后绕过）。 */
+const STRICT_IPV4_RE = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/
+
 /**
- * 判断一个 host 是不是回环地址。
- * @param {string} host 主机名（可带端口）。
- * @returns {boolean} 是否回环地址。
+ * 判断一个 Host 头的值是不是回环主机。
+ *
+ * 用 `new URL()` 做权威解析，再逐项校验：只放行 `localhost`、严格点分十进制的 `127.0.0.0/8` 与 `[::1]`（含长写法）；
+ * 端口必须在 1–65535；userinfo、路径、查询、片段、逗号列表、无括号的 IPv6、以及 `::ffff:127.*` 之类映射写法一律拒绝。
+ * 与对端地址校验 `isLoopbackAddress()` 分开：后者接受 Node 在双栈套接字上报告的 `::ffff:127.0.0.1`，Host 头不接受。
+ * @param {string} host Host 头的值（可带端口）。
+ * @returns {boolean} 是否合法回环主机。
  */
 export function isLoopbackHost(host) {
   if (typeof host !== 'string') return false
-  const bare = host.trim().toLowerCase().replace(/:\d+$/, '')
-  return bare === 'localhost' || isLoopbackAddress(bare)
+  const trimmed = host.trim()
+  if (trimmed === '') return false
+  // Host 头语法不允许 / ? # 与空白：带这些字符的值在 URL 解析后可能伪装成合法 host，直接拒绝。
+  if (/[\/?#\s]/.test(trimmed)) return false
+  let url
+  try {
+    url = new URL('http://' + trimmed)
+  } catch {
+    return false
+  }
+  // 只接受 host[:port]：任何 userinfo / 路径 / 查询 / 片段都不是合法 Host 头。
+  if (url.username !== '' || url.password !== '') return false
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return false
+  // 端口：缺省为空串合法；显式端口须在 1–65535（URL 解析器对越界端口会抛错，对 0 不抛，这里显式拒绝）。
+  if (url.port !== '') {
+    if (!/^[1-9]\d{0,4}$/.test(url.port) || Number(url.port) > 65535) return false
+  }
+  let hostname
+  try {
+    hostname = url.hostname.toLowerCase()
+  } catch {
+    return false
+  }
+  if (hostname === 'localhost') return true
+  // URL 解析器会把 `127.1` / `2130706433` / `0x7f.0.0.1` 规范化为 `127.0.0.1`；
+  // 为杜绝这类歧义写法，要求原始文本里的主机部分本身就是严格点分十进制。
+  const rawHost = trimmed.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase()
+  if (STRICT_IPV4_RE.test(rawHost)) {
+    const first = Number(rawHost.split('.')[0])
+    return first === 127 && hostname === rawHost
+  }
+  // IPv6：仅放行 `[::1]`（含 `[0:0:0:0:0:0:0:1]` 长写法，解析器会规范化为 `[::1]`）；
+  // `[::ffff:127.0.0.1]` / `[::ffff:7f00:1]` 等映射地址在原始文本里带 `ffff`，显式拒绝。
+  if (hostname === '[::1]') return !rawHost.includes('ffff')
+  return false
 }
 
 function isOwnerPeer(peer) {

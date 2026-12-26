@@ -2071,6 +2071,12 @@ const SECRET_RULES = [
     mask: maskAssignedCredentials,
   },
   {
+    id: 'unclosed-tail-credential',
+    confidence: 'high',
+    scan: hasUnclosedTailCredential,
+    mask: maskUnclosedTailCredential,
+  },
+  {
     id: 'xml-credential-tag',
     confidence: 'high',
     scan: hasXmlCredentialTag,
@@ -2984,6 +2990,84 @@ export function maskTruncatedTailSecrets(text) {
   const span = findTruncatedTailSecretSpan(text)
   if (span === null) return text
   return `${text.slice(0, span.valueStart)}[凭据已脱敏]`
+}
+
+/**
+ * 文本**物理末尾**未闭合的高置信凭据值（P1-1）。
+ *
+ * `findTruncatedTailSecretSpan` 只服务「被扫描上限截断」的切片；而工具读取到被截断的
+ * `.env` / JSON / K8s Secret / Header dump 时，未闭合引号会原样落在常规长度文本的末尾，
+ * 既不触发 scanCapped，也无法命中要求闭合引号的主规则。本扫描器与之并列、同样线性：
+ *
+ * - 组 1：完整前缀（容器 `name`/`value` 对 **或** 普通凭据键赋值 + 开引号），组 2：容器 `name` 的值，
+ *   组 3：普通赋值的键名，组 4：延伸到文本末尾的值（不含尾部空白）；逆序分支：组 5 已闭合的 `value` 值、
+ *   组 6 未闭合在末尾的 `name` 键名。值原子为互斥分支（Unicode 转义 / 其它转义 / 普通字符），
+ *   排除三种引号、未转义反斜杠与换行，零回溯；
+ * - 低信息量尾部（纯 `\uXXXX` 转义重复、纯反斜杠、占位符、良性枚举）不视为凭据，
+ *   保证普通报错文本与回归 #40 的未闭合 `password` 用例不被误伤。
+ */
+const TAIL_CRED_VALUE_ATOM = '(?:\\\\(?:u[0-9a-fA-F]{4}|(?!u)[^"\'\\\\\\r\\n])|[^"\'\\\\\\r\\n])'
+const UNCLOSED_TAIL_CREDENTIAL_RE = new RegExp(
+  `((?:(?:\\\\?["'])${KV_PAIR_NAME_KEYS}(?:\\\\?["'])\\s*:\\s*(?:\\\\?["'])([^"'\\\\\\r\\n]{1,64})(?:\\\\?["'])\\s*,\\s*(?:\\\\?["'])${KV_PAIR_VALUE_KEYS}(?:\\\\?["'])\\s*:\\s*(?:\\\\?["'])|(?<![A-Za-z0-9_.-])(?:\\\\?["'])?([A-Za-z0-9_.-]{0,64}${CREDENTIAL_KEY_CORE}|[A-Za-z0-9_.-]{0,64}(?:\\\\{1,2}u[0-9a-fA-F]{4}[A-Za-z0-9_.-]{0,64}){1,12})(?:\\\\?["'])?\\s*[:=：＝]\\s*(?:\\\\?["'\`])))(?!\\[凭据已脱敏\\])(${TAIL_CRED_VALUE_ATOM}{8,})$|(?<![A-Za-z0-9_.-])(?:\\\\?["'])${KV_PAIR_VALUE_KEYS}(?:\\\\?["'])\\s*:\\s*(?:\\\\?["'])(?!\\[凭据已脱敏\\])(${TAIL_CRED_VALUE_ATOM}{8,})(?:\\\\?["'])\\s*,\\s*(?:\\\\?["'])${KV_PAIR_NAME_KEYS}(?:\\\\?["'])\\s*:\\s*(?:\\\\?["'])([A-Za-z0-9_.-]{1,64})$`,
+  'gi',
+)
+
+/** 判断未闭合尾部值是否具备凭据信息量（排除纯转义重复 / 纯反斜杠 / 占位符 / 良性枚举）。 */
+function isInformativeTailCredentialValue(rawVal) {
+  if (typeof rawVal !== 'string') return false
+  const trimmed = rawVal.trimEnd()
+  if (trimmed.length < 8) return false
+  if (trimmed === '[凭据已脱敏]' || isBenignPlaceholderValue(trimmed)) return false
+  if (BENIGN_LONG_KEY_VALUES.has(trimmed.toLowerCase())) return false
+  // 仅由 `\\uXXXX` 转义、反斜杠与空白组成：没有可泄漏的字面信息（回归 #40 形态）。
+  if (/^(?:\\{1,2}u[0-9a-fA-F]{4}|\\|\s|[.…])+$/.test(trimmed)) return false
+  return true
+}
+
+/**
+ * 线性查找文本物理末尾未闭合的高置信凭据值，返回其区间；无命中返回 null。
+ * @param {string} text 原始文本。
+ * @returns {{valueStart: number, valueEnd: number}|null}
+ */
+function findUnclosedTailCredentialSpan(text) {
+  if (typeof text !== 'string' || text.length < 12) return null
+  // 值必须延伸到物理末尾：先剥掉尾部空白再匹配，避免「尾部有换行」就整体绕过。
+  let end = text.length
+  while (end > 0 && /\s/.test(text[end - 1])) end -= 1
+  if (end < 12) return null
+  const body = text.slice(0, end)
+  UNCLOSED_TAIL_CREDENTIAL_RE.lastIndex = 0
+  const match = UNCLOSED_TAIL_CREDENTIAL_RE.exec(body)
+  if (match === null) return null
+  // 逆序分支（组 5/6）：value 已闭合、name 未闭合在末尾 → 打码 value 值区间。
+  if (match[5] !== undefined && match[6] !== undefined) {
+    if (classifyCredentialKey(match[6]) === null) return null
+    if (!isInformativeTailCredentialValue(match[5])) return null
+    const offset = match.index + match[0].lastIndexOf(match[5])
+    return { valueStart: offset, valueEnd: offset + match[5].length }
+  }
+  // 容器分支（组 2）：name 的值必须是凭据键，避免 K8s `name: hostname` / `name: image` 等普通键值对被误伤。
+  if (match[2] !== undefined) {
+    if (classifyCredentialKey(match[2]) === null) return null
+  } else if (match[3] !== undefined) {
+    // 普通赋值分支：按键名分类，放过非凭据键；Unicode 转义键先解码。
+    const decodedKey = match[3].includes('\\u') ? decodeUnicodeEscapedKey(match[3]) : match[3]
+    if (decodedKey === null || classifyCredentialKey(decodedKey) === null) return null
+  } else {
+    return null
+  }
+  if (!isInformativeTailCredentialValue(match[4])) return null
+  return { valueStart: match.index + match[0].length - match[4].length, valueEnd: end }
+}
+
+function hasUnclosedTailCredential(text) {
+  return findUnclosedTailCredentialSpan(text) !== null
+}
+
+function maskUnclosedTailCredential(text) {
+  const span = findUnclosedTailCredentialSpan(text)
+  if (span === null) return text
+  return `${text.slice(0, span.valueStart)}[凭据已脱敏]${text.slice(span.valueEnd)}`
 }
 
 /**

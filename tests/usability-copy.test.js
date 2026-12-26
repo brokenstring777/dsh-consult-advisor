@@ -181,7 +181,7 @@ test('可用性文档：README 口径统一、版本更新、依赖事实修正�
   assert.match(zh, /显式独立复核（`\/advisor audit`）无论开关如何始终强制确认/)
   assert.match(zh, /多批分段审阅已移除/)
   assert.doesNotMatch(zh, /可行的多批工具计划|与多批计划仍强制确认|多批计划强制确认/)
-  assert.match(zh, /状态：0\.15\.0（/)
+  assert.match(zh, /状态：0\.15\.3（/)
   assert.match(zh, /只声明在 `peerDependencies`[\s\S]*不在 `dependencies`[\s\S]*没有 `dependencies` 字段/)
   assert.match(zh, /\*\*卡住提醒\*\*[\s\S]*\*\*跟随（提醒后调用顾问）\*\*[\s\S]*\*\*误报\*\*[\s\S]*未跟随不等于误报/)
   assert.doesNotMatch(zh, /永远同步|同一份活配置|状态：0\.12\.1|这些都还没暴露/)

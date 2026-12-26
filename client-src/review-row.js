@@ -449,7 +449,11 @@ function createAdvisorReviewComponents(deps) {
     var lowerBusyState = useState(false)
     var lowerBusy = lowerBusyState[0]
     var setLowerBusy = lowerBusyState[1]
+    var ignoreBusyState = useState(false)
+    var ignoreBusy = ignoreBusyState[0]
+    var setIgnoreBusy = ignoreBusyState[1]
     var aliveRef = useRef(true)
+    var ignoreSeqRef = useRef(0)
     var probeSeqRef = useRef(0)
     var lowerSeqRef = useRef(0)
     var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
@@ -458,17 +462,22 @@ function createAdvisorReviewComponents(deps) {
       aliveRef.current = true
       return function () {
         aliveRef.current = false
+        ignoreSeqRef.current += 1
         probeSeqRef.current += 1
         lowerSeqRef.current += 1
       }
     }, [])
     // 切会话时复位恢复反馈并作废旧会话的在途回包。
     useEffect(function () {
+      ignoreSeqRef.current += 1
       probeSeqRef.current += 1
       lowerSeqRef.current += 1
+      setIgnoreBusy(false)
       setProbeBusy(false)
       setLowerBusy(false)
       setRecoveryNotice(null)
+      // 「忽略/引用」的行内反馈同样属于旧会话上下文，切会话时一并清掉，避免 pending/failed 残留到新会话。
+      setNotice('')
     }, [sessionId])
     var lang = useLang()
     var data = props && props.node && props.node.data ? props.node.data : null
@@ -532,18 +541,38 @@ function createAdvisorReviewComponents(deps) {
      * 请求只带决策 id（关联令牌）与元数据，**不带建议正文**。
      */
     function onIgnore() {
-      if (decisionId === '') return
+      if (ignoreBusy || decisionId === '') return
+      var seq = ignoreSeqRef.current + 1
+      ignoreSeqRef.current = seq
+      setIgnoreBusy(true)
       setNotice('pending')
-      postReviewAction({
-        action: 'ignore',
-        decisionId: decisionId,
-        sessionId: sessionId,
-        route: data.route || '',
-      }).then(function (result) {
+      var request
+      try {
+        request = postReviewAction({
+          action: 'ignore',
+          decisionId: decisionId,
+          sessionId: sessionId,
+          route: data.route || '',
+        })
+      } catch (_error) {
+        request = Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'request_failed' })
+      }
+      Promise.resolve(request).then(function (result) {
+        if (!aliveRef.current || ignoreSeqRef.current !== seq) return
+        setIgnoreBusy(false)
         if (result && result.ok === true) {
           setNotice(result.status === 'not_recorded' ? 'ignored_unlogged' : 'ignored')
           return
         }
+        // 服务端明确返回「决策记录不存在」：与端点缺失（no_endpoint）区分开，给出可操作提示。
+        if (result && result.status === 'not_found') {
+          setNotice('not_found')
+          return
+        }
+        setNotice('failed')
+      }, function () {
+        if (!aliveRef.current || ignoreSeqRef.current !== seq) return
+        setIgnoreBusy(false)
         setNotice('failed')
       })
     }
@@ -648,6 +677,7 @@ function createAdvisorReviewComponents(deps) {
       : notice === 'ignored' ? lang.reviewActionIgnored
       : notice === 'ignored_unlogged' ? lang.reviewActionIgnoredUnlogged
       : notice === 'quoted' ? lang.reviewActionQuoted
+      : notice === 'not_found' ? lang.reviewActionNotFound
       : notice === 'failed' ? lang.reviewActionFailed
       : ''
 
@@ -709,6 +739,8 @@ function createAdvisorReviewComponents(deps) {
       type: 'button',
       className: 'ca-reviewActionBtn',
       'data-advisor-review-action': 'ignore',
+      disabled: ignoreBusy,
+      'aria-busy': ignoreBusy ? 'true' : 'false',
       onClick: onIgnore,
     }, lang.reviewActionIgnore) : null,
     noticeText ? h('span', {

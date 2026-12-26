@@ -827,3 +827,130 @@ test('capsuleControllers：切换 sessionId 与卸载胶囊都会注销旧控制
   const unmountedTree = openRow(setup, { node, sessionId: 'sess-2', inputActions }, 'capsule-clean-4')
   assert.deepEqual(recoveryIds(unmountedTree), ['probe'], '胶囊卸载后不应残留控制器')
 })
+
+// ---- 修复 2（P2-1 / P2-2）回归 ----
+
+function ignoreButton(tree) {
+  return findNodes(tree, n => n.type === 'button' && n.props?.['data-advisor-review-action'] === 'ignore')[0]
+}
+
+function reviewNoticeOf(tree) {
+  return findNodes(tree, n => n.props && typeof n.props === 'object' && 'data-advisor-review-notice' in n.props && n.props['data-advisor-recovery-notice'] === undefined)[0]
+}
+
+function ignorableProps(setup, id, sessionId = 'sess-1') {
+  return {
+    node: makeNode('advice', { id, decisionId: 'dec-' + id, advice: '建议把判空提前。' }),
+    sessionId,
+    inputActions: makeInputActions(setup.calls),
+  }
+}
+
+test('ignore：组件卸载后忽略过期回包（防竞态）', async () => {
+  let resolveIgnore
+  const pending = new Promise(resolve => { resolveIgnore = resolve })
+  const setup = createSetup({ fetchImpl: async () => pending })
+  const props = ignorableProps(setup, 'ignore-race')
+  let tree = openRow(setup, props, 'ignore-race')
+  const btn = ignoreButton(tree)
+  assert.ok(btn, '带 decisionId 的建议行应有忽略按钮')
+  btn.props.onClick()
+  tree = renderRow(setup, props, 'ignore-race')
+  assert.equal(ignoreButton(tree).props.disabled, true, '在途时按钮禁用')
+  assert.equal(ignoreButton(tree).props['aria-busy'], 'true')
+  assert.equal(reviewNoticeOf(tree).props['data-advisor-review-notice'], 'pending')
+
+  setup.harness.unmount('ignore-race')
+  resolveIgnore(jsonResponse({ ok: true, status: 'ok', id: 'dec-ignore-race' }))
+  await flush()
+  await flush()
+  assert.equal(setup.harness.lateUpdates('ignore-race'), 0, '卸载后不得再对已卸载组件 setState')
+})
+
+test('ignore：在途时重复点击只发一次请求；成功后恢复可点并显示已忽略', async () => {
+  let resolveIgnore
+  const pending = new Promise(resolve => { resolveIgnore = resolve })
+  const setup = createSetup({ fetchImpl: async () => pending })
+  const props = ignorableProps(setup, 'ignore-dup')
+  let tree = openRow(setup, props, 'ignore-dup')
+  ignoreButton(tree).props.onClick()
+  tree = renderRow(setup, props, 'ignore-dup')
+  ignoreButton(tree).props.onClick() // 第二次点击应被 busy 守卫吞掉
+  ignoreButton(tree).props.onClick()
+  const sent = setup.calls.fetch.filter(c => c.url.includes('/review-action'))
+  assert.equal(sent.length, 1, 'busy 守卫下只应发出一次 review-action 请求')
+  assert.deepEqual(sent[0].body, { action: 'ignore', decisionId: 'dec-ignore-dup', sessionId: 'sess-1', route: 'p/m' })
+  assert.equal(JSON.stringify(sent[0].body).includes('建议把判空提前'), false, '请求体不得带建议正文')
+
+  resolveIgnore(jsonResponse({ ok: true, status: 'ok', id: 'dec-ignore-dup' }))
+  await flush()
+  tree = renderRow(setup, props, 'ignore-dup')
+  assert.equal(ignoreButton(tree).props.disabled, false, '成功后恢复可点')
+  assert.equal(reviewNoticeOf(tree).props['data-advisor-review-notice'], 'ignored')
+  assert.equal(collectText(reviewNoticeOf(tree)).join(''), '已忽略')
+})
+
+test('ignore：切会话后旧会话的在途回包被作废，不写入新会话', async () => {
+  let resolveIgnore
+  const pending = new Promise(resolve => { resolveIgnore = resolve })
+  const setup = createSetup({ fetchImpl: async () => pending })
+  let props = ignorableProps(setup, 'ignore-switch', 'sess-1')
+  let tree = openRow(setup, props, 'ignore-switch')
+  ignoreButton(tree).props.onClick()
+
+  props = ignorableProps(setup, 'ignore-switch', 'sess-2')
+  renderRow(setup, props, 'ignore-switch') // 触发 [sessionId] effect（作废序号 + 复位 busy）
+  await flush()
+  tree = renderRow(setup, props, 'ignore-switch') // effect 的 state 更新需再渲染一次才会进树
+  assert.equal(ignoreButton(tree).props.disabled, false, '切会话后 busy 复位')
+
+  resolveIgnore(jsonResponse({ ok: true, status: 'ok' }))
+  await flush()
+  tree = renderRow(setup, props, 'ignore-switch')
+  assert.equal(reviewNoticeOf(tree), undefined, '旧会话回包不得写入新会话的 notice')
+})
+
+test('postReviewAction 404 语义：服务端结构化 not_found 透传并显示专属文案；空体 404 仍为 no_endpoint', async () => {
+  // 服务端 404 + JSON body（status: not_found / reason: unknown_decision_id）
+  const nf = createSetup({ fetchImpl: async () => jsonResponse({ ok: false, status: 'not_found', reason: 'unknown_decision_id' }, 404) })
+  let props = ignorableProps(nf, 'ignore-404-json')
+  let tree = openRow(nf, props, 'ignore-404-json')
+  ignoreButton(tree).props.onClick()
+  await flush()
+  tree = renderRow(nf, props, 'ignore-404-json')
+  let notice = reviewNoticeOf(tree)
+  assert.equal(notice.props['data-advisor-review-notice'], 'not_found', '结构化 404 不得被折叠为 no_endpoint/failed')
+  assert.equal(collectText(notice).join(''), '该建议记录已过期或不可忽略')
+  assert.equal(ignoreButton(tree).props.disabled, false)
+
+  // 英文文案对称
+  const nfEn = createSetup({ locale: 'en-US', fetchImpl: async () => jsonResponse({ ok: false, status: 'not_found', reason: 'unknown_decision_id' }, 404) })
+  props = ignorableProps(nfEn, 'ignore-404-json-en')
+  tree = openRow(nfEn, props, 'ignore-404-json-en')
+  ignoreButton(tree).props.onClick()
+  await flush()
+  tree = renderRow(nfEn, props, 'ignore-404-json-en')
+  notice = reviewNoticeOf(tree)
+  assert.equal(notice.props['data-advisor-review-notice'], 'not_found')
+  assert.equal(collectText(notice).join(''), 'This advice record has expired or can no longer be ignored')
+
+  // 空体 404（路由不存在）：仍是 no_endpoint → 行内显示通用失败，不冒充「记录过期」
+  const empty = createSetup({ fetchImpl: async () => ({ ok: false, status: 404, headers: { get: () => null }, json: async () => { throw new Error('empty body') } }) })
+  props = ignorableProps(empty, 'ignore-404-empty')
+  tree = openRow(empty, props, 'ignore-404-empty')
+  ignoreButton(tree).props.onClick()
+  await flush()
+  tree = renderRow(empty, props, 'ignore-404-empty')
+  notice = reviewNoticeOf(tree)
+  assert.equal(notice.props['data-advisor-review-notice'], 'failed')
+  assert.equal(collectText(notice).join(''), '操作失败')
+
+  // 已忽略幂等态不受影响
+  const again = createSetup({ fetchImpl: async () => jsonResponse({ ok: true, status: 'already_ignored', id: 'x' }, 200) })
+  props = ignorableProps(again, 'ignore-already')
+  tree = openRow(again, props, 'ignore-already')
+  ignoreButton(tree).props.onClick()
+  await flush()
+  tree = renderRow(again, props, 'ignore-already')
+  assert.equal(reviewNoticeOf(tree).props['data-advisor-review-notice'], 'ignored')
+})

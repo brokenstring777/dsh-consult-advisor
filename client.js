@@ -66,6 +66,7 @@ window.__ModuleLoader__.load({
         reviewActionQuoted: '已引用到输入框',
         reviewActionPending: '处理中…',
         reviewActionFailed: '操作失败',
+        reviewActionNotFound: '该建议记录已过期或不可忽略',
         recoveryLowerEffort: '降为 {level} 思考',
         recoveryLowerEffortDone: '已切至 {level}，下次调用生效',
         recoveryPickModel: '切换顾问模型',
@@ -229,6 +230,7 @@ window.__ModuleLoader__.load({
         reviewActionQuoted: 'Quoted to input',
         reviewActionPending: 'Working…',
         reviewActionFailed: 'Action failed',
+        reviewActionNotFound: 'This advice record has expired or can no longer be ignored',
         recoveryLowerEffort: 'Lower thinking to {level}',
         recoveryLowerEffortDone: 'Lowered to {level}; takes effect on the next call',
         recoveryPickModel: 'Switch advisor model',
@@ -859,7 +861,18 @@ window.__ModuleLoader__.load({
       }
       return fetchFn(resolveHttpOrigin() + REVIEW_ACTION_PATH, init).then(function (res) {
         if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
-        if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+        if (res.status === 404) {
+          // 404 语义分流：服务端对未知决策 id 返回结构化 JSON（status: 'not_found' / reason: 'unknown_decision_id'），
+          // 须原样透传给调用方；只有空体 / 非 JSON / 无 status 字段（路由不存在）才判为 no_endpoint。
+          return Promise.resolve(res.json()).then(function (data) {
+            if (data && typeof data === 'object' && typeof data.status === 'string' && data.status !== '') {
+              return { ok: false, status: data.status, reason: typeof data.reason === 'string' ? data.reason : undefined }
+            }
+            return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+          }, function () {
+            return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+          })
+        }
         return res.json().then(function (data) {
           if (data && typeof data === 'object') return data
           return { ok: false, status: 'unavailable', reason: 'invalid_response' }
@@ -3193,7 +3206,11 @@ window.__ModuleLoader__.load({
         var lowerBusyState = useState(false)
         var lowerBusy = lowerBusyState[0]
         var setLowerBusy = lowerBusyState[1]
+        var ignoreBusyState = useState(false)
+        var ignoreBusy = ignoreBusyState[0]
+        var setIgnoreBusy = ignoreBusyState[1]
         var aliveRef = useRef(true)
+        var ignoreSeqRef = useRef(0)
         var probeSeqRef = useRef(0)
         var lowerSeqRef = useRef(0)
         var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
@@ -3202,17 +3219,22 @@ window.__ModuleLoader__.load({
           aliveRef.current = true
           return function () {
             aliveRef.current = false
+            ignoreSeqRef.current += 1
             probeSeqRef.current += 1
             lowerSeqRef.current += 1
           }
         }, [])
         // 切会话时复位恢复反馈并作废旧会话的在途回包。
         useEffect(function () {
+          ignoreSeqRef.current += 1
           probeSeqRef.current += 1
           lowerSeqRef.current += 1
+          setIgnoreBusy(false)
           setProbeBusy(false)
           setLowerBusy(false)
           setRecoveryNotice(null)
+          // 「忽略/引用」的行内反馈同样属于旧会话上下文，切会话时一并清掉，避免 pending/failed 残留到新会话。
+          setNotice('')
         }, [sessionId])
         var lang = useLang()
         var data = props && props.node && props.node.data ? props.node.data : null
@@ -3276,18 +3298,38 @@ window.__ModuleLoader__.load({
          * 请求只带决策 id（关联令牌）与元数据，**不带建议正文**。
          */
         function onIgnore() {
-          if (decisionId === '') return
+          if (ignoreBusy || decisionId === '') return
+          var seq = ignoreSeqRef.current + 1
+          ignoreSeqRef.current = seq
+          setIgnoreBusy(true)
           setNotice('pending')
-          postReviewAction({
-            action: 'ignore',
-            decisionId: decisionId,
-            sessionId: sessionId,
-            route: data.route || '',
-          }).then(function (result) {
+          var request
+          try {
+            request = postReviewAction({
+              action: 'ignore',
+              decisionId: decisionId,
+              sessionId: sessionId,
+              route: data.route || '',
+            })
+          } catch (_error) {
+            request = Promise.resolve({ ok: false, status: 'no_endpoint', reason: 'request_failed' })
+          }
+          Promise.resolve(request).then(function (result) {
+            if (!aliveRef.current || ignoreSeqRef.current !== seq) return
+            setIgnoreBusy(false)
             if (result && result.ok === true) {
               setNotice(result.status === 'not_recorded' ? 'ignored_unlogged' : 'ignored')
               return
             }
+            // 服务端明确返回「决策记录不存在」：与端点缺失（no_endpoint）区分开，给出可操作提示。
+            if (result && result.status === 'not_found') {
+              setNotice('not_found')
+              return
+            }
+            setNotice('failed')
+          }, function () {
+            if (!aliveRef.current || ignoreSeqRef.current !== seq) return
+            setIgnoreBusy(false)
             setNotice('failed')
           })
         }
@@ -3392,6 +3434,7 @@ window.__ModuleLoader__.load({
           : notice === 'ignored' ? lang.reviewActionIgnored
           : notice === 'ignored_unlogged' ? lang.reviewActionIgnoredUnlogged
           : notice === 'quoted' ? lang.reviewActionQuoted
+          : notice === 'not_found' ? lang.reviewActionNotFound
           : notice === 'failed' ? lang.reviewActionFailed
           : ''
 
@@ -3453,6 +3496,8 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'ca-reviewActionBtn',
           'data-advisor-review-action': 'ignore',
+          disabled: ignoreBusy,
+          'aria-busy': ignoreBusy ? 'true' : 'false',
           onClick: onIgnore,
         }, lang.reviewActionIgnore) : null,
         noticeText ? h('span', {

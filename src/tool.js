@@ -202,7 +202,10 @@ export function createTool(
         provider: config.provider,
         model: config.model,
       }
-      const route = `${sessionRoute.provider}/${sessionRoute.model}`
+      // 未配置 provider/model 时 route 为空串，避免把字面 "/" 写进结果与决策日志（与 probe.js 对齐）。
+      const route = sessionRoute.provider !== '' && sessionRoute.model !== ''
+        ? `${sessionRoute.provider}/${sessionRoute.model}`
+        : ''
 
       const rawPhase = args?.phase
       if (rawPhase !== undefined && (typeof rawPhase !== 'string' || !PHASES.includes(rawPhase))) {

@@ -9,6 +9,7 @@ import {
   WRITE_RATE_WINDOW_MS,
   createRateLimiter,
   isLoopbackAddress,
+  isLoopbackHost,
   rejectIfUntrusted,
   sendRateLimited,
 } from '../src/http-route.js'
@@ -373,6 +374,42 @@ test('安全审查回归 #6：HTTP 回退校验强制对端回环、缺失 Host 
     socket: { remoteAddress: '::1' },
     headers: { host: '[::1]:3000', origin: 'app://dsh' },
   }), undefined)
+})
+
+test('P3-2：isLoopbackHost 严格解析——只放行合法回环 Host，拒绝越界端口 / 映射写法 / userinfo / 路径 / 规范化绕过', () => {
+  // 合法回环：localhost（大小写不敏感）、严格点分十进制 127.0.0.0/8、[::1]（含长写法），端口 1–65535；首尾空白按 HTTP 头规范化放行。
+  for (const ok of ["localhost", "LOCALHOST", "localhost:3000", "localhost:65535", "127.0.0.1", "127.0.0.1:54601", "127.1.2.3:80", "127.255.255.254:1", "127.0.0.1:1", "127.0.0.1:65535", "[::1]", "[::1]:3000", "[::1]:65535", "[0:0:0:0:0:0:0:1]", "[0:0:0:0:0:0:0:1]:3000", " 127.0.0.1:54601 "]) {
+    assert.equal(isLoopbackHost(ok), true, `合法回环 Host 应放行：${JSON.stringify(ok)}`)
+  }
+
+  // 越界 / 非法端口
+  for (const bad of ["127.0.0.1:65536", "127.0.0.1:99999", "[::1]:99999", "127.0.0.1:0", "localhost:0", "[::1]:0", "localhost:65536", "127.0.0.1:abc", "localhost:-1", "localhost:+3000", "localhost:3000.5", "127.0.0.1:3000:1"]) {
+    assert.equal(isLoopbackHost(bad), false, `越界/非法端口应拒绝：${JSON.stringify(bad)}`)
+  }
+
+  // IPv4 映射 / 无括号 IPv6 写法（Host 头不接受；对端地址 isLoopbackAddress 仍接受 ::ffff:127.*）
+  for (const bad of ["::ffff:127.0.0.1:54601", "::ffff:127.0.0.1", "[::ffff:127.0.0.1]:3000", "[::ffff:7f00:1]:3000", "[::FFFF:127.0.0.1]:3000", "::1", "[::]", "[0::0]", "[::1]:3000:1"]) {
+    assert.equal(isLoopbackHost(bad), false, `映射/畸形 IPv6 写法应拒绝：${JSON.stringify(bad)}`)
+  }
+  assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), true, '对端地址校验不受影响：双栈套接字报告的 ::ffff:127.* 仍是回环')
+
+  // userinfo / 路径 / 查询 / 片段 / 列表 / 中间空白
+  for (const bad of ["user@127.0.0.1:3000", "user:pw@localhost", "127.0.0.1:3000/", "[::1]:3000/", "127.0.0.1:3000/path", "127.0.0.1:3000?x=1", "127.0.0.1:3000#x", "127.0.0.1:54601, 10.0.0.1", "localhost:3000,localhost:4000", "localhost:3000@evil.example", "evil.example@127.0.0.1", "127.0.0.1\t:3000", "127.0.0.1 3000", "localhost:3000;"]) {
+    assert.equal(isLoopbackHost(bad), false, `含 userinfo/路径/列表/中间空白的 Host 应拒绝：${JSON.stringify(bad)}`)
+  }
+
+  // URL 规范化绕过：解析器会把下列写法折叠成 127.0.0.1 / localhost.，原始文本必须本身就是严格点分十进制或 localhost。
+  for (const bad of ["127.1", "127.0.1", "2130706433", "0x7f.0.0.1", "0177.0.0.1", "0x7f000001", "127.000.000.001", "127.00.0.1", "127.0.0.01", "127.0.0.1.", "127.0.0.256", "localhost.", "localhost..", "127。0。0。1"]) {
+    assert.equal(isLoopbackHost(bad), false, `规范化绕过写法应拒绝：${JSON.stringify(bad)}`)
+  }
+
+  // 非回环主机与非字符串
+  for (const bad of ["0.0.0.0", "example.com", "10.0.0.1", "192.168.1.2", "", "   "]) {
+    assert.equal(isLoopbackHost(bad), false, `非回环/空 Host 应拒绝：${JSON.stringify(bad)}`)
+  }
+  assert.equal(isLoopbackHost(null), false)
+  assert.equal(isLoopbackHost(undefined), false)
+  assert.equal(isLoopbackHost(123), false)
 })
 
 test('安全审查回归 #20：probe 独立日上限、reasoningEffort 枚举与限长校验、inFlight 同步占位防并发读体', async () => {

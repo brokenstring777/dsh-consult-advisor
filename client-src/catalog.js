@@ -223,7 +223,18 @@ function postReviewAction(payload) {
   }
   return fetchFn(resolveHttpOrigin() + REVIEW_ACTION_PATH, init).then(function (res) {
     if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
-    if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+    if (res.status === 404) {
+      // 404 语义分流：服务端对未知决策 id 返回结构化 JSON（status: 'not_found' / reason: 'unknown_decision_id'），
+      // 须原样透传给调用方；只有空体 / 非 JSON / 无 status 字段（路由不存在）才判为 no_endpoint。
+      return Promise.resolve(res.json()).then(function (data) {
+        if (data && typeof data === 'object' && typeof data.status === 'string' && data.status !== '') {
+          return { ok: false, status: data.status, reason: typeof data.reason === 'string' ? data.reason : undefined }
+        }
+        return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+      }, function () {
+        return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+      })
+    }
     return res.json().then(function (data) {
       if (data && typeof data === 'object') return data
       return { ok: false, status: 'unavailable', reason: 'invalid_response' }

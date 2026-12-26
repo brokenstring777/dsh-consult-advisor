@@ -680,8 +680,17 @@ test('工具执行入口二次资格复核：覆盖原 when 全部条件，任�
     const res = await tool.execute({ phase: 'plan', focus: 'check' }, mkExec(item.agent, item.execExtra))
     assert.equal(res.status, 'not_applicable', `${item.label} 必须返回 not_applicable`)
     assert.equal(res.reason, item.reason, `${item.label} reason 应为 ${item.reason}`)
+    // P3-1：路由未配置时，结果里不得出现字面 '/'（应为空串或省略），避免把伪路由写进决策日志。
+    assert.notEqual(res.route, '/', `${item.label} route 不得为字面 '/'`)
   }
 
+  // P3-1 直击：未配置路由时，连先于 advisor_route_not_configured 判定的 invalid_phase 也不带字面 '/'。
+  {
+    const tool = createTool(ctx, () => ({ ...base, provider: '', model: '' }), createRuntime(), observeTurn, undefined, () => true)
+    const res = await tool.execute({ phase: 'not-a-phase', focus: 'check' }, mkExec(makeAgent()))
+    assert.equal(res.reason, 'invalid_phase')
+    assert.ok(res.route === undefined || res.route === '', `invalid_phase 在未配置路由时 route 应为空/省略，实际 ${JSON.stringify(res.route)}`)
+  }
   assert.equal(asked, 0, '任何不合格二次复核都不应弹确认')
   assert.equal(streamed, 0, '任何不合格二次复核都不应触发外发')
 })

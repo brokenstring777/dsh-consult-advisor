@@ -121,7 +121,7 @@ https://brokenstring777.github.io/dsh-consult-advisor/index.json
 - **配置**：`auditPolicy`（仅显式标记 `explicit` / 关闭 `off`，默认 `explicit`）与 `auditFamilyPolicy`（尽量不同 `prefer_different` / 必须核实不同 `require_verified_different`，默认 `prefer_different`）可在设置页默认折叠的「高级选项 → 独立复核」中修改；选择 `require_verified_different` 且本机无法核实谱系时不外发，终态 `family_unverified`。`auditTimeoutMs`（默认 `100000`）与 `auditMarkTtlMs`（默认 `1800000`）仍只靠默认值或 profile patch 生效；深度/模板已固定为 `blind` / `general`，旧键 `auditDepth` / `auditTemplate` 已移除并静默忽略。
 - **首版不做**：领域检查清单已通过命令行 `/advisor audit <template>` 落地，暂不做 A2 两段核对请求、跨谱系自动证明与按风险自动排队。
 
-状态：0.15.0（按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、删除全局硬刹车并 fail-closed 迁移、`finalReview` 本对话开关默认关闭、已删除 `fallbackRoute`、设置页精简为四项全局高级配置、未显式 maxTokens 不下发且记录宿主实际生效值、修复 #40 脱敏正则回溯卡死；已在隔离环境实测 DSH 0.3.0-rc.3，0.4 alpha 兼容不在本版承诺内，DSH 0.2.x 用户请留在 0.11.4）。
+状态：0.15.3（按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、删除全局硬刹车并 fail-closed 迁移、`finalReview` 本对话开关默认关闭、已删除 `fallbackRoute`、设置页精简为四项全局高级配置、未显式 maxTokens 不下发且记录宿主实际生效值、修复 #40 脱敏正则回溯卡死；已在隔离环境实测 DSH 0.3.0-rc.3，0.4 alpha 兼容不在本版承诺内，DSH 0.2.x 用户请留在 0.11.4）。
 
 ## 三档协作模式
 

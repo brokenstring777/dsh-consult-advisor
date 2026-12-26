@@ -447,3 +447,58 @@ test('CLI --dsh-root 合成目录：7 组契约全部通过并退出 0', () => {
     assert.match(result.stdout, /summary: 7 pass, 0 warn, 0 fail/)
   })
 })
+
+// ---- 修复 5（P3-4）回归：Windows 解包布局 resources\app\dsh ----
+
+test('P3-4 win32 自动发现：只有解包目录 resources\\app\\dsh（无 app.asar）也能全绿，且优先于 app.asar', { skip: process.platform !== 'win32' }, () => {
+  withTempDir((dir) => {
+    const localAppData = join(dir, 'LocalAppData')
+    const resources = join(localAppData, 'Programs', 'DeepSeek Harness', 'resources')
+    // 场景 A：仅有解包目录，没有 app.asar（本机 purge 后的真实布局）
+    writeHostDir(join(resources, 'app', 'dsh'), HOST_FIXTURE, 'node_modules')
+    const unpacked = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
+    assert.equal(unpacked.status, 0, unpacked.stderr || unpacked.stdout)
+    assert.match(unpacked.stdout, /\(dir: .*resources[\\/]app[\\/]dsh\)/)
+    assert.match(unpacked.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+
+    // 场景 B：解包目录与 app.asar 并存 → 优先解包目录（dir）
+    writeFileSync(join(resources, 'app.asar'), buildAsar(HOST_FIXTURE, 'dsh/'))
+    const both = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
+    assert.equal(both.status, 0, both.stderr || both.stdout)
+    assert.match(both.stdout, /\(dir: .*resources[\\/]app[\\/]dsh\)/)
+
+    // 场景 C：仅有 app.asar（旧版安装器）→ 仍走 asar，不破坏原有机器
+    rmSync(join(resources, 'app'), { recursive: true, force: true })
+    const asarOnly = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
+    assert.equal(asarOnly.status, 0, asarOnly.stderr || asarOnly.stdout)
+    assert.match(asarOnly.stdout, /\(asar: .*app\.asar\)/)
+    assert.match(asarOnly.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+  })
+})
+
+test('P3-4 --dsh-root 少一层（指向 resources\\app）：给出可操作提示，而不是 7 条 missing host file', () => {
+  withTempDir((dir) => {
+    const app = join(dir, 'resources', 'app')
+    // resources\app 下同时有 node_modules\@deepseek-ai（让 dirHasHost 为真）和 dsh\ 子目录（真正的宿主源码）
+    mkdirSync(join(app, 'node_modules', '@deepseek-ai', 'cordis'), { recursive: true })
+    writeFileSync(join(app, 'node_modules', '@deepseek-ai', 'cordis', 'package.json'), '{}')
+    writeHostDir(join(app, 'dsh'), HOST_FIXTURE, 'node_modules')
+
+    const short = runChecker(['--dsh-root', app])
+    assert.equal(short.status, 1, '少一层的路径应以非零退出并提示')
+    assert.match(short.stderr, /live one level deeper/)
+    assert.ok(short.stderr.includes(join(app, 'dsh')), '提示中应给出应传的正确路径')
+    assert.doesNotMatch(short.stdout, /missing host file/, '不应再以 7 条 missing host file 的形式误导')
+
+    const shortJson = runChecker(['--dsh-root', app, '--json'])
+    assert.equal(shortJson.status, 1)
+    const parsed = JSON.parse(shortJson.stdout)
+    assert.equal(parsed.status, 'error')
+    assert.match(parsed.error, /live one level deeper/)
+
+    // 按提示传正确路径即全绿
+    const fixed = runChecker(['--dsh-root', join(app, 'dsh')])
+    assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
+    assert.match(fixed.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+  })
+})

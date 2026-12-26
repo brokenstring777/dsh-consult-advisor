@@ -1739,3 +1739,54 @@ test('回归 #40：未闭合引号 + 26–28 个 \\uXXXX 的凭据脱敏在毫�
   )
   assert.equal(maskSecrets(`"password": "${escapes}"`), '"password": "[凭据已脱敏]"')
 })
+
+// P1-1 回归：文本物理末尾未闭合的凭据值（被截断的 .env / JSON / K8s Secret / Header dump）。
+// 新规则 `unclosed-tail-credential` 以高置信规则接入，mask 打码、block 拦截、打码后复扫清零；
+// 与回归 #40 的边界：纯 Unicode 转义重复 + 省略号等低信息量尾部不视为凭据，回归 #40 原断言保持不变。
+test('P1-1：物理末尾未闭合凭据值作为高置信规则检出、打码、复扫清零，且只打码值区间', () => {
+  const cases = [
+    ['container', '{"name":"Authorization","value":"Basic dXNlcjpwYXNz', '{"name":"Authorization","value":"[凭据已脱敏]'],
+    ['json-token', '{"token":"sk_live_abcdefgh123456', '{"token":"[凭据已脱敏]'],
+    ['double-quote', 'password="MySuperSecretValue123', 'password="[凭据已脱敏]'],
+    ['single-quote', "password='MySuperSecretValue123", "password='[凭据已脱敏]"],
+    ['backtick', 'password=`MySuperSecretValue123', 'password=`[凭据已脱敏]'],
+    ['escaped-quote', String.raw`{"pass\u0077ord":"SyntheticRealPass99`, String.raw`{"pass\u0077ord":"[凭据已脱敏]`],
+    ['after-prefix', '前文正文 {"name":"Authorization","value":"Basic dXNlcjpwYXNz', '前文正文 {"name":"Authorization","value":"[凭据已脱敏]'],
+    ['trailing-ws', 'password="MySuperSecretValue123\n\n', 'password="[凭据已脱敏]\n\n'],
+    // 逆序：value 已闭合 + name 未闭合在末尾（含前面有其他 pair 的情况）→ 打码 value 区间。
+    ['reverse-unclosed-name', '{"value":"Basic dXNlcjpwYXNz","name":"Authorization', '{"value":"[凭据已脱敏]","name":"Authorization'],
+    ['reverse-after-pair', '{"kind":"Secret","value":"Basic dXNlcjpwYXNz","name":"Authorization', '{"kind":"Secret","value":"[凭据已脱敏]","name":"Authorization'],
+    ['reverse-api-key', '{"value":"sk_live_abcdefgh123456","name":"X-Api-Key', '{"value":"[凭据已脱敏]","name":"X-Api-Key'],
+  ]
+  for (const [label, input, expected] of cases) {
+    assert.ok(scanHighConfidenceSecrets(input).includes('unclosed-tail-credential'), `${label}: 应检出 unclosed-tail-credential`)
+    assert.equal(maskSecrets(input), expected, `${label}: 打码结果不符（只打码值区间，保留键名与结构）`)
+    assert.deepEqual(scanHighConfidenceSecrets(expected), [], `${label}: 打码后不得再命中`)
+  }
+
+  // 低信息量 / 良性 / 非凭据键尾部：不检出、不改写。
+  for (const benign of [
+    '"password": "' + '\\u0041'.repeat(26) + ' ...',
+    'password="' + '\\u0041'.repeat(40),
+    'password="********',
+    'token="${OPENAI_API_KEY}',
+    'token="optional',
+    'password="[凭据已脱敏]',
+    'note="This is just an unclosed string',
+    'path="C:\\Users\\someone\\',
+    // 容器分支必须校验 name 的值是凭据键：K8s / HTTP dump 里普通 name/value 对不得被误伤。
+    '{"name":"hostname","value":"web-01.example.com',
+    '{"name":"port","value":"8080808080',
+    '{"name":"image","value":"nginx:1.25-alpine',
+    '{"name":"replicas","value":"0000000000',
+    // 逆序分支同理：非凭据 name 不触发。
+    '{"value":"web-01.example.com","name":"hostname',
+    // 裸 value（无 name）证据不足，不触发。
+    '{"value":"Basic dXNlcjpwYXNz',
+  ]) {
+    assert.deepEqual(scanHighConfidenceSecrets(benign), [], `良性尾部不应判高置信: ${benign}`)
+    assert.equal(maskSecrets(benign), benign, `良性尾部不应被改写: ${benign}`)
+  }
+  // 已闭合的值不走本规则（交回主规则），结果仍是打码且带闭合引号。
+  assert.equal(maskSecrets('{"name":"Authorization","value":"Basic dXNlcjpwYXNz"}'), '{"name":"Authorization","value":"[凭据已脱敏]"}')
+})

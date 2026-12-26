@@ -1082,9 +1082,16 @@ function resolveHostSource(args, env) {
   if (platform() === 'win32') {
     const localAppData = typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : ''
     if (localAppData !== '') {
+      const resources = join(localAppData, 'Programs', 'DeepSeek Harness', 'resources')
+      // 新版安装器把 app.asar 解包为 resources\app\（宿主源码在其 dsh\ 子目录）；旧版仍是 app.asar。
+      // 两者并存时优先解包目录（内容更新、无需 asar 解析）；都不存在时返回 asar 路径，由调用方按「不存在」跳过。
+      const unpackedDsh = join(resources, 'app', 'dsh')
+      if (isDirectory(unpackedDsh)) {
+        return { kind: 'dir', path: unpackedDsh, origin: 'auto' }
+      }
       return {
         kind: 'asar',
-        path: join(localAppData, 'Programs', 'DeepSeek Harness', 'resources', 'app.asar'),
+        path: join(resources, 'app.asar'),
         origin: 'auto',
       }
     }
@@ -1123,6 +1130,17 @@ function prepareReader(args, env) {
   if (!isDirectory(resolvedPath)) throw new Error(`--dsh-root path is not a directory: ${resolvedPath}`)
   if (!dirHasHost(resolvedPath)) {
     return { status: 'skip', path: resolvedPath, reason: 'no node_modules/@deepseek-ai or @deepseek-ai directory found' }
+  }
+  // 常见误传：把 Electron 解包后的 resources\app 传进来（少一层 dsh\）。它同样含 node_modules/@deepseek-ai，
+  // 但宿主源码在 app\dsh\node_modules\@deepseek-ai 下，直接继续只会报 7 条 missing host file。
+  if ((source.origin === '--dsh-root' || source.origin === 'DSH_ROOT') && basename(resolvedPath) !== 'dsh') {
+    const nested = join(resolvedPath, 'dsh')
+    if (isDirectory(nested) && dirHasHost(nested)) {
+      throw new Error(
+        '--dsh-root points at the Electron app directory, but DSH host sources live one level deeper. '
+        + `Pass --dsh-root "${nested}" instead (found dsh/node_modules/@deepseek-ai there).`
+      )
+    }
   }
   return { status: 'ok', source, reader: createDirReader(resolvedPath) }
 }

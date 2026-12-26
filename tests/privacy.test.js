@@ -25,6 +25,7 @@ import { buildProactiveNoticeMessage } from '../src/proactive.js'
 import { buildAdvisorPolicy } from '../src/policy.js'
 import { CONFIRM_QUESTION_ID, EDIT_KEEP_LABEL, EDIT_QUESTION_ID, requestConsent } from '../src/consent.js'
 import { normalizeConfig } from '../src/config.js'
+import { maskSecrets, scanHighConfidenceSecrets } from '../src/redaction.js'
 
 /**
  * 造一批带工具结果与图片的消息。
@@ -738,8 +739,10 @@ test('安全审查回归 #21：sessionQuery 施加 maxEvents 上限 + 单条原�
   assert.equal(outSecret.blocked, true, '超大会话单条巨型正文跨 24KB 边界的凭据仍必须拦截')
 })
 
-test('复核回归 #3：128KB 正文与 64KB 裸参数扫描上限截断未闭合引号/标签/DSN 时须 fail-closed', () => {
-  const giantVal = 'MEGA_SECRET_VAL_'.repeat(14_000) // ~224KB，远超 128KB 正文扫描上限
+test('复核回归 #3：1 MiB 正文与 512 KiB 裸参数扫描上限截断未闭合引号/标签/DSN 时须 fail-closed', () => {
+  // 实现阈值：MAX_RAW_CONTENT_SCAN_BYTES = 1 MiB、MAX_RAW_ARGS_SCAN_BYTES = 512 KiB。
+  // 旧用例用 ~224KB / ~90KB 却声称"超 128KB / 64KB"，实际从未触发 scanCapped（伪覆盖）；此处按真实阈值放大并断言确实命中。
+  const giantVal = 'MEGA_SECRET_VAL_'.repeat(70_000) // ~1.12MB，真正超过 1 MiB 正文扫描上限
   const cases = [
     ['unclosed-double-quote', `config: password="${giantVal}"`],
     ['unclosed-unicode-json-key', `{"pass\\u0077ord":"${giantVal}"}`],
@@ -774,10 +777,13 @@ test('复核回归 #3：128KB 正文与 64KB 裸参数扫描上限截断未闭�
     assert.equal(maskedOut.blocked, false)
     assert.ok(!maskedOut.payloadText.includes('MEGA_SECRET_VAL_'), `${label}: mask 模式不得泄漏任何原始凭据前缀`)
     assert.ok(maskedOut.payloadText.includes('[凭据已脱敏]'), `${label}: mask 模式应落打码占位`)
+    // 防伪覆盖：原文已超 1 MiB，源缺口必须如实上报扫描上限命中，否则本用例退化为常规路径测试。
+    assert.ok(maskedOut.inventory.sourceGaps.scanCappedItems > 0, `${label}: 原文超 1 MiB 必须真正触发扫描上限（scanCappedItems > 0）`)
+    assert.equal(maskedOut.inventory.sourceGaps.requiredScanCappedItems, 1, `${label}: 必要证据项应被标记为 scan_capped`)
   }
 
-  // 裸参数（非 JSON，绕过 argsSnapshot）超 64KB 截断未闭合引号同样必须 fail-closed
-  const giantArgVal = 'RAW_ARG_SECRET_'.repeat(6_000) // ~90KB > 64KB
+  // 裸参数（非 JSON，绕过 argsSnapshot）超 512 KiB 截断未闭合引号同样必须 fail-closed
+  const giantArgVal = 'RAW_ARG_SECRET_'.repeat(40_000) // ~640KB > 512 KiB
   const rawArgMsgs = [
     { role: 'user', content: '查参数', human: true },
     { role: 'tool', name: 'bash', args: `password="${giantArgVal.slice(0, 1500)}`, rawArgsText: `password="${giantArgVal}"`, content: 'ok' },
@@ -791,7 +797,7 @@ test('复核回归 #3：128KB 正文与 64KB 裸参数扫描上限截断未闭�
     phase: 'final',
     advisorMode: 'review',
   })
-  assert.equal(argBlocked.blocked, true, '裸参数超 64KB 截断未闭合引号在 block 下必须拦截')
+  assert.equal(argBlocked.blocked, true, '裸参数超 512 KiB 截断未闭合引号在 block 下必须拦截')
   const argMasked = prepareAdvisorOutbound(rawArgMsgs, {
     contextMode: 'full',
     secretPolicy: 'mask',
@@ -802,5 +808,60 @@ test('复核回归 #3：128KB 正文与 64KB 裸参数扫描上限截断未闭�
     advisorMode: 'review',
   })
   assert.equal(argMasked.blocked, false)
-  assert.ok(!argMasked.payloadText.includes('RAW_ARG_SECRET_'), '裸参数超 64KB 截断在 mask 下不得泄漏前缀')
+  assert.ok(!argMasked.payloadText.includes('RAW_ARG_SECRET_'), '裸参数超 512 KiB 截断在 mask 下不得泄漏前缀')
+  assert.ok(argMasked.inventory.sourceGaps.scanCappedItems > 0, '裸参数超 512 KiB 必须真正触发扫描上限')
+})
+
+// P1-1：文本物理末尾未闭合的凭据值（工具读到被截断的 .env / JSON / K8s Secret / Header dump），
+// 未触发任何扫描上限时，mask 必须打码、block 必须 fail-closed；只打码值区间并保留键名结构。
+test('P1-1：常规长度文本物理末尾未闭合的凭据值在 mask/block 下均不得外发', () => {
+  const samples = [
+    ['container-name-value', '{"name":"Authorization","value":"Basic dXNlcjpwYXNz'],
+    ['json-token', '{"token":"sk_live_abcdefgh123456'],
+    ['double-quote', 'password="MySuperSecretValue123'],
+    ['single-quote', "password='MySuperSecretValue123"],
+    ['backtick', 'password=`MySuperSecretValue123'],
+    ['compound-after-prefix', '已脱敏前段 {"name":"Authorization","value":"Basic dXNlcjpwYXNz'],
+  ]
+  const LEAK = /dXNlcjpwYXNz|sk_live_abcdefgh123456|MySuperSecretValue123/
+  const build = (content, role) => (role === 'user'
+    ? { role: 'user', content, human: true }
+    : { role: 'tool', name: 'read_file', content })
+  for (const [label, content] of samples) {
+    for (const role of ['tool', 'user']) {
+      const masked = prepareAdvisorOutbound([build(content, role)], { secretPolicy: 'mask' })
+      assert.equal(masked.blocked, false, `${label}/${role}: mask 不应阻断`)
+      assert.ok(!LEAK.test(masked.payloadText), `${label}/${role}: mask 下不得泄漏未闭合凭据值`)
+      assert.ok(masked.payloadText.includes('[凭据已脱敏]'), `${label}/${role}: mask 下应落打码占位`)
+      assert.equal(masked.inventory.sourceGaps.scanCappedItems, 0, `${label}/${role}: 本用例不依赖扫描上限（纯常规路径）`)
+
+      const blocked = prepareAdvisorOutbound([build(content, role)], { secretPolicy: 'block' })
+      assert.equal(blocked.blocked, true, `${label}/${role}: block 下必须 fail-closed`)
+    }
+    // 改稿路径（确认预览里被用户改过的请求包）同样不得绕过。
+    const editedMasked = applyEditedPayload(content, { secretPolicy: 'mask' })
+    assert.equal(editedMasked.blocked, false, `${label}/edited: mask 不应阻断`)
+    assert.ok(!LEAK.test(editedMasked.text), `${label}/edited: mask 下不得泄漏`)
+    assert.equal(applyEditedPayload(content, { secretPolicy: 'block' }).blocked, true, `${label}/edited: block 下必须 fail-closed`)
+  }
+  // 只打码值区间：键名与结构原样保留，不吞前文正文。
+  assert.equal(maskSecrets('{"name":"Authorization","value":"Basic dXNlcjpwYXNz'), '{"name":"Authorization","value":"[凭据已脱敏]')
+  assert.equal(maskSecrets('已脱敏前段 {"name":"Authorization","value":"Basic dXNlcjpwYXNz'), '已脱敏前段 {"name":"Authorization","value":"[凭据已脱敏]')
+  assert.equal(maskSecrets('password="MySuperSecretValue123'), 'password="[凭据已脱敏]')
+  // 低信息量 / 良性尾部不误伤：纯 Unicode 转义重复、占位符、良性枚举、已打码占位、普通报错文本。
+  for (const benign of [
+    '"password": "' + '\\u0041'.repeat(27) + ' ...',
+    '{"name":"password","value":"' + '\\u0041'.repeat(28),
+    'password="********',
+    'password="${API_KEY}',
+    'token="required',
+    'password="[凭据已脱敏]',
+    'Error: expected string at token: "',
+    'note="An unclosed string that is not a credential key',
+  ]) {
+    assert.deepEqual(scanHighConfidenceSecrets(benign), [], `良性未闭合尾部不应被判高置信: ${benign}`)
+    assert.equal(maskSecrets(benign), benign, `良性未闭合尾部不应被误打码: ${benign}`)
+  }
+  // 值后若已闭合（不再是物理末尾）则交回主规则，本规则不重复介入。
+  assert.equal(maskSecrets('{"name":"Authorization","value":"Basic dXNlcjpwYXNz"}'), '{"name":"Authorization","value":"[凭据已脱敏]"}')
 })
