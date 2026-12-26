@@ -1,28 +1,6 @@
 // consult-advisor 输入框工具栏胶囊与单页会话控制面板（由 scripts/build-client.mjs 拼入 client.js）。
 // 顾问按对话自决：这里只读写当前对话的模型、开关与策略，不再提供全局页或全局写入口。
 
-function formatProbeFailureText(t, res) {
-  var r = res !== null && typeof res === 'object' ? res : {}
-  var status = typeof r.status === 'string' ? r.status : ''
-  var reason = typeof r.reason === 'string' ? r.reason : ''
-  var code = typeof r.code === 'string' ? r.code : ''
-  var httpStatus = r.httpStatus
-  if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
-  if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
-    return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
-      ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
-      : t.probeErrRateLimited
-  }
-  if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
-    return t.probeErrAuth
-  }
-  if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
-  if (reason === 'empty_output_after_reasoning' || reason === 'empty_probe_output') return t.probeErrEmpty
-  if (status === 'no_endpoint') return t.probeErrNoEndpoint
-  var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
-  return t.probeErrGeneric.replace('{detail}', detail)
-}
-
 function createAdvisorCapsule(deps) {
   var h = deps.h
   var useState = deps.useState
@@ -37,6 +15,7 @@ function createAdvisorCapsule(deps) {
   var createPortal = deps.createPortal
   var renderCatalogBrowser = deps.renderCatalogBrowser
   var executeAdvisorCommand = deps.executeAdvisorCommand
+  var registerCapsuleController = typeof deps.registerCapsuleController === 'function' ? deps.registerCapsuleController : null
 
   function renderBotIcon() {
     return h('svg', {
@@ -218,8 +197,49 @@ function createAdvisorCapsule(deps) {
     var popRef = useRef(null)
     var probeSeqRef = useRef(0)
     var livePollMetaRef = useRef({ sessionId: '', unsupported: false, rateLimited: false })
+    var controllerActionsRef = useRef(null)
+    var latestEffortContextRef = useRef({ effort: '', declaredEfforts: [] })
+    var models = flattenCatalog(catalog.groups)
+    var declaredEfforts = hasModel ? declaredReasoningEffortsFor(models, provider, model) : []
+    latestEffortContextRef.current = { effort: effort, declaredEfforts: declaredEfforts }
+    controllerActionsRef.current = {
+      openModelPicker: function () {
+        if (sessionId === '') return
+        setOpen(true)
+        setPane('model')
+        setQuery('')
+        setSelectedTab(null)
+        setFailed(false)
+        setFailReason('')
+        setHint('')
+      },
+    }
     var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
     var probeDisabled = controlsDisabled || !hasModel || probeState.status === 'loading'
+
+    // 把当前已挂载胶囊的轻量控制器登记给入口层，供审阅行恢复动作打开选模型面板；
+    // 卸载或切会话时注销，避免残留旧会话的回调。
+    useEffect(function () {
+      if (sessionId === '' || registerCapsuleController === null) return undefined
+      var controller = {
+        openModelPicker: function () {
+          var actions = controllerActionsRef.current
+          if (actions !== null && typeof actions.openModelPicker === 'function') actions.openModelPicker()
+        },
+        getEffortContext: function () {
+          var latest = latestEffortContextRef.current
+          if (latest === null || typeof latest !== 'object') return { effort: '', declaredEfforts: [] }
+          return {
+            effort: typeof latest.effort === 'string' ? latest.effort : '',
+            declaredEfforts: Array.isArray(latest.declaredEfforts) ? latest.declaredEfforts.slice() : [],
+          }
+        },
+      }
+      var dispose = registerCapsuleController(sessionId, controller)
+      return function () {
+        if (typeof dispose === 'function') dispose()
+      }
+    }, [sessionId])
 
     // 路由（模型/思考深度）或会话变化时清空旧测活结果并作废在途请求，避免旧绿灯误导。
     useEffect(function () {
@@ -440,7 +460,6 @@ function createAdvisorCapsule(deps) {
 
     if (isSubagent) return null
 
-    var models = flattenCatalog(catalog.groups)
     var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
     var displayName = labelInfo.name || model
     var effortChoices = hasModel ? effortsFor(models, provider, model, effort, t.effortDefault) : [{ id: '', name: t.effortDefault }]

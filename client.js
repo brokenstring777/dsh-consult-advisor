@@ -49,6 +49,14 @@ window.__ModuleLoader__.load({
         reviewRowAllResolved: '已逐项回应',
         reviewRowFailureKind: '原因',
         reviewRowFailureSep: '：',
+        failureKindRateLimited: '接口限流',
+        failureKindServerError: '上游服务异常',
+        failureKindTimeout: '响应超时',
+        failureKindRouteUnavailable: '路由不可用',
+        failureKindUnparsableOutput: '输出无法解析',
+        failureKindTruncatedOutput: '输出被截断',
+        failureKindCancelled: '已取消',
+        failureKindUnknown: '调用失败',
         reviewActionIgnore: '忽略',
         reviewActionQuote: '引用到输入框',
         reviewActionIgnored: '已忽略',
@@ -56,6 +64,9 @@ window.__ModuleLoader__.load({
         reviewActionQuoted: '已引用到输入框',
         reviewActionPending: '处理中…',
         reviewActionFailed: '操作失败',
+        recoveryLowerEffort: '降为 {level} 思考',
+        recoveryLowerEffortDone: '已切至 {level}，下次调用生效',
+        recoveryPickModel: '切换顾问模型',
         reviewTailReceived: '已附顾问审阅意见',
         reviewTailPartial: '已附顾问意见（审阅不完整）',
         reviewTailFailed: '顾问本轮未给出意见',
@@ -171,6 +182,14 @@ window.__ModuleLoader__.load({
         reviewRowAllResolved: 'all items responded',
         reviewRowFailureKind: 'Reason',
         reviewRowFailureSep: ': ',
+        failureKindRateLimited: 'Rate limited',
+        failureKindServerError: 'Upstream error',
+        failureKindTimeout: 'Timed out',
+        failureKindRouteUnavailable: 'Route unavailable',
+        failureKindUnparsableOutput: 'Unparsable output',
+        failureKindTruncatedOutput: 'Output truncated',
+        failureKindCancelled: 'Cancelled',
+        failureKindUnknown: 'Call failed',
         reviewActionIgnore: 'Ignore',
         reviewActionQuote: 'Quote to input',
         reviewActionIgnored: 'Ignored',
@@ -178,6 +197,9 @@ window.__ModuleLoader__.load({
         reviewActionQuoted: 'Quoted to input',
         reviewActionPending: 'Working…',
         reviewActionFailed: 'Action failed',
+        recoveryLowerEffort: 'Lower thinking to {level}',
+        recoveryLowerEffortDone: 'Lowered to {level}; takes effect on the next call',
+        recoveryPickModel: 'Switch advisor model',
         reviewTailReceived: 'Advisor review attached',
         reviewTailPartial: 'Advisor advice attached (incomplete review)',
         reviewTailFailed: 'Advisor gave no advice this turn',
@@ -361,7 +383,15 @@ window.__ModuleLoader__.load({
       '.ca-reviewActions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 2px 20px}',
       '.ca-reviewActionBtn{padding:1px 8px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.24));border-radius:999px;background:none;color:var(--dsw-alias-label-secondary,#4b5563);font:inherit;font-size:11.5px;line-height:18px;cursor:pointer}',
       '.ca-reviewActionBtn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.1));color:var(--dsw-alias-label-primary,inherit)}',
+      '.ca-reviewActionBtn:disabled{opacity:.55;cursor:not-allowed}',
       '.ca-reviewActionNotice{color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11.5px;line-height:18px}',
+      '.ca-recoveryNotice{flex:1 1 100%;min-width:0;color:var(--dsw-alias-label-tertiary,#6b7280);font-size:11.5px;line-height:18px;word-break:break-word}',
+      '.ca-recoveryOk{color:var(--dsw-alias-state-success-primary,#15803d)}',
+      '.ca-recoveryErr{color:var(--dsw-alias-state-danger,#b42318)}',
+      '.ca-recoveryPending{color:var(--dsw-alias-label-tertiary,#6b7280)}',
+      'body[data-ds-dark-theme] .ca-recoveryOk{color:#34d399}',
+      'body[data-ds-dark-theme] .ca-recoveryErr{color:#fca5a5}',
+      'body[data-ds-dark-theme] .ca-recoveryPending{color:#c2c0b6}',
       '.ca-revisionTail{display:flex;flex-direction:column;gap:6px;padding:7px 10px;border:1px solid var(--dsw-alias-line-secondary,rgba(127,127,127,.18));border-radius:var(--dsw-radius-md,10px);background:var(--dsw-alias-bg-secondary,rgba(127,127,127,.04));font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#4b5563)}',
       '.ca-revisionHeader{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}',
       '.ca-revisionLabel{font-weight:500;color:var(--dsw-alias-label-primary,inherit)}',
@@ -592,6 +622,35 @@ window.__ModuleLoader__.load({
       var seconds = total % 60
       if (minutes <= 0) return total + 's'
       return minutes + 'm ' + (seconds < 10 ? '0' : '') + seconds + 's'
+    }
+
+    /**
+     * 把测活失败结果翻译成一句用户能看懂的话。
+     * 胶囊与审阅行恢复动作共用同一份映射，避免两处文案漂移。
+     * @param {object} t 当前语言的词典。
+     * @param {unknown} res 测活结果。
+     * @returns {string} 失败提示。
+     */
+    function formatProbeFailureText(t, res) {
+      var r = res !== null && typeof res === 'object' ? res : {}
+      var status = typeof r.status === 'string' ? r.status : ''
+      var reason = typeof r.reason === 'string' ? r.reason : ''
+      var code = typeof r.code === 'string' ? r.code : ''
+      var httpStatus = r.httpStatus
+      if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
+      if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
+        return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
+          ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
+          : t.probeErrRateLimited
+      }
+      if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
+        return t.probeErrAuth
+      }
+      if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
+      if (reason === 'empty_output_after_reasoning' || reason === 'empty_probe_output') return t.probeErrEmpty
+      if (status === 'no_endpoint') return t.probeErrNoEndpoint
+      var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
+      return t.probeErrGeneric.replace('{detail}', detail)
     }
 
     /**
@@ -895,6 +954,91 @@ window.__ModuleLoader__.load({
         out.push({ id: currentId, name: currentId })
       }
       return out
+    }
+
+    // 推理强度合法档位（从高到低）。与 src/config.js 的 REASONING_EFFORT_LEVELS 保持同一口径。
+    var REASONING_EFFORT_DESCENT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'off']
+    // 模型未声明具体档位时的默认降档阶梯。
+    var REASONING_EFFORT_DEFAULT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low']
+
+    /**
+     * 归一化模型声明的推理强度列表：去空白、转小写、过滤非法档位并去重。
+     * @param {unknown} declaredEfforts 模型声明的档位（字符串或 `{ id }` 对象）。
+     * @returns {string[]} 合法档位 id 数组。
+     */
+    function normalizeDeclaredReasoningEfforts(declaredEfforts) {
+      if (!Array.isArray(declaredEfforts)) return []
+      var out = []
+      for (var i = 0; i < declaredEfforts.length; i += 1) {
+        var raw = declaredEfforts[i]
+        var text = typeof raw === 'string'
+          ? raw
+          : (raw !== null && typeof raw === 'object' && typeof raw.id === 'string' ? raw.id : '')
+        var id = text.trim().toLowerCase()
+        if (id === '' || REASONING_EFFORT_DESCENT_LADDER.indexOf(id) === -1) continue
+        if (out.indexOf(id) !== -1) continue
+        out.push(id)
+      }
+      return out
+    }
+
+    /**
+     * 取某个模型在当前目录条目里声明的合法推理强度 id。
+     * 仅认模型显式声明的列表（`reasoning.efforts`）；没有声明就返回空数组，
+     * 由 `nextLowerReasoningEffort` 决定默认降档策略。
+     * @param {object[]} models 扁平化后的模型目录。
+     * @param {string} provider 提供方 id。
+     * @param {string} model 模型 id。
+     * @returns {string[]} 合法档位 id 数组。
+     */
+    function declaredReasoningEffortsFor(models, provider, model) {
+      var wantProvider = String(provider).toLowerCase()
+      var selectedItem = null
+      for (var i = 0; i < models.length; i += 1) {
+        if (models[i].provider.toLowerCase() === wantProvider && models[i].id === model) {
+          selectedItem = models[i]
+          break
+        }
+      }
+      var reasoning = selectedItem !== null ? selectedItem.reasoning : undefined
+      if (reasoning === null || typeof reasoning !== 'object' || !Array.isArray(reasoning.efforts)) return []
+      return normalizeDeclaredReasoningEfforts(reasoning.efforts)
+    }
+
+    /**
+     * 计算「再降一档」推理强度的目标档位。
+     *
+     * - 当前为空（默认档）：优先 `low`，其次 `medium`，否则空串；
+     * - 当前非空：在目标列表里找严格低于当前档位的最近一档；
+     * - 模型未声明具体列表时回退默认阶梯，且 `max` / `xhigh` 直接步降到 `high`。
+     *
+     * @param {unknown} currentEffort 当前推理强度（空串表示默认档）。
+     * @param {unknown} declaredEfforts 模型声明的档位列表。
+     * @returns {string} 目标档位 id；无可降档位时为空串。
+     */
+    function nextLowerReasoningEffort(currentEffort, declaredEfforts) {
+      var declared = normalizeDeclaredReasoningEfforts(declaredEfforts)
+      var hasDeclared = declared.length > 0
+      var target = hasDeclared ? declared : REASONING_EFFORT_DEFAULT_LADDER
+      var current = typeof currentEffort === 'string' ? currentEffort.trim().toLowerCase() : ''
+      if (current === '') {
+        if (target.indexOf('low') !== -1) return 'low'
+        if (target.indexOf('medium') !== -1) return 'medium'
+        return ''
+      }
+      var currentIndex = REASONING_EFFORT_DESCENT_LADDER.indexOf(current)
+      if (currentIndex === -1) return ''
+      if (!hasDeclared && (current === 'max' || current === 'xhigh')) return 'high'
+      var best = ''
+      var bestIndex = REASONING_EFFORT_DESCENT_LADDER.length + 1
+      for (var i = 0; i < target.length; i += 1) {
+        var index = REASONING_EFFORT_DESCENT_LADDER.indexOf(target[i])
+        if (index > currentIndex && index < bestIndex) {
+          best = target[i]
+          bestIndex = index
+        }
+      }
+      return best
     }
 
     // ---- client-src/browser.js ----
@@ -1309,28 +1453,6 @@ window.__ModuleLoader__.load({
     // consult-advisor 输入框工具栏胶囊与单页会话控制面板（由 scripts/build-client.mjs 拼入 client.js）。
     // 顾问按对话自决：这里只读写当前对话的模型、开关与策略，不再提供全局页或全局写入口。
 
-    function formatProbeFailureText(t, res) {
-      var r = res !== null && typeof res === 'object' ? res : {}
-      var status = typeof r.status === 'string' ? r.status : ''
-      var reason = typeof r.reason === 'string' ? r.reason : ''
-      var code = typeof r.code === 'string' ? r.code : ''
-      var httpStatus = r.httpStatus
-      if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
-      if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
-        return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
-          ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
-          : t.probeErrRateLimited
-      }
-      if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
-        return t.probeErrAuth
-      }
-      if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
-      if (reason === 'empty_output_after_reasoning' || reason === 'empty_probe_output') return t.probeErrEmpty
-      if (status === 'no_endpoint') return t.probeErrNoEndpoint
-      var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
-      return t.probeErrGeneric.replace('{detail}', detail)
-    }
-
     function createAdvisorCapsule(deps) {
       var h = deps.h
       var useState = deps.useState
@@ -1345,6 +1467,7 @@ window.__ModuleLoader__.load({
       var createPortal = deps.createPortal
       var renderCatalogBrowser = deps.renderCatalogBrowser
       var executeAdvisorCommand = deps.executeAdvisorCommand
+      var registerCapsuleController = typeof deps.registerCapsuleController === 'function' ? deps.registerCapsuleController : null
 
       function renderBotIcon() {
         return h('svg', {
@@ -1526,8 +1649,49 @@ window.__ModuleLoader__.load({
         var popRef = useRef(null)
         var probeSeqRef = useRef(0)
         var livePollMetaRef = useRef({ sessionId: '', unsupported: false, rateLimited: false })
+        var controllerActionsRef = useRef(null)
+        var latestEffortContextRef = useRef({ effort: '', declaredEfforts: [] })
+        var models = flattenCatalog(catalog.groups)
+        var declaredEfforts = hasModel ? declaredReasoningEffortsFor(models, provider, model) : []
+        latestEffortContextRef.current = { effort: effort, declaredEfforts: declaredEfforts }
+        controllerActionsRef.current = {
+          openModelPicker: function () {
+            if (sessionId === '') return
+            setOpen(true)
+            setPane('model')
+            setQuery('')
+            setSelectedTab(null)
+            setFailed(false)
+            setFailReason('')
+            setHint('')
+          },
+        }
         var controlsDisabled = locked || sessionId === '' || typeof executeAdvisorCommand !== 'function' || busy
         var probeDisabled = controlsDisabled || !hasModel || probeState.status === 'loading'
+
+        // 把当前已挂载胶囊的轻量控制器登记给入口层，供审阅行恢复动作打开选模型面板；
+        // 卸载或切会话时注销，避免残留旧会话的回调。
+        useEffect(function () {
+          if (sessionId === '' || registerCapsuleController === null) return undefined
+          var controller = {
+            openModelPicker: function () {
+              var actions = controllerActionsRef.current
+              if (actions !== null && typeof actions.openModelPicker === 'function') actions.openModelPicker()
+            },
+            getEffortContext: function () {
+              var latest = latestEffortContextRef.current
+              if (latest === null || typeof latest !== 'object') return { effort: '', declaredEfforts: [] }
+              return {
+                effort: typeof latest.effort === 'string' ? latest.effort : '',
+                declaredEfforts: Array.isArray(latest.declaredEfforts) ? latest.declaredEfforts.slice() : [],
+              }
+            },
+          }
+          var dispose = registerCapsuleController(sessionId, controller)
+          return function () {
+            if (typeof dispose === 'function') dispose()
+          }
+        }, [sessionId])
 
         // 路由（模型/思考深度）或会话变化时清空旧测活结果并作废在途请求，避免旧绿灯误导。
         useEffect(function () {
@@ -1748,7 +1912,6 @@ window.__ModuleLoader__.load({
 
         if (isSubagent) return null
 
-        var models = flattenCatalog(catalog.groups)
         var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
         var displayName = labelInfo.name || model
         var effortChoices = hasModel ? effortsFor(models, provider, model, effort, t.effortDefault) : [{ id: '', name: t.effortDefault }]
@@ -2561,10 +2724,74 @@ window.__ModuleLoader__.load({
       return failed
     }
 
+    /**
+     * 把失败类别机器码翻成当前语言的人话短标签。
+     * 命中 8 个已知 FAILURE_KIND 时返回词典标签；未知/未来新增的枚举原样返回，
+     * 保证新类别不会从界面上消失（排查仍可看 data 属性与 title）。
+     * @param {object} lang 当前语言词典。
+     * @param {unknown} failureKind 失败类别机器码。
+     * @returns {unknown} 人话标签或原机器码。
+     */
+    function formatFailureKindLabel(lang, failureKind) {
+      if (typeof failureKind !== 'string' || failureKind === '') return failureKind
+      if (lang === null || typeof lang !== 'object') return failureKind
+      switch (failureKind) {
+        case 'rate_limited': return lang.failureKindRateLimited || failureKind
+        case 'server_error': return lang.failureKindServerError || failureKind
+        case 'timeout': return lang.failureKindTimeout || failureKind
+        case 'route_unavailable': return lang.failureKindRouteUnavailable || failureKind
+        case 'unparsable_output': return lang.failureKindUnparsableOutput || failureKind
+        case 'truncated_output': return lang.failureKindTruncatedOutput || failureKind
+        case 'cancelled': return lang.failureKindCancelled || failureKind
+        case 'unknown': return lang.failureKindUnknown || failureKind
+        default: return failureKind
+      }
+    }
+
     function createAdvisorReviewComponents(deps) {
       var h = deps.h
       var useState = deps.useState
       var useLang = deps.useLang
+      var useEffect = typeof deps.useEffect === 'function' ? deps.useEffect : function () {}
+      var useRef = typeof deps.useRef === 'function'
+        ? deps.useRef
+        : function (initial) { return useState({ current: initial })[0] }
+      var executeAdvisorCommand = typeof deps.executeAdvisorCommand === 'function' ? deps.executeAdvisorCommand : null
+      var canExecuteCommand = typeof deps.canExecuteCommand === 'function'
+        ? deps.canExecuteCommand
+        : function () { return executeAdvisorCommand !== null }
+      var getSessionEffortContext = typeof deps.getSessionEffortContext === 'function'
+        ? deps.getSessionEffortContext
+        : function () { return { effort: '', declaredEfforts: [] } }
+      var openCapsuleModelPicker = typeof deps.openCapsuleModelPicker === 'function'
+        ? deps.openCapsuleModelPicker
+        : function () { return false }
+      var hasCapsuleController = typeof deps.hasCapsuleController === 'function'
+        ? deps.hasCapsuleController
+        : function () { return false }
+      var postProbeFn = typeof deps.postProbe === 'function' ? deps.postProbe : postProbe
+
+      // 恢复动作的失败类别集合（严格按产品规格，不在集合内的类别不出按钮）。
+      var LOWER_EFFORT_FAILED_KINDS = {
+        truncated_output: true,
+        timeout: true,
+        unparsable_output: true,
+      }
+      var PROBE_FAILED_KINDS = {
+        route_unavailable: true,
+        server_error: true,
+        rate_limited: true,
+        timeout: true,
+        unknown: true,
+      }
+      var PICK_MODEL_FAILED_KINDS = {
+        route_unavailable: true,
+        rate_limited: true,
+        server_error: true,
+        truncated_output: true,
+        timeout: true,
+        unknown: true,
+      }
 
       function renderReviewIcon(size) {
         var px = size || 13
@@ -2604,6 +2831,36 @@ window.__ModuleLoader__.load({
         var noticeState = useState('')
         var notice = noticeState[0]
         var setNotice = noticeState[1]
+        var recoveryNoticeState = useState(null)
+        var recoveryNotice = recoveryNoticeState[0]
+        var setRecoveryNotice = recoveryNoticeState[1]
+        var probeBusyState = useState(false)
+        var probeBusy = probeBusyState[0]
+        var setProbeBusy = probeBusyState[1]
+        var lowerBusyState = useState(false)
+        var lowerBusy = lowerBusyState[0]
+        var setLowerBusy = lowerBusyState[1]
+        var aliveRef = useRef(true)
+        var probeSeqRef = useRef(0)
+        var lowerSeqRef = useRef(0)
+        var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+        // 卸载后忽略在途回包：aliveRef 置 false 并作废序号，避免对已卸载组件 setState。
+        useEffect(function () {
+          aliveRef.current = true
+          return function () {
+            aliveRef.current = false
+            probeSeqRef.current += 1
+            lowerSeqRef.current += 1
+          }
+        }, [])
+        // 切会话时复位恢复反馈并作废旧会话的在途回包。
+        useEffect(function () {
+          probeSeqRef.current += 1
+          lowerSeqRef.current += 1
+          setProbeBusy(false)
+          setLowerBusy(false)
+          setRecoveryNotice(null)
+        }, [sessionId])
         var lang = useLang()
         var data = props && props.node && props.node.data ? props.node.data : null
         if (!data) return null
@@ -2646,7 +2903,19 @@ window.__ModuleLoader__.load({
         // 不能让用户点一个注定挂不上的动作。
         var decisionId = typeof data.decisionId === 'string' ? data.decisionId : ''
         var inputActions = props && props.inputActions ? props.inputActions : null
-        var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+        var effortContext = sessionId !== '' ? getSessionEffortContext(sessionId) : null
+        var currentEffort = effortContext && typeof effortContext.effort === 'string' ? effortContext.effort : ''
+        var declaredEfforts = effortContext && Array.isArray(effortContext.declaredEfforts) ? effortContext.declaredEfforts : []
+        var lowerTarget = sessionId !== '' ? nextLowerReasoningEffort(currentEffort, declaredEfforts) : ''
+        var partialTruncated = partial && (bodyText.indexOf('output_truncated') !== -1 || bodyText.indexOf('max_tokens') !== -1)
+        var canLowerEffort = sessionId !== '' && canExecuteCommand()
+          && ((failed && LOWER_EFFORT_FAILED_KINDS[failureKind] === true) || partialTruncated)
+          && lowerTarget !== ''
+        var canProbe = failed && sessionId !== '' && PROBE_FAILED_KINDS[failureKind] === true
+        var canPickModel = failed && sessionId !== '' && PICK_MODEL_FAILED_KINDS[failureKind] === true && hasCapsuleController(sessionId)
+        var showLowerEffort = open && canLowerEffort && typeof executeAdvisorCommand === 'function'
+        var showProbe = open && canProbe
+        var showPickModel = open && canPickModel
 
         /**
          * 「忽略」：把「用户明说不采纳这条建议」写回决策日志。
@@ -2687,6 +2956,83 @@ window.__ModuleLoader__.load({
           }
           var inserted = inputActions.insertQuote(bodyText)
           setNotice(inserted === true ? 'quoted' : 'failed')
+        }
+
+        /**
+         * 恢复动作①「降低思考深度」：只下发会话级推理强度命令。
+         * 不自动重试审阅，也不向输入框或对话发送任何消息。
+         */
+        function onLowerEffort() {
+          if (lowerBusy || lowerTarget === '' || sessionId === '' || executeAdvisorCommand === null) return
+          if (!canExecuteCommand()) return
+          var seq = lowerSeqRef.current + 1
+          lowerSeqRef.current = seq
+          setLowerBusy(true)
+          setRecoveryNotice({ tone: 'pending', text: lang.reviewActionPending })
+          var pending
+          try {
+            pending = executeAdvisorCommand(sessionId, '/advisor session reasoningEffort ' + lowerTarget)
+          } catch (_error) {
+            pending = Promise.resolve({ ok: false, reason: 'command_failed' })
+          }
+          Promise.resolve(pending).then(function (result) {
+            if (!aliveRef.current || lowerSeqRef.current !== seq) return
+            setLowerBusy(false)
+            if (result && result.ok === true) {
+              setRecoveryNotice({ tone: 'ok', text: lang.recoveryLowerEffortDone.replace('{level}', lowerTarget) })
+            } else {
+              setRecoveryNotice({ tone: 'error', text: lang.commandFailed })
+            }
+          }, function () {
+            if (!aliveRef.current || lowerSeqRef.current !== seq) return
+            setLowerBusy(false)
+            setRecoveryNotice({ tone: 'error', text: lang.commandFailed })
+          })
+        }
+
+        /**
+         * 恢复动作②「测试连通」：只带 sessionId 调测活端点。
+         * 加载中禁用防连点；卸载或重开后作废旧回包。
+         */
+        function onProbe() {
+          if (probeBusy || sessionId === '') return
+          var seq = probeSeqRef.current + 1
+          probeSeqRef.current = seq
+          setProbeBusy(true)
+          setRecoveryNotice({ tone: 'pending', text: lang.probeTesting })
+          var request
+          try {
+            request = postProbeFn({ sessionId: sessionId })
+          } catch (_error) {
+            request = Promise.resolve({ ok: false, status: 'unavailable', reason: 'probe_request_failed' })
+          }
+          Promise.resolve(request).then(function (res) {
+            if (!aliveRef.current || probeSeqRef.current !== seq) return
+            setProbeBusy(false)
+            if (res && res.status === 'ok' && res.ok !== false) {
+              setRecoveryNotice({ tone: 'ok', text: lang.probeOk.replace('{ms}', formatDurationMs(res.durationMs)) })
+            } else {
+              setRecoveryNotice({ tone: 'error', text: formatProbeFailureText(lang, res && typeof res === 'object' ? res : {}) })
+            }
+          }, function () {
+            if (!aliveRef.current || probeSeqRef.current !== seq) return
+            setProbeBusy(false)
+            setRecoveryNotice({ tone: 'error', text: formatProbeFailureText(lang, { ok: false, status: 'unavailable', reason: 'probe_request_failed' }) })
+          })
+        }
+
+        /**
+         * 恢复动作③「切换顾问模型」：直接打开同会话胶囊的选模型面板。
+         */
+        function onPickModel() {
+          if (sessionId === '') return
+          var opened = false
+          try {
+            opened = openCapsuleModelPicker(sessionId) === true
+          } catch (_error) {
+            opened = false
+          }
+          if (!opened) setRecoveryNotice({ tone: 'error', text: lang.reviewActionFailed })
         }
 
         var noticeText = notice === 'pending' ? lang.reviewActionPending
@@ -2732,7 +3078,7 @@ window.__ModuleLoader__.load({
           className: 'ca-reviewFailureKind',
           'data-advisor-review-failure-kind': failureKind,
           title: failureKind,
-        }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
+        }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + formatFailureKindLabel(lang, failureKind)) : null,
         !open && preview ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
         !open && preview ? h('span', { className: 'ca-reviewPreview' }, preview) : null,
         renderChevron(open)),
@@ -2759,7 +3105,41 @@ window.__ModuleLoader__.load({
         noticeText ? h('span', {
           className: 'ca-reviewActionNotice',
           'data-advisor-review-notice': notice,
-        }, noticeText) : null) : null)
+        }, noticeText) : null) : null,
+        (showLowerEffort || showProbe || showPickModel) ? h('div', {
+          className: 'ca-reviewActions',
+          'data-advisor-recovery-actions': 'true',
+        },
+        showLowerEffort ? h('button', {
+          type: 'button',
+          className: 'ca-reviewActionBtn',
+          'data-advisor-recovery-action': 'lower-effort',
+          disabled: lowerBusy,
+          onClick: onLowerEffort,
+        }, lang.recoveryLowerEffort.replace('{level}', lowerTarget)) : null,
+        showProbe ? h('button', {
+          type: 'button',
+          className: 'ca-reviewActionBtn',
+          'data-advisor-recovery-action': 'probe',
+          disabled: probeBusy,
+          'aria-busy': probeBusy ? 'true' : 'false',
+          onClick: onProbe,
+        }, lang.probeAction) : null,
+        showPickModel ? h('button', {
+          type: 'button',
+          className: 'ca-reviewActionBtn',
+          'data-advisor-recovery-action': 'pick-model',
+          onClick: onPickModel,
+        }, lang.recoveryPickModel) : null,
+        recoveryNotice ? h('span', {
+          className: recoveryNotice.tone === 'ok'
+            ? 'ca-recoveryNotice ca-recoveryOk'
+            : (recoveryNotice.tone === 'error'
+              ? 'ca-recoveryNotice ca-recoveryErr'
+              : 'ca-recoveryNotice ca-recoveryPending'),
+          role: recoveryNotice.tone === 'error' ? 'alert' : 'status',
+          'data-advisor-recovery-notice': recoveryNotice.tone,
+        }, recoveryNotice.text) : null) : null)
       }
 
       function AdvisorRevisionTail(props) {
@@ -2853,7 +3233,7 @@ window.__ModuleLoader__.load({
           className: 'ca-reviewFailureKind',
           'data-advisor-review-failure-kind': failureKind,
           title: failureKind,
-        }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
+        }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + formatFailureKindLabel(lang, failureKind)) : null,
         parts.length > 1 ? h('span', { className: 'ca-revisionCount' }, '×' + parts.length) : null,
         failuresChip ? h('span', { className: 'ca-revisionFailures' }, failuresChip) : null,
         adviceText ? h('button', {
@@ -3032,6 +3412,58 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // 当前已挂载胶囊的轻量控制器表（按 sessionId 索引，仅存回调，不存会话数据）。
+      // 同一会话重复挂载时后挂载者生效；旧实例卸载时仅在仍指向自己时才删除，避免误删新实例。
+      var capsuleControllers = new Map()
+
+      function registerCapsuleController(sessionId, controller) {
+        if (typeof sessionId !== 'string' || sessionId === '' || controller === null || typeof controller !== 'object') {
+          return function () {}
+        }
+        capsuleControllers.set(sessionId, controller)
+        return function () {
+          if (capsuleControllers.get(sessionId) === controller) capsuleControllers.delete(sessionId)
+        }
+      }
+
+      function readCapsuleController(sessionId) {
+        if (typeof sessionId !== 'string' || sessionId === '') return null
+        var controller = capsuleControllers.get(sessionId)
+        return controller !== undefined ? controller : null
+      }
+
+      function hasCapsuleController(sessionId) {
+        return readCapsuleController(sessionId) !== null
+      }
+
+      function openCapsuleModelPicker(sessionId) {
+        var controller = readCapsuleController(sessionId)
+        if (controller === null || typeof controller.openModelPicker !== 'function') return false
+        try {
+          controller.openModelPicker()
+          return true
+        } catch (_error) {
+          return false
+        }
+      }
+
+      function getSessionEffortContext(sessionId) {
+        var controller = readCapsuleController(sessionId)
+        if (controller === null || typeof controller.getEffortContext !== 'function') {
+          return { effort: '', declaredEfforts: [] }
+        }
+        try {
+          var context = controller.getEffortContext()
+          if (context === null || typeof context !== 'object') return { effort: '', declaredEfforts: [] }
+          return {
+            effort: typeof context.effort === 'string' ? context.effort : '',
+            declaredEfforts: Array.isArray(context.declaredEfforts) ? context.declaredEfforts.slice() : [],
+          }
+        } catch (_error) {
+          return { effort: '', declaredEfforts: [] }
+        }
+      }
+
       ctx.inject(['locale'], function (scope) {
         setLocale(scope.locale)
         scope.effect(function () {
@@ -3207,6 +3639,7 @@ window.__ModuleLoader__.load({
           getForm: function () { return handles.form },
           loadCatalog: loadCatalog,
           executeAdvisorCommand: executeAdvisorCommand,
+          registerCapsuleController: registerCapsuleController,
           valueOf: valueOf,
           mutateOps: mutateOps,
           createPortal: createPortal,
@@ -3260,10 +3693,22 @@ window.__ModuleLoader__.load({
             }
           }
 
+          var useReviewRef = typeof react.useRef === 'function'
+            ? react.useRef
+            : function (initial) { return useState({ current: initial })[0] }
           var reviewComponents = createAdvisorReviewComponents({
             h: h,
             useState: useState,
+            useEffect: react.useEffect,
+            useRef: useReviewRef,
             useLang: useLang,
+            executeAdvisorCommand: executeAdvisorCommand,
+            canExecuteCommand: function () {
+              return !!(handles.commandsNamespace && typeof handles.commandsNamespace.execute === 'function')
+            },
+            getSessionEffortContext: getSessionEffortContext,
+            openCapsuleModelPicker: openCapsuleModelPicker,
+            hasCapsuleController: hasCapsuleController,
           })
 
           slots.inject('conversation.chat.node', function () {
@@ -3302,6 +3747,7 @@ window.__ModuleLoader__.load({
     exports.__catalog = {
       loadCatalogFromRemote: loadCatalogFromRemote,
       resolveCatalogNamespace: resolveCatalogNamespace,
+      nextLowerReasoningEffort: nextLowerReasoningEffort,
     }
     exports.__liveStats = {
       STATS_PATH: STATS_PATH,
@@ -3315,6 +3761,7 @@ window.__ModuleLoader__.load({
       createAdvisorReviewDefinition: createAdvisorReviewDefinition,
       selectAdvisorReviewKeys: selectAdvisorReviewKeys,
       hasPostReviewAssistant: hasPostReviewAssistant,
+      formatFailureKindLabel: formatFailureKindLabel,
     }
 
     return module.exports

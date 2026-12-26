@@ -155,6 +155,58 @@ function register(ctx) {
     }
   }
 
+  // 当前已挂载胶囊的轻量控制器表（按 sessionId 索引，仅存回调，不存会话数据）。
+  // 同一会话重复挂载时后挂载者生效；旧实例卸载时仅在仍指向自己时才删除，避免误删新实例。
+  var capsuleControllers = new Map()
+
+  function registerCapsuleController(sessionId, controller) {
+    if (typeof sessionId !== 'string' || sessionId === '' || controller === null || typeof controller !== 'object') {
+      return function () {}
+    }
+    capsuleControllers.set(sessionId, controller)
+    return function () {
+      if (capsuleControllers.get(sessionId) === controller) capsuleControllers.delete(sessionId)
+    }
+  }
+
+  function readCapsuleController(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return null
+    var controller = capsuleControllers.get(sessionId)
+    return controller !== undefined ? controller : null
+  }
+
+  function hasCapsuleController(sessionId) {
+    return readCapsuleController(sessionId) !== null
+  }
+
+  function openCapsuleModelPicker(sessionId) {
+    var controller = readCapsuleController(sessionId)
+    if (controller === null || typeof controller.openModelPicker !== 'function') return false
+    try {
+      controller.openModelPicker()
+      return true
+    } catch (_error) {
+      return false
+    }
+  }
+
+  function getSessionEffortContext(sessionId) {
+    var controller = readCapsuleController(sessionId)
+    if (controller === null || typeof controller.getEffortContext !== 'function') {
+      return { effort: '', declaredEfforts: [] }
+    }
+    try {
+      var context = controller.getEffortContext()
+      if (context === null || typeof context !== 'object') return { effort: '', declaredEfforts: [] }
+      return {
+        effort: typeof context.effort === 'string' ? context.effort : '',
+        declaredEfforts: Array.isArray(context.declaredEfforts) ? context.declaredEfforts.slice() : [],
+      }
+    } catch (_error) {
+      return { effort: '', declaredEfforts: [] }
+    }
+  }
+
   ctx.inject(['locale'], function (scope) {
     setLocale(scope.locale)
     scope.effect(function () {
@@ -330,6 +382,7 @@ function register(ctx) {
       getForm: function () { return handles.form },
       loadCatalog: loadCatalog,
       executeAdvisorCommand: executeAdvisorCommand,
+      registerCapsuleController: registerCapsuleController,
       valueOf: valueOf,
       mutateOps: mutateOps,
       createPortal: createPortal,
@@ -383,10 +436,22 @@ function register(ctx) {
         }
       }
 
+      var useReviewRef = typeof react.useRef === 'function'
+        ? react.useRef
+        : function (initial) { return useState({ current: initial })[0] }
       var reviewComponents = createAdvisorReviewComponents({
         h: h,
         useState: useState,
+        useEffect: react.useEffect,
+        useRef: useReviewRef,
         useLang: useLang,
+        executeAdvisorCommand: executeAdvisorCommand,
+        canExecuteCommand: function () {
+          return !!(handles.commandsNamespace && typeof handles.commandsNamespace.execute === 'function')
+        },
+        getSessionEffortContext: getSessionEffortContext,
+        openCapsuleModelPicker: openCapsuleModelPicker,
+        hasCapsuleController: hasCapsuleController,
       })
 
       slots.inject('conversation.chat.node', function () {
@@ -425,6 +490,7 @@ exports.__text = TEXT
 exports.__catalog = {
   loadCatalogFromRemote: loadCatalogFromRemote,
   resolveCatalogNamespace: resolveCatalogNamespace,
+  nextLowerReasoningEffort: nextLowerReasoningEffort,
 }
 exports.__liveStats = {
   STATS_PATH: STATS_PATH,
@@ -438,4 +504,5 @@ exports.__reviewRow = {
   createAdvisorReviewDefinition: createAdvisorReviewDefinition,
   selectAdvisorReviewKeys: selectAdvisorReviewKeys,
   hasPostReviewAssistant: hasPostReviewAssistant,
+  formatFailureKindLabel: formatFailureKindLabel,
 }

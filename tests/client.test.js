@@ -569,8 +569,12 @@ test('客户端审阅行与尾注：区分独立复核意见与处置回执、�
   }
   const enTree = harness.render(nodeReg.component, { node: failedNode })
   const enText = collectText(enTree).join(' ')
-  assert.ok(enText.includes('Reason: timeout'), `英文界面应使用英文冒号，实际：${enText}`)
+  assert.ok(enText.includes('Reason: Timed out'), `英文界面应使用英文冒号并显示人话标签，实际：${enText}`)
   assert.ok(!enText.includes('Reason：'), '英文界面不得出现中文全角冒号')
+  const enKindNode = findNodes(enTree, n => n.props?.['data-advisor-review-failure-kind'] !== undefined)[0]
+  assert.ok(enKindNode, '英文界面失败类别节点应存在')
+  assert.equal(enKindNode.props['data-advisor-review-failure-kind'], 'timeout', '英文界面 data 属性仍保留原始机器码')
+  assert.equal(enKindNode.props.title, 'timeout', '英文界面 title 仍保留原始机器码')
 
   harness.unmount()
   ctx.dispose()
