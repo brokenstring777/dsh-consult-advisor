@@ -81,6 +81,10 @@ export function createInsights(deps) {
 
   // 日志与预算都读配置，但配置是易失的（用户在设置页改一下就变），
   // 所以每次使用时现读，而不是构造时读死。
+  // 写入器实例按 (enabled, path, maxBytes, maxFiles) 配置签名复用：
+  // 配置不变时沿用同一实例（连同其读缓存），配置变更时才重建。
+  let cachedWriter = null
+  let cachedWriterSignature = ''
   const decisionLog = {
     /**
      * 当前生效的日志写入器。
@@ -88,15 +92,17 @@ export function createInsights(deps) {
      */
     writer() {
       const config = readConfig() ?? {}
-      return createDecisionLog({
-        enabled: config.decisionLogEnabled !== false,
-        path: typeof config.decisionLogPath === 'string' && config.decisionLogPath !== ''
-          ? config.decisionLogPath
-          : undefined,
-        maxBytes: config.decisionLogMaxBytes,
-        maxFiles: config.decisionLogMaxFiles,
-        now,
-      })
+      const enabled = config.decisionLogEnabled !== false
+      const path = typeof config.decisionLogPath === 'string' && config.decisionLogPath !== ''
+        ? config.decisionLogPath
+        : undefined
+      const maxBytes = config.decisionLogMaxBytes
+      const maxFiles = config.decisionLogMaxFiles
+      const signature = JSON.stringify([enabled, path ?? null, maxBytes ?? null, maxFiles ?? null])
+      if (cachedWriter !== null && cachedWriterSignature === signature) return cachedWriter
+      cachedWriter = createDecisionLog({ enabled, path, maxBytes, maxFiles, now })
+      cachedWriterSignature = signature
+      return cachedWriter
     },
   }
 

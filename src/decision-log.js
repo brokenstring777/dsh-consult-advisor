@@ -849,6 +849,30 @@ export function createDecisionLog(options = {}) {
   const maxFiles = Number.isFinite(options.maxFiles) && options.maxFiles > 0 ? Math.floor(options.maxFiles) : 3
   const now = typeof options.now === 'function' ? options.now : () => Date.now()
 
+  // 读侧记忆化：按当前所有待读文件的 path + size + mtimeMs 指纹缓存。
+  // 本写入器 append 成功或外部修改/轮转改变任一文件大小时自动失效。
+  let readCache = null
+  const invalidateReadCache = () => {
+    readCache = null
+  }
+  const listLogFiles = () => {
+    const files = []
+    for (let index = maxFiles - 1; index >= 1; index -= 1) {
+      const candidate = `${file}.${index}`
+      if (existsSync(candidate)) files.push(candidate)
+    }
+    if (existsSync(file)) files.push(file)
+    return files
+  }
+  const fingerprintOf = files => files.map(each => {
+    try {
+      const st = statSync(each)
+      return `${each}:${st.size}:${st.mtimeMs}`
+    } catch {
+      return `${each}:unreadable`
+    }
+  }).join('|')
+
   /**
    * 追加一条记录。
    * @param {object} entry 记录内容。
@@ -876,6 +900,7 @@ export function createDecisionLog(options = {}) {
       if (sizeOf(file) >= maxBytes) rotate(file, maxFiles)
       const line = `${JSON.stringify(payload)}\n`
       appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 })
+      invalidateReadCache()
       return true
     } catch {
       return false
@@ -887,12 +912,9 @@ export function createDecisionLog(options = {}) {
    * @returns {object[]} 记录列表。
    */
   const readAll = () => {
-    const files = []
-    for (let index = maxFiles - 1; index >= 1; index -= 1) {
-      const candidate = `${file}.${index}`
-      if (existsSync(candidate)) files.push(candidate)
-    }
-    if (existsSync(file)) files.push(file)
+    const files = listLogFiles()
+    const fingerprint = fingerprintOf(files)
+    if (readCache !== null && readCache.fingerprint === fingerprint) return readCache.records
     const records = []
     for (const each of files) {
       let raw
@@ -913,6 +935,7 @@ export function createDecisionLog(options = {}) {
         }
       }
     }
+    readCache = { fingerprint, records, dayTotals: new Map() }
     return records
   }
 
@@ -927,9 +950,13 @@ export function createDecisionLog(options = {}) {
    * @returns {{calls: number, tokens: number}} 合计。
    */
   const dayTotals = day => {
+    const records = readAll()
+    if (readCache !== null && readCache.dayTotals.has(day)) {
+      return { ...readCache.dayTotals.get(day) }
+    }
     let calls = 0
     let tokens = 0
-    for (const record of readAll()) {
+    for (const record of records) {
       if (record?.kind !== 'decision') continue
       if (record?.day !== day) continue
       if (!isDispatchedDecision(record)) continue
@@ -938,7 +965,9 @@ export function createDecisionLog(options = {}) {
         tokens += Math.min(Math.floor(record.tokens), MAX_LOG_TOKENS)
       }
     }
-    return { calls, tokens }
+    const totals = { calls, tokens }
+    readCache?.dayTotals.set(day, totals)
+    return { ...totals }
   }
 
   /**

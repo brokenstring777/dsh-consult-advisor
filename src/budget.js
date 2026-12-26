@@ -158,13 +158,15 @@ export function createBudgetGuard(deps) {
    * @param {string|undefined} sessionId 会话 id。
    * @param {number} pendingTokens 本次预计消耗（未预占时用来试算）。
    * @param {number} ts 当前时间戳。
+   * @param {{includeDay?: boolean}} [options] 日额度读取选项：未开启日限额且未显式要求时零读盘。
    * @returns {{allowed: boolean, reason?: string, scope?: string, limit: object, used: object, day: string}} 判定结果。
    */
-  const judge = (sessionId, pendingTokens, ts) => {
+  const judge = (sessionId, pendingTokens, ts, options = {}) => {
     const limit = limits()
     const today = dayKey(ts)
     const session = sessionUsage(sessionId)
-    const day = dayUsage(today)
+    const needDay = limit.dayCalls > 0 || limit.dayTokens > 0 || options.includeDay === true
+    const day = needDay ? dayUsage(today) : { calls: 0, tokens: 0 }
     const pending = pendingOf(sessionId, ts)
     const extra = Number.isFinite(pendingTokens) && pendingTokens > 0 ? Math.floor(pendingTokens) : 0
     const used = {
@@ -201,7 +203,7 @@ export function createBudgetGuard(deps) {
     purgeExpired(ts)
     if (isTripped(DAY, ts)) return { allowed: false, reason: 'daily_budget_exceeded', scope: DAY }
     if (isTripped(SESSION, ts)) return { allowed: false, reason: 'session_budget_exceeded', scope: SESSION }
-    const verdict = judge(sessionId, options?.pendingTokens, ts)
+    const verdict = judge(sessionId, options?.pendingTokens, ts, { includeDay: false })
     return verdict.allowed
       ? { allowed: true }
       : { allowed: false, reason: verdict.reason, scope: verdict.scope }
@@ -223,7 +225,7 @@ export function createBudgetGuard(deps) {
     const ttlMs = Number.isFinite(options?.ttlMs) && options.ttlMs > 0
       ? Math.max(RESERVATION_TTL_MS, Math.floor(options.ttlMs))
       : RESERVATION_TTL_MS
-    const verdict = judge(sessionId, tokens, ts)
+    const verdict = judge(sessionId, tokens, ts, { includeDay: false })
     if (!verdict.allowed) return { ok: false, reason: verdict.reason, scope: verdict.scope }
     sequence += 1
     const id = `r-${sequence}`
@@ -272,7 +274,7 @@ export function createBudgetGuard(deps) {
     const session = sessionUsage(sessionId)
     const day = dayUsage(today)
     const pending = pendingOf(sessionId, ts)
-    const verdict = judge(sessionId, 0, ts)
+    const verdict = judge(sessionId, 0, ts, { includeDay: true })
     return {
       sessionCalls: session.totalCalls,
       sessionTokens: session.totalTokens,

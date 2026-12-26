@@ -382,7 +382,11 @@ export function createProactivePreStep(deps) {
             ? { kind: 'no_answer', text: '发送前确认卡未收到回答，已取消本次巡检，本轮没有给出意见。' }
             : prepared.reason === 'confirmation_timeout'
               ? { kind: 'confirmation_timeout', text: '发送前确认等待超时，已取消本次巡检，本轮没有给出意见。' }
-              : undefined
+              : prepared.reason === 'session_not_interactive'
+                ? { kind: 'session_not_interactive', text: '当前会话已不可交互，已跳过本次巡检，本轮没有给出意见。' }
+                : prepared.reason === 'confirm_provider_error'
+                  ? { kind: 'confirm_provider_error', text: '发送前确认通道异常，已取消本次巡检，本轮没有给出意见。' }
+                  : undefined
         if (unconfirmedNotice !== undefined) {
           const dedupe = runtime.noteFailureNotice?.(agent.session, { kind: unconfirmedNotice.kind, channel: 'proactive' })
           if (dedupe === undefined || dedupe.first !== false) {

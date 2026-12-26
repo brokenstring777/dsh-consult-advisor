@@ -23,6 +23,7 @@ import {
 } from './output-integrity.js'
 import { normalizeUsage } from './usage.js'
 import { estimateReservationTokens } from './budget.js'
+import { setBounded } from './bounded-map.js'
 
 function newTurnCounters() {
   return {
@@ -166,13 +167,33 @@ function textOf(blocks) {
  * @returns {object} 新状态。
  */
 function newSessionState(now) {
-  return {
-    events: [],
-    overflow: false,
+  // 轻量纯元数据子对象：sessionById 只持有它，不持有完整 state。
+  // state 上同名字段通过访问器桥接读写 meta，保证两边零分叉；
+  // meta 不反向引用 state / session / events / stuck，宿主释放 session 后即可整体 GC。
+  const meta = {
     turn: undefined,
     // 人工输入代次：每条**真人工**消息 +1。它是「任务版本」的一半——
     // 通道在读快照时记下它，之后任何一次复核都能发现「任务换了」。
     humanGeneration: 0,
+    // 策略切换 epoch：切换 strategy 时重置触发窗口，保留成功覆盖水位与预算消耗。
+    strategyEpoch: 0,
+    // 用户明确「不发」：同一任务内自动通道（巡检 / 收尾审阅）不再追问。
+    declined: { task: '', channel: '', reason: '' },
+    // 按 (人工请求代次, 材料/工作版本, 候选答版本, 阶段/协议, 可见范围) 记录的完整覆盖快照。
+    consultCoverage: null,
+    // 本轮分母计数（含零调用回合），在 turn/end 落盘后清零。
+    turnCounters: newTurnCounters(),
+    lastOutputDispatch: undefined,
+    // 本轮（按人工输入代次）是否曾咨询过顾问并收到返回：用于独立复核隔离口径（assisted_main）。
+    lastConsultHumanGeneration: -1,
+    // stuck-nudge-v2 事件状态机：事件只在提醒实际注入时创建；候选与重复求值不消耗预算。
+    stuckNudge: freshStuckNudgeState(),
+    // 宿主工具结果修剪可见性追踪（有界缓存，仅元数据/seq/字数，绝不存正文）。
+    hostVisibilityByCall: new Map(),
+  }
+  const state = {
+    events: [],
+    overflow: false,
     stepsSinceProactive: 0,
     proactiveReviews: 0,
     // 自上次人工输入以来已经发生过的主动巡检次数（proactive 早停兜底用）。
@@ -182,9 +203,7 @@ function newSessionState(now) {
     // 助手回复总数与上次巡检/人工输入时的活动水位（工具调用 + 助手回复），避免无增量空审。
     assistantMessageTotal: 0,
     lastProactiveActivity: 0,
-    // 策略切换 epoch：切换 strategy 时重置触发窗口，保留成功覆盖水位与预算消耗。
     lastStrategy: '',
-    strategyEpoch: 0,
     stuck: createSessionStuckTracker({ now }),
     // 交付前审阅用的工作计数（见 reviewWorkState）。
     workTotal: 0,
@@ -193,9 +212,6 @@ function newSessionState(now) {
     // 仅在顾问真正成功返回并解析后推进；失败/拒绝/超限绝不推进。
     lastConsultWork: 0,
     lastReviewWork: 0,
-    // 本轮（按人工输入代次）是否曾咨询过顾问并收到返回：用于独立复核隔离口径（assisted_main），
-    // 一旦本轮受过顾问影响，不因后续新增工具调用或改写回复而回退成未受影响。
-    lastConsultHumanGeneration: -1,
     // 显式产物变更计数（供收尾审阅二审重武装判定：纯只读查证不重触二审）。
     artifactMutationTotal: 0,
     lastReviewMutationTotal: 0,
@@ -205,28 +221,28 @@ function newSessionState(now) {
     // 本轮最近一条助手正文（用于判断「这一轮是不是只播报了进度」）及其短哈希（候选答版本）。
     turnReply: '',
     replyHash: '',
-    // 按 (人工请求代次, 材料/工作版本, 候选答版本, 阶段/协议, 可见范围) 记录的完整覆盖快照。
-    consultCoverage: null,
     reviewCoverage: null,
-    // stuck-nudge-v2 事件状态机：事件只在提醒实际注入时创建；候选与重复求值不消耗预算。
-    stuckNudge: freshStuckNudgeState(),
     // 实注 nudge 观测（旧接口保留）：仅在系统上下文实际返回非空提醒文本时置 active，避免靠 stuck 信号反推。
     nudgeState: { active: false },
     // 旧 budget 字段保留为只读兼容形状；新上限由 stuckNudge 事件状态统一执行。
     nudgeBudget: { total: 0, bySignature: {} },
-    // 本轮分母计数（含零调用回合），在 turn/end 落盘后清零。
-    turnCounters: newTurnCounters(),
     // 失败提示去重：同一任务、同一原因只第一次算「首次可见」，其余合并成计数。
     // `task` 是人工输入代次——用户换了任务，冷却自然清零。
     failureNotice: { task: '', kind: '', count: 0 },
-    // 用户明确「不发」：同一任务内自动通道（巡检 / 收尾审阅）不再追问。
-    declined: { task: '', channel: '', reason: '' },
-    // 宿主工具结果修剪可见性追踪（有界缓存，仅元数据/seq/字数，绝不存正文）。
     advisorCallIds: new Set(),
     shadowedSeqs: new Set(),
     shadowedRanges: [],
-    hostVisibilityByCall: new Map(),
+    meta,
   }
+  for (const key of Object.keys(meta)) {
+    Object.defineProperty(state, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => meta[key],
+      set: value => { meta[key] = value },
+    })
+  }
+  return state
 }
 
 /**
@@ -369,15 +385,18 @@ export function createRuntime(options = {}) {
   }
   // 按会话累计跨轮事件（Fallback 路径，当 sessionQuery 不可用时保证完整对话不断档）。
   const sessionLogs = new WeakMap()
-  // 按 sessionId 弱索引最新会话状态（供 recordAdvisorCall 更新回合分母与 /advisor status 展示处置态）。
+  // 轻量会话元数据索引（按 sessionId，上限 MAX_STATS_SESSIONS，最旧淘汰）：
+  // 只存 state.meta，不含 events / turnTools / lastAssistantReply / stuck / session 引用。
   const sessionById = new Map()
   const rememberSession = (sessionId, state) => {
     if (typeof sessionId !== 'string' || sessionId === '') return
+    const meta = state?.meta
+    if (meta === undefined) return
     if (!sessionById.has(sessionId) && sessionById.size >= MAX_STATS_SESSIONS) {
       const oldest = sessionById.keys().next().value
       if (oldest !== undefined) sessionById.delete(oldest)
     }
-    sessionById.set(sessionId, state)
+    sessionById.set(sessionId, meta)
   }
   // 按 sessionId 累计轻量顾问调用统计（仅元数据，不含任何正文）。
   const sessionStats = new Map()
@@ -536,6 +555,18 @@ export function createRuntime(options = {}) {
   // assistant/message 与 assistant/attempt 事件上）。按 sessionId 索引，
   // 因为统计接口是按 id 查询的。
   const mainFolders = new Map()
+  const MAX_MAIN_FOLDERS = 500
+  const emptyArchivedMainTotals = () => ({
+    mainCalls: 0,
+    mainBilledInputTokens: 0,
+    mainOutputTokens: 0,
+    mainCacheReadTokens: 0,
+    mainCacheWriteTokens: 0,
+    mainTotalTokens: 0,
+    hasMainUsage: false,
+  })
+  // 被淘汰会话的主模型用量归档：全局加总不丢本次运行累计，dispose 时清零。
+  let archivedMainTotals = emptyArchivedMainTotals()
   // 没有 sessionId 的事件归到匿名桶：它不与任何真实会话共用替换槽。
   const ANONYMOUS_MAIN_KEY = '\u0000anonymous'
   const mainUsageOfSessionId = (sessionId) => {
@@ -550,7 +581,7 @@ export function createRuntime(options = {}) {
    * @returns {object} 加总后的主模型用量快照。
    */
   const sumMainFolders = () => {
-    const total = new MainUsageFolder().snapshot()
+    const total = { ...archivedMainTotals }
     for (const folder of mainFolders.values()) {
       const part = folder.snapshot()
       for (const [key, value] of Object.entries(part)) {
@@ -732,6 +763,20 @@ export function createRuntime(options = {}) {
       const mainKey = sessionId ?? ANONYMOUS_MAIN_KEY
       let folder = mainFolders.get(mainKey)
       if (folder === undefined) {
+        if (mainFolders.size >= MAX_MAIN_FOLDERS) {
+          const oldestKey = mainFolders.keys().next().value
+          if (oldestKey !== undefined) {
+            const oldestFolder = mainFolders.get(oldestKey)
+            mainFolders.delete(oldestKey)
+            if (oldestFolder !== undefined) {
+              const part = oldestFolder.snapshot()
+              for (const key of Object.keys(archivedMainTotals)) {
+                if (key === 'hasMainUsage') archivedMainTotals.hasMainUsage = archivedMainTotals.hasMainUsage || part.hasMainUsage === true
+                else if (typeof part[key] === 'number' && Number.isFinite(part[key])) archivedMainTotals[key] += part[key]
+              }
+            }
+          }
+        }
         folder = new MainUsageFolder()
         mainFolders.set(mainKey, folder)
       }
@@ -1578,6 +1623,16 @@ export function createRuntime(options = {}) {
     },
 
     /**
+     * 诊断/自检用：返回 sessionById 中实际存储的轻量元数据对象（不含事件正文）。
+     * @param {string|undefined} sessionId 会话 id。
+     * @returns {object|undefined} 存储的轻量 meta。
+     */
+    sessionMetaEntryOf(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      return sessionById.get(sessionId)
+    },
+
+    /**
      * 读取该会话已完成的主动巡检次数。
      * @param {object} session 会话对象。
      * @returns {number} 次数。
@@ -1986,6 +2041,11 @@ export function createRuntime(options = {}) {
       return sessionUsageOf(sessionId)
     },
 
+    /** 当前驻留的主模型用量分桶数（诊断用，上限 500）。 */
+    mainFolderCount() {
+      return mainFolders.size
+    },
+
     /**
      * 读取本次进程运行以来的全局轻量顾问统计快照（仅元数据，不含正文）。
      * @returns {object} 全局统计快照。
@@ -2037,7 +2097,7 @@ export function createRuntime(options = {}) {
     },
 
     noteRequest(turnKey) {
-      runtime.requestedTurns.set(turnKey, runtime.requestCountOf(turnKey) + 1)
+      setBounded(runtime.requestedTurns, turnKey, runtime.requestCountOf(turnKey) + 1, 1000)
     },
 
     successCountOf(turnKey) {
@@ -2045,7 +2105,7 @@ export function createRuntime(options = {}) {
     },
 
     noteSuccess(turnKey) {
-      runtime.succeededTurns.set(turnKey, runtime.successCountOf(turnKey) + 1)
+      setBounded(runtime.succeededTurns, turnKey, runtime.successCountOf(turnKey) + 1, 1000)
     },
 
     promptCountOf(turnKey) {
@@ -2053,7 +2113,7 @@ export function createRuntime(options = {}) {
     },
 
     notePrompt(turnKey) {
-      runtime.promptedTurns.set(turnKey, runtime.promptCountOf(turnKey) + 1)
+      setBounded(runtime.promptedTurns, turnKey, runtime.promptCountOf(turnKey) + 1, 1000)
     },
 
     declinedCountOf(turnKey) {
@@ -2061,7 +2121,7 @@ export function createRuntime(options = {}) {
     },
 
     noteDeclined(turnKey) {
-      runtime.declinedTurns.set(turnKey, runtime.declinedCountOf(turnKey) + 1)
+      setBounded(runtime.declinedTurns, turnKey, runtime.declinedCountOf(turnKey) + 1, 1000)
     },
 
     beginAdvisorActivity,
@@ -2234,6 +2294,7 @@ export function createRuntime(options = {}) {
       advisorActivities.clear()
       pendingDeliveries.clear()
       mainFolders.clear()
+      archivedMainTotals = emptyArchivedMainTotals()
       runtime.requestedTurns.clear()
       runtime.succeededTurns.clear()
       runtime.promptedTurns.clear()

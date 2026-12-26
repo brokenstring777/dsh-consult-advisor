@@ -33,6 +33,7 @@ import {
   overrideFromProjectionState,
 } from './src/session-scope.js'
 import { armAudit, createAuditHook, createAuditObserver, createAuditPreStep } from './src/audit.js'
+import { addBounded, setBounded } from './src/bounded-map.js'
 import { applyDynamicChoiceFields, applyStaticChoiceFields, joinRoute, splitRoute } from './src/dsh-go/choice-fields.js'
 import { buildStatsText, createDshGoHost } from './src/dsh-go/host.js'
 import { readModelCatalog, readModelMetadata } from './src/dsh-go/model-catalog.js'
@@ -440,7 +441,7 @@ export function apply(ctx, rawConfig) {
   const markUncertainAudit = (sessionId, turn, payload) => {
     if (payload !== null && typeof payload === 'object') uncertainAuditPayloads.add(payload)
     if (typeof sessionId === 'string' && sessionId !== '' && turn !== undefined && turn !== null) {
-      uncertainAuditTurns.set(sessionId, String(turn))
+      setBounded(uncertainAuditTurns, sessionId, String(turn), 500)
     }
   }
   const isUncertainAudit = (sessionId, turn, payload) => {
@@ -631,7 +632,7 @@ export function apply(ctx, rawConfig) {
         // 只有本对话在升级后的显式重新开启（enabled:true，由 /advisor on 或胶囊触发，
         // 响应带持久化迁移标记）才受信任；/advisor none|off 关闭会撤销本进程信任，
         // 旧投影的 enabled=true 仍会在每次 hydrate 被拦截。
-        if (patch?.enabled === true) explicitlyEnabledSessions.add(sessionId)
+        if (patch?.enabled === true) addBounded(explicitlyEnabledSessions, sessionId, 500)
         else if (Object.hasOwn(patch ?? {}, 'enabled')) explicitlyEnabledSessions.delete(sessionId)
         commandWriteInFlight.add(sessionId)
         try {
@@ -1024,6 +1025,7 @@ export function apply(ctx, rawConfig) {
     safeDispose('finalReview', disposeFinalReview)
     safeDispose('command', disposeCommand)
     safeDispose('promptLifecycle', () => promptLifecycle.dispose())
+    explicitlyEnabledSessions.clear()
     uncertainAuditTurns.clear()
     uncertainAuditPayloads = new WeakSet()
     safeDispose('probeRoute', disposeProbeRoute)
