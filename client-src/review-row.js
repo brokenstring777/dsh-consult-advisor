@@ -331,10 +331,74 @@ function countAdvisorReviewFailures(snapshot, turnNumber) {
   return failed
 }
 
+/**
+ * 把失败类别机器码翻成当前语言的人话短标签。
+ * 命中 8 个已知 FAILURE_KIND 时返回词典标签；未知/未来新增的枚举原样返回，
+ * 保证新类别不会从界面上消失（排查仍可看 data 属性与 title）。
+ * @param {object} lang 当前语言词典。
+ * @param {unknown} failureKind 失败类别机器码。
+ * @returns {unknown} 人话标签或原机器码。
+ */
+function formatFailureKindLabel(lang, failureKind) {
+  if (typeof failureKind !== 'string' || failureKind === '') return failureKind
+  if (lang === null || typeof lang !== 'object') return failureKind
+  switch (failureKind) {
+    case 'rate_limited': return lang.failureKindRateLimited || failureKind
+    case 'server_error': return lang.failureKindServerError || failureKind
+    case 'timeout': return lang.failureKindTimeout || failureKind
+    case 'route_unavailable': return lang.failureKindRouteUnavailable || failureKind
+    case 'unparsable_output': return lang.failureKindUnparsableOutput || failureKind
+    case 'truncated_output': return lang.failureKindTruncatedOutput || failureKind
+    case 'cancelled': return lang.failureKindCancelled || failureKind
+    case 'unknown': return lang.failureKindUnknown || failureKind
+    default: return failureKind
+  }
+}
+
 function createAdvisorReviewComponents(deps) {
   var h = deps.h
   var useState = deps.useState
   var useLang = deps.useLang
+  var useEffect = typeof deps.useEffect === 'function' ? deps.useEffect : function () {}
+  var useRef = typeof deps.useRef === 'function'
+    ? deps.useRef
+    : function (initial) { return useState({ current: initial })[0] }
+  var executeAdvisorCommand = typeof deps.executeAdvisorCommand === 'function' ? deps.executeAdvisorCommand : null
+  var canExecuteCommand = typeof deps.canExecuteCommand === 'function'
+    ? deps.canExecuteCommand
+    : function () { return executeAdvisorCommand !== null }
+  var getSessionEffortContext = typeof deps.getSessionEffortContext === 'function'
+    ? deps.getSessionEffortContext
+    : function () { return { effort: '', declaredEfforts: [] } }
+  var openCapsuleModelPicker = typeof deps.openCapsuleModelPicker === 'function'
+    ? deps.openCapsuleModelPicker
+    : function () { return false }
+  var hasCapsuleController = typeof deps.hasCapsuleController === 'function'
+    ? deps.hasCapsuleController
+    : function () { return false }
+  var postProbeFn = typeof deps.postProbe === 'function' ? deps.postProbe : postProbe
+
+  // 恢复动作的失败类别集合（严格按产品规格，不在集合内的类别不出按钮）。
+  var LOWER_EFFORT_FAILED_KINDS = {
+    truncated_output: true,
+    timeout: true,
+    unparsable_output: true,
+  }
+  var PROBE_FAILED_KINDS = {
+    route_unavailable: true,
+    server_error: true,
+    rate_limited: true,
+    timeout: true,
+    unknown: true,
+  }
+  var PICK_MODEL_FAILED_KINDS = {
+    route_unavailable: true,
+    rate_limited: true,
+    server_error: true,
+    truncated_output: true,
+    timeout: true,
+    unknown: true,
+  }
 
   function renderReviewIcon(size) {
     var px = size || 13
@@ -374,6 +438,36 @@ function createAdvisorReviewComponents(deps) {
     var noticeState = useState('')
     var notice = noticeState[0]
     var setNotice = noticeState[1]
+    var recoveryNoticeState = useState(null)
+    var recoveryNotice = recoveryNoticeState[0]
+    var setRecoveryNotice = recoveryNoticeState[1]
+    var probeBusyState = useState(false)
+    var probeBusy = probeBusyState[0]
+    var setProbeBusy = probeBusyState[1]
+    var lowerBusyState = useState(false)
+    var lowerBusy = lowerBusyState[0]
+    var setLowerBusy = lowerBusyState[1]
+    var aliveRef = useRef(true)
+    var probeSeqRef = useRef(0)
+    var lowerSeqRef = useRef(0)
+    var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+    // 卸载后忽略在途回包：aliveRef 置 false 并作废序号，避免对已卸载组件 setState。
+    useEffect(function () {
+      aliveRef.current = true
+      return function () {
+        aliveRef.current = false
+        probeSeqRef.current += 1
+        lowerSeqRef.current += 1
+      }
+    }, [])
+    // 切会话时复位恢复反馈并作废旧会话的在途回包。
+    useEffect(function () {
+      probeSeqRef.current += 1
+      lowerSeqRef.current += 1
+      setProbeBusy(false)
+      setLowerBusy(false)
+      setRecoveryNotice(null)
+    }, [sessionId])
     var lang = useLang()
     var data = props && props.node && props.node.data ? props.node.data : null
     if (!data) return null
@@ -416,7 +510,19 @@ function createAdvisorReviewComponents(deps) {
     // 不能让用户点一个注定挂不上的动作。
     var decisionId = typeof data.decisionId === 'string' ? data.decisionId : ''
     var inputActions = props && props.inputActions ? props.inputActions : null
-    var sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : ''
+    var effortContext = sessionId !== '' ? getSessionEffortContext(sessionId) : null
+    var currentEffort = effortContext && typeof effortContext.effort === 'string' ? effortContext.effort : ''
+    var declaredEfforts = effortContext && Array.isArray(effortContext.declaredEfforts) ? effortContext.declaredEfforts : []
+    var lowerTarget = sessionId !== '' ? nextLowerReasoningEffort(currentEffort, declaredEfforts) : ''
+    var partialTruncated = partial && (bodyText.indexOf('output_truncated') !== -1 || bodyText.indexOf('max_tokens') !== -1)
+    var canLowerEffort = sessionId !== '' && canExecuteCommand()
+      && ((failed && LOWER_EFFORT_FAILED_KINDS[failureKind] === true) || partialTruncated)
+      && lowerTarget !== ''
+    var canProbe = failed && sessionId !== '' && PROBE_FAILED_KINDS[failureKind] === true
+    var canPickModel = failed && sessionId !== '' && PICK_MODEL_FAILED_KINDS[failureKind] === true && hasCapsuleController(sessionId)
+    var showLowerEffort = open && canLowerEffort && typeof executeAdvisorCommand === 'function'
+    var showProbe = open && canProbe
+    var showPickModel = open && canPickModel
 
     /**
      * 「忽略」：把「用户明说不采纳这条建议」写回决策日志。
@@ -457,6 +563,83 @@ function createAdvisorReviewComponents(deps) {
       }
       var inserted = inputActions.insertQuote(bodyText)
       setNotice(inserted === true ? 'quoted' : 'failed')
+    }
+
+    /**
+     * 恢复动作①「降低思考深度」：只下发会话级推理强度命令。
+     * 不自动重试审阅，也不向输入框或对话发送任何消息。
+     */
+    function onLowerEffort() {
+      if (lowerBusy || lowerTarget === '' || sessionId === '' || executeAdvisorCommand === null) return
+      if (!canExecuteCommand()) return
+      var seq = lowerSeqRef.current + 1
+      lowerSeqRef.current = seq
+      setLowerBusy(true)
+      setRecoveryNotice({ tone: 'pending', text: lang.reviewActionPending })
+      var pending
+      try {
+        pending = executeAdvisorCommand(sessionId, '/advisor session reasoningEffort ' + lowerTarget)
+      } catch (_error) {
+        pending = Promise.resolve({ ok: false, reason: 'command_failed' })
+      }
+      Promise.resolve(pending).then(function (result) {
+        if (!aliveRef.current || lowerSeqRef.current !== seq) return
+        setLowerBusy(false)
+        if (result && result.ok === true) {
+          setRecoveryNotice({ tone: 'ok', text: lang.recoveryLowerEffortDone.replace('{level}', lowerTarget) })
+        } else {
+          setRecoveryNotice({ tone: 'error', text: lang.commandFailed })
+        }
+      }, function () {
+        if (!aliveRef.current || lowerSeqRef.current !== seq) return
+        setLowerBusy(false)
+        setRecoveryNotice({ tone: 'error', text: lang.commandFailed })
+      })
+    }
+
+    /**
+     * 恢复动作②「测试连通」：只带 sessionId 调测活端点。
+     * 加载中禁用防连点；卸载或重开后作废旧回包。
+     */
+    function onProbe() {
+      if (probeBusy || sessionId === '') return
+      var seq = probeSeqRef.current + 1
+      probeSeqRef.current = seq
+      setProbeBusy(true)
+      setRecoveryNotice({ tone: 'pending', text: lang.probeTesting })
+      var request
+      try {
+        request = postProbeFn({ sessionId: sessionId })
+      } catch (_error) {
+        request = Promise.resolve({ ok: false, status: 'unavailable', reason: 'probe_request_failed' })
+      }
+      Promise.resolve(request).then(function (res) {
+        if (!aliveRef.current || probeSeqRef.current !== seq) return
+        setProbeBusy(false)
+        if (res && res.status === 'ok' && res.ok !== false) {
+          setRecoveryNotice({ tone: 'ok', text: lang.probeOk.replace('{ms}', formatDurationMs(res.durationMs)) })
+        } else {
+          setRecoveryNotice({ tone: 'error', text: formatProbeFailureText(lang, res && typeof res === 'object' ? res : {}) })
+        }
+      }, function () {
+        if (!aliveRef.current || probeSeqRef.current !== seq) return
+        setProbeBusy(false)
+        setRecoveryNotice({ tone: 'error', text: formatProbeFailureText(lang, { ok: false, status: 'unavailable', reason: 'probe_request_failed' }) })
+      })
+    }
+
+    /**
+     * 恢复动作③「切换顾问模型」：直接打开同会话胶囊的选模型面板。
+     */
+    function onPickModel() {
+      if (sessionId === '') return
+      var opened = false
+      try {
+        opened = openCapsuleModelPicker(sessionId) === true
+      } catch (_error) {
+        opened = false
+      }
+      if (!opened) setRecoveryNotice({ tone: 'error', text: lang.reviewActionFailed })
     }
 
     var noticeText = notice === 'pending' ? lang.reviewActionPending
@@ -502,7 +685,7 @@ function createAdvisorReviewComponents(deps) {
       className: 'ca-reviewFailureKind',
       'data-advisor-review-failure-kind': failureKind,
       title: failureKind,
-    }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
+    }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + formatFailureKindLabel(lang, failureKind)) : null,
     !open && preview ? h('span', { className: 'ca-reviewSep', 'aria-hidden': 'true' }) : null,
     !open && preview ? h('span', { className: 'ca-reviewPreview' }, preview) : null,
     renderChevron(open)),
@@ -529,7 +712,41 @@ function createAdvisorReviewComponents(deps) {
     noticeText ? h('span', {
       className: 'ca-reviewActionNotice',
       'data-advisor-review-notice': notice,
-    }, noticeText) : null) : null)
+    }, noticeText) : null) : null,
+    (showLowerEffort || showProbe || showPickModel) ? h('div', {
+      className: 'ca-reviewActions',
+      'data-advisor-recovery-actions': 'true',
+    },
+    showLowerEffort ? h('button', {
+      type: 'button',
+      className: 'ca-reviewActionBtn',
+      'data-advisor-recovery-action': 'lower-effort',
+      disabled: lowerBusy,
+      onClick: onLowerEffort,
+    }, lang.recoveryLowerEffort.replace('{level}', lowerTarget)) : null,
+    showProbe ? h('button', {
+      type: 'button',
+      className: 'ca-reviewActionBtn',
+      'data-advisor-recovery-action': 'probe',
+      disabled: probeBusy,
+      'aria-busy': probeBusy ? 'true' : 'false',
+      onClick: onProbe,
+    }, lang.probeAction) : null,
+    showPickModel ? h('button', {
+      type: 'button',
+      className: 'ca-reviewActionBtn',
+      'data-advisor-recovery-action': 'pick-model',
+      onClick: onPickModel,
+    }, lang.recoveryPickModel) : null,
+    recoveryNotice ? h('span', {
+      className: recoveryNotice.tone === 'ok'
+        ? 'ca-recoveryNotice ca-recoveryOk'
+        : (recoveryNotice.tone === 'error'
+          ? 'ca-recoveryNotice ca-recoveryErr'
+          : 'ca-recoveryNotice ca-recoveryPending'),
+      role: recoveryNotice.tone === 'error' ? 'alert' : 'status',
+      'data-advisor-recovery-notice': recoveryNotice.tone,
+    }, recoveryNotice.text) : null) : null)
   }
 
   function AdvisorRevisionTail(props) {
@@ -623,7 +840,7 @@ function createAdvisorReviewComponents(deps) {
       className: 'ca-reviewFailureKind',
       'data-advisor-review-failure-kind': failureKind,
       title: failureKind,
-    }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + failureKind) : null,
+    }, lang.reviewRowFailureKind + lang.reviewRowFailureSep + formatFailureKindLabel(lang, failureKind)) : null,
     parts.length > 1 ? h('span', { className: 'ca-revisionCount' }, '×' + parts.length) : null,
     failuresChip ? h('span', { className: 'ca-revisionFailures' }, failuresChip) : null,
     adviceText ? h('button', {

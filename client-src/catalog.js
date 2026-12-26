@@ -57,6 +57,35 @@ function formatElapsedSec(ms) {
 }
 
 /**
+ * 把测活失败结果翻译成一句用户能看懂的话。
+ * 胶囊与审阅行恢复动作共用同一份映射，避免两处文案漂移。
+ * @param {object} t 当前语言的词典。
+ * @param {unknown} res 测活结果。
+ * @returns {string} 失败提示。
+ */
+function formatProbeFailureText(t, res) {
+  var r = res !== null && typeof res === 'object' ? res : {}
+  var status = typeof r.status === 'string' ? r.status : ''
+  var reason = typeof r.reason === 'string' ? r.reason : ''
+  var code = typeof r.code === 'string' ? r.code : ''
+  var httpStatus = r.httpStatus
+  if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
+  if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
+    return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
+      ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
+      : t.probeErrRateLimited
+  }
+  if (httpStatus === 401 || httpStatus === 403 || reason === 'route_not_allowed' || reason === 'untrusted_request') {
+    return t.probeErrAuth
+  }
+  if (status === 'timeout' || reason === 'probe_timeout') return t.probeErrTimeout
+  if (reason === 'empty_output_after_reasoning' || reason === 'empty_probe_output') return t.probeErrEmpty
+  if (status === 'no_endpoint') return t.probeErrNoEndpoint
+  var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
+  return t.probeErrGeneric.replace('{detail}', detail)
+}
+
+/**
  * 归一化预算上限：0 表示不限；非法值退回 0（不限）。
  * @param {unknown} raw 原始值。
  * @returns {number} 上限。
@@ -357,4 +386,89 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
     out.push({ id: currentId, name: currentId })
   }
   return out
+}
+
+// 推理强度合法档位（从高到低）。与 src/config.js 的 REASONING_EFFORT_LEVELS 保持同一口径。
+var REASONING_EFFORT_DESCENT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'off']
+// 模型未声明具体档位时的默认降档阶梯。
+var REASONING_EFFORT_DEFAULT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low']
+
+/**
+ * 归一化模型声明的推理强度列表：去空白、转小写、过滤非法档位并去重。
+ * @param {unknown} declaredEfforts 模型声明的档位（字符串或 `{ id }` 对象）。
+ * @returns {string[]} 合法档位 id 数组。
+ */
+function normalizeDeclaredReasoningEfforts(declaredEfforts) {
+  if (!Array.isArray(declaredEfforts)) return []
+  var out = []
+  for (var i = 0; i < declaredEfforts.length; i += 1) {
+    var raw = declaredEfforts[i]
+    var text = typeof raw === 'string'
+      ? raw
+      : (raw !== null && typeof raw === 'object' && typeof raw.id === 'string' ? raw.id : '')
+    var id = text.trim().toLowerCase()
+    if (id === '' || REASONING_EFFORT_DESCENT_LADDER.indexOf(id) === -1) continue
+    if (out.indexOf(id) !== -1) continue
+    out.push(id)
+  }
+  return out
+}
+
+/**
+ * 取某个模型在当前目录条目里声明的合法推理强度 id。
+ * 仅认模型显式声明的列表（`reasoning.efforts`）；没有声明就返回空数组，
+ * 由 `nextLowerReasoningEffort` 决定默认降档策略。
+ * @param {object[]} models 扁平化后的模型目录。
+ * @param {string} provider 提供方 id。
+ * @param {string} model 模型 id。
+ * @returns {string[]} 合法档位 id 数组。
+ */
+function declaredReasoningEffortsFor(models, provider, model) {
+  var wantProvider = String(provider).toLowerCase()
+  var selectedItem = null
+  for (var i = 0; i < models.length; i += 1) {
+    if (models[i].provider.toLowerCase() === wantProvider && models[i].id === model) {
+      selectedItem = models[i]
+      break
+    }
+  }
+  var reasoning = selectedItem !== null ? selectedItem.reasoning : undefined
+  if (reasoning === null || typeof reasoning !== 'object' || !Array.isArray(reasoning.efforts)) return []
+  return normalizeDeclaredReasoningEfforts(reasoning.efforts)
+}
+
+/**
+ * 计算「再降一档」推理强度的目标档位。
+ *
+ * - 当前为空（默认档）：优先 `low`，其次 `medium`，否则空串；
+ * - 当前非空：在目标列表里找严格低于当前档位的最近一档；
+ * - 模型未声明具体列表时回退默认阶梯，且 `max` / `xhigh` 直接步降到 `high`。
+ *
+ * @param {unknown} currentEffort 当前推理强度（空串表示默认档）。
+ * @param {unknown} declaredEfforts 模型声明的档位列表。
+ * @returns {string} 目标档位 id；无可降档位时为空串。
+ */
+function nextLowerReasoningEffort(currentEffort, declaredEfforts) {
+  var declared = normalizeDeclaredReasoningEfforts(declaredEfforts)
+  var hasDeclared = declared.length > 0
+  var target = hasDeclared ? declared : REASONING_EFFORT_DEFAULT_LADDER
+  var current = typeof currentEffort === 'string' ? currentEffort.trim().toLowerCase() : ''
+  if (current === '') {
+    if (target.indexOf('low') !== -1) return 'low'
+    if (target.indexOf('medium') !== -1) return 'medium'
+    return ''
+  }
+  var currentIndex = REASONING_EFFORT_DESCENT_LADDER.indexOf(current)
+  if (currentIndex === -1) return ''
+  if (!hasDeclared && (current === 'max' || current === 'xhigh')) return 'high'
+  var best = ''
+  var bestIndex = REASONING_EFFORT_DESCENT_LADDER.length + 1
+  for (var i = 0; i < target.length; i += 1) {
+    var index = REASONING_EFFORT_DESCENT_LADDER.indexOf(target[i])
+    if (index > currentIndex && index < bestIndex) {
+      best = target[i]
+      bestIndex = index
+    }
+  }
+  return best
 }

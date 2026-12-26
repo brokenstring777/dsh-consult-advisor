@@ -92,9 +92,13 @@ test('客户端：失败提示单列成「顾问本轮未给出意见」，禁�
   let tree = harness.render(nodeReg.component, { node })
   const collapsed = collectText(tree).join(' ')
   assert.ok(collapsed.includes('顾问本轮未给出意见'), `折叠行标题应说明没给出意见：${collapsed}`)
-  assert.ok(collapsed.includes('server_error'), '应显示失败类别')
+  assert.ok(collapsed.includes('上游服务异常'), `应显示失败类别的人话标签：${collapsed}`)
   assert.ok(!collapsed.includes('顾问审阅建议'), '失败行不得沿用「顾问审阅建议」标题')
   assert.equal(tree.props['data-advisor-review-outcome'], 'failed')
+  const failedKindNode = findNodes(tree, n => n.props?.['data-advisor-review-failure-kind'] !== undefined)[0]
+  assert.ok(failedKindNode, '失败类别节点应存在')
+  assert.equal(failedKindNode.props['data-advisor-review-failure-kind'], 'server_error', 'data 属性仍保留原始机器码')
+  assert.equal(failedKindNode.props.title, 'server_error', 'title 仍保留原始机器码供悬浮查看')
 
   // 展开态：只有原因，没有任何动作按钮——没有建议可引用，也没有建议可忽略。
   findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-reviewRowBtn')[0].props.onClick()
@@ -120,7 +124,11 @@ test('客户端：失败提示单列成「顾问本轮未给出意见」，禁�
   assert.ok(tail)
   const tailText = collectText(tail).join(' ')
   assert.ok(tailText.includes('顾问本轮未给出意见'), `尾注应说明没给出意见：${tailText}`)
-  assert.ok(tailText.includes('server_error'))
+  assert.ok(tailText.includes('上游服务异常'), `尾注应显示人话标签：${tailText}`)
+  const tailKindNode = findNodes(tail, n => n.props?.['data-advisor-review-failure-kind'] !== undefined)[0]
+  assert.ok(tailKindNode, '尾注失败类别节点应存在')
+  assert.equal(tailKindNode.props['data-advisor-review-failure-kind'], 'server_error', '尾注 data 属性仍保留原始机器码')
+  assert.equal(tailKindNode.props.title, 'server_error', '尾注 title 仍保留原始机器码')
   assert.ok(!tailText.includes('已附顾问审阅意见'), '失败不得被显示成已附意见')
   assert.ok(!tailText.includes('已按顾问意见修订'), '失败不得被显示成已按顾问意见修订')
   assert.ok(!tailText.includes('主模型已回应'), '失败行不谈主模型是否回应')
