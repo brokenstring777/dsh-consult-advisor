@@ -137,6 +137,57 @@ export const AUDIT_CAPACITY = Object.freeze({
 })
 
 /**
+ * 独立复核终态原因码到简短自然中文的映射。
+ *
+ * 覆盖 `src/decision-log.js` 的 `AUDIT_TERMINALS`（29 项）与兼容别名
+ * `failed` / `dispatch_failed`（共 31 项）。文案本身不含括号，便于外层统一包裹。
+ */
+export const AUDIT_TERMINAL_LABELS = Object.freeze({
+  registered: '已登记',
+  delivered: '已送达',
+  resolved: '已处理完毕',
+  unresolved: '仍有未决项',
+  revoked: '已撤销',
+  expired: '标记已过期，未发送',
+  interrupted: '已被中断，未发送',
+  cancelled: '已取消',
+  superseded: '已被新消息取代',
+  timeout: '等待超时，未完成',
+  confirmation_timeout: '确认超时，未发送',
+  declined: '已选择不发送',
+  not_confirmed: '未获确认，未发送',
+  blocked_content: '内容被拦截，未发送',
+  invalid_output: '顾问输出格式无效',
+  insufficient_evidence: '证据不足，未下结论',
+  unstructured_output: '顾问输出未按格式返回',
+  handoff_failed: '建议未能交回主模型',
+  advisor_failed: '顾问调用失败',
+  advisor_disabled: '顾问未开启，未执行',
+  policy_off: '策略关闭，未执行',
+  route_missing: '未配置顾问模型，未执行',
+  route_blocked: '顾问路由受限，未执行',
+  family_unverified: '无法核验跨谱系，未执行',
+  budget_exhausted: '预算已用尽，未执行',
+  busy: '已有任务在执行中，未执行',
+  no_evidence: '无可复核的证据，未执行',
+  not_applicable: '与主模型相同，未执行',
+  out_of_scope: '不在复核范围内，未执行',
+  failed: '执行失败',
+  dispatch_failed: '派发失败',
+})
+
+/**
+ * 将独立复核终态码格式化为纯中文短语（不拼接英文 raw code、不带括号）。
+ * @param {unknown} terminal 终态原因码。
+ * @returns {string} 中文终态文案；空值返回「原因未知」，未知码返回「原因未归类」。
+ */
+export function formatAuditTerminalLabel(terminal) {
+  if (typeof terminal !== 'string' || terminal.trim() === '') return '原因未知'
+  if (Object.prototype.hasOwnProperty.call(AUDIT_TERMINAL_LABELS, terminal)) return AUDIT_TERMINAL_LABELS[terminal]
+  return '原因未归类'
+}
+
+/**
  * A1 盲答的阶段尾注（只放转录之后的尾注，不进 system prompt）。
  *
  * 独立给出首选判断及最强竞争解释、支持和反对证据、不可漏风险、关键缺口、

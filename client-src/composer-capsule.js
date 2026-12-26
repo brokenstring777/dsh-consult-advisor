@@ -456,7 +456,7 @@ function createAdvisorCapsule(deps) {
         var fallbackW = pane === 'model' ? 300 : 248
         var pw = popRef.current && typeof popRef.current.offsetWidth === 'number' && popRef.current.offsetWidth > 0 ? popRef.current.offsetWidth : fallbackW
         var ph = popRef.current && typeof popRef.current.offsetHeight === 'number' && popRef.current.offsetHeight > 0 ? popRef.current.offsetHeight : 160
-        var x = rect.left
+        var x = rect.right - pw
         var y = rect.top - 6 - ph
         if (y < margin && rect.bottom + 6 + ph <= window.innerHeight - margin) y = rect.bottom + 6
         x = Math.min(Math.max(x, margin), Math.max(margin, window.innerWidth - pw - margin))

@@ -39,6 +39,7 @@ import {
   AUDIT_PROTOCOL,
   AUDIT_TEMPLATE_CHECKLISTS,
   buildAuditStageNote,
+  formatAuditTerminalLabel,
   normalizeAuditTemplate,
   parseAuditOpinion,
   parseMainDisposition,
@@ -376,23 +377,6 @@ export function armAudit(deps) {
     if (normalized === undefined) return '通用'
     return { general: '通用', security: '安全', architecture: '架构', release: '发布' }[normalized] ?? normalized
   }
-  const terminalLabel = terminal => {
-    const map = {
-      delivered: '已送达',
-      superseded: '已被新消息取代',
-      confirmation_timeout: '确认超时，未发送',
-      not_confirmed: '未获确认，未发送',
-      blocked_content: '内容被拦截，未发送',
-      cancelled: '已取消',
-      revoked: '已撤销',
-      failed: '执行失败',
-      dispatch_failed: '派发失败',
-      policy_off: '策略关闭，未执行',
-      resolved: '已处理完毕',
-    }
-    if (typeof terminal !== 'string' || terminal === '') return '已结束'
-    return map[terminal] ?? `已结束（${terminal}）`
-  }
   if (typeof sessionId !== 'string' || sessionId === '') {
     return { kind: 'error', text: '当前没有可用的对话会话，无法标记独立复核。' }
   }
@@ -425,7 +409,7 @@ export function armAudit(deps) {
         text: `独立复核：已送达（${label}），待主模型逐条回应（已处理 ${riskCount - unresolved}/${riskCount}）。`,
       }
     }
-    return { kind: 'success', text: `独立复核：已结束（${terminalLabel(status.terminal)}）。` }
+    return { kind: 'success', text: `独立复核：已结束（${formatAuditTerminalLabel(status.terminal)}）。` }
   }
 
   if (mode === 'revoke') {

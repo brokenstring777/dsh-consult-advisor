@@ -18,7 +18,7 @@
  * 所有写操作只写当前对话覆盖；全局配置不再作为默认顾问或硬刹车。
  */
 
-import { normalizeAuditTemplate } from './audit-protocol.js'
+import { formatAuditTerminalLabel, normalizeAuditTemplate } from './audit-protocol.js'
 import {
   resolveEffectiveMaxOutputTokensWithMeta,
   resolveEffectiveReasoningEffort,
@@ -297,24 +297,6 @@ function auditTemplateLabel(template) {
   return normalized === undefined ? '通用' : (AUDIT_TEMPLATE_LABELS[normalized] ?? normalized)
 }
 
-function auditTerminalLabel(terminal) {
-  const map = {
-    delivered: '已送达',
-    superseded: '已被新消息取代',
-    confirmation_timeout: '确认超时，未发送',
-    not_confirmed: '未获确认，未发送',
-    blocked_content: '内容被拦截，未发送',
-    cancelled: '已取消',
-    revoked: '已撤销',
-    failed: '执行失败',
-    dispatch_failed: '派发失败',
-    policy_off: '策略关闭，未执行',
-    resolved: '已处理完毕',
-  }
-  if (typeof terminal !== 'string' || terminal === '') return '已结束'
-  return map[terminal] ?? `已结束（${terminal}）`
-}
-
 function compactAuditLine(audit) {
   const state = audit && typeof audit.state === 'string' ? audit.state : 'none'
   const label = auditTemplateLabel(audit?.template)
@@ -329,7 +311,7 @@ function compactAuditLine(audit) {
   if (state === 'expired') return '标记已过期，未发送任何内容'
   if (state === 'closed') {
     const unresolved = Number.isFinite(audit?.unresolved) && audit.unresolved > 0 ? `（未决 ${audit.unresolved} 项）` : ''
-    return `${auditTerminalLabel(audit?.terminal)}${unresolved}`
+    return `${formatAuditTerminalLabel(audit?.terminal)}${unresolved}`
   }
   return '无待处理的标记'
 }
