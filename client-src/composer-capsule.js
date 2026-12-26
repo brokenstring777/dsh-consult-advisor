@@ -188,7 +188,7 @@ function createAdvisorCapsule(deps) {
     var probeStateHook = useState({ status: 'idle' })
     var probeState = probeStateHook[0]
     var setProbeState = probeStateHook[1]
-    var statsStateHook = useState({ sessionId: '', session: null, global: null, audit: null, modelEfforts: null })
+    var statsStateHook = useState({ sessionId: '', session: null, global: null, audit: null, modelEfforts: null, modelEffortsRoute: '' })
     var statsState = statsStateHook[0]
     var setStatsState = statsStateHook[1]
     var auditNoticeState = useState('')
@@ -210,7 +210,7 @@ function createAdvisorCapsule(deps) {
     var controllerActionsRef = useRef(null)
     var latestEffortContextRef = useRef({ effort: '', declaredEfforts: [] })
     var models = flattenCatalog(catalog.groups)
-    var currentModelEfforts = statsState && statsState.sessionId === sessionId && Array.isArray(statsState.modelEfforts) ? statsState.modelEfforts : null
+    var currentModelEfforts = statsState && statsState.sessionId === sessionId && statsState.modelEffortsRoute === routeKey && Array.isArray(statsState.modelEfforts) ? statsState.modelEfforts : null
     var declaredEfforts = hasModel ? declaredReasoningEffortsFor(models, provider, model) : []
     if (declaredEfforts.length === 0 && currentModelEfforts !== null) {
       declaredEfforts = normalizeDeclaredReasoningEfforts(currentModelEfforts)
@@ -295,7 +295,7 @@ function createAdvisorCapsule(deps) {
       livePollMetaRef.current = { sessionId: sessionId, unsupported: false, rateLimited: false }
       setStatsState(function (prev) {
         if (!prev || prev.sessionId === sessionId) return prev
-        return { sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null }
+        return { sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null, modelEffortsRoute: '' }
       })
     }, [sessionId])
 
@@ -303,6 +303,11 @@ function createAdvisorCapsule(deps) {
     // 有在途请求 1.5s；无在途且已开启 3s；只打开未开启且无在途时只拉一次。
     useEffect(function () {
       if (isSubagent || sessionId === '') return
+      // 同会话切换模型/路由时立即清掉旧路由的 modelEfforts，避免新路由沿用旧模型档位。
+      setStatsState(function (prev) {
+        if (!prev || prev.sessionId !== sessionId || prev.modelEffortsRoute === routeKey || prev.modelEfforts === null) return prev
+        return Object.assign({}, prev, { modelEfforts: null, modelEffortsRoute: '' })
+      })
       var wantsLive = open === true || (enabled === true && !sameModelConflict)
       if (!wantsLive) {
         setStatsState(function (prev) {
@@ -314,6 +319,7 @@ function createAdvisorCapsule(deps) {
             global: prev.global,
             audit: prev.audit !== undefined ? prev.audit : null,
             modelEfforts: prev.modelEfforts !== undefined ? prev.modelEfforts : null,
+            modelEffortsRoute: prev.modelEffortsRoute !== undefined ? prev.modelEffortsRoute : '',
           }
         })
         return
@@ -364,7 +370,7 @@ function createAdvisorCapsule(deps) {
             var nextGlobal = result.global !== null && typeof result.global === 'object' ? result.global : null
             var nextAudit = result.audit !== null && typeof result.audit === 'object' ? result.audit : null
             var nextModelEfforts = Array.isArray(result.modelEfforts) ? result.modelEfforts : null
-            setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal, audit: nextAudit, modelEfforts: nextModelEfforts })
+            setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal, audit: nextAudit, modelEfforts: nextModelEfforts, modelEffortsRoute: routeKey })
             if (meta.unsupported || isHidden()) return
             var activeCount = nextSession && Array.isArray(nextSession.activeRequests) ? nextSession.activeRequests.length : 0
             var delay = activeCount > 0 ? 1500 : (enabled === true ? 3000 : 0)
@@ -378,13 +384,13 @@ function createAdvisorCapsule(deps) {
           }
           meta.unsupported = true
           clearTimer()
-          setStatsState({ sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null })
+          setStatsState({ sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null, modelEffortsRoute: '' })
         }, function () {
           inFlight = false
           if (!alive || meta.sessionId !== sessionId) return
           meta.unsupported = true
           clearTimer()
-          setStatsState({ sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null })
+          setStatsState({ sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null, modelEffortsRoute: '' })
         })
       }
       var onVisibilityChange = function () {
@@ -409,7 +415,7 @@ function createAdvisorCapsule(deps) {
           doc.removeEventListener('visibilitychange', onVisibilityChange)
         }
       }
-    }, [sessionId, isSubagent, open, enabled, sameModelConflict, statsRefreshKey])
+    }, [sessionId, routeKey, isSubagent, open, enabled, sameModelConflict, statsRefreshKey])
 
     useEffect(function () {
       if (!open || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return
@@ -700,6 +706,7 @@ function createAdvisorCapsule(deps) {
           global: base && base.global ? base.global : null,
           audit: nextAudit,
           modelEfforts: base && Array.isArray(base.modelEfforts) ? base.modelEfforts : null,
+          modelEffortsRoute: base && typeof base.modelEffortsRoute === 'string' ? base.modelEffortsRoute : '',
         }
       })
       setStatsRefreshKey(function (n) { return n + 1 })

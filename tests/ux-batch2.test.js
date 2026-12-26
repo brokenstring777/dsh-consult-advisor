@@ -145,7 +145,7 @@ function createClientSetup(options = {}) {
       const payload = typeof options.statsPayload === 'function'
         ? options.statsPayload(href)
         : (options.statsPayload || { ok: true, session: { totalCalls: 0, activeRequests: [] }, global: { totalCalls: 0 } })
-      return jsonResponse(payload)
+      return Promise.resolve(payload).then(jsonResponse)
     }
     if (href.includes('/plugins/consult-advisor/test')) {
       calls.probe.push(href)
@@ -173,6 +173,7 @@ function createClientSetup(options = {}) {
   const commandsNamespace = {
     async execute(sessionId, line) {
       calls.commands.push({ sessionId, line })
+      if (typeof options.executeImpl === 'function') options.executeImpl(sessionId, line)
       return { ok: true, value: {} }
     },
   }
@@ -651,5 +652,75 @@ test('index.js 端到端：/stats readModelEfforts 走缓存 readModelInfo + 合
     assert.equal(resolveCalls, 2, 'llm/adapters-updated 后缓存清空并重新解析')
   } finally {
     disposePlugin()
+  }
+})
+
+test('同会话换模清除旧 modelEfforts 并立即重拉：模型 A → 模型 B 档位不串用', async () => {
+  let resolveBStats
+  const bStatsPromise = new Promise(resolve => { resolveBStats = resolve })
+  let currentRouteForStats = 'A'
+  let projectionState = {
+    enabled: false,
+    provider: 'p',
+    model: 'm',
+    reasoningEffort: '',
+    strategy: 'breakthrough',
+    finalReview: false,
+  }
+  const setup = createClientSetup({
+    formSnapshot: { status: 'ready', writable: true, value: { ...BASE_FORM_VALUE, reasoningEffort: '' } },
+    catalogGroups: [{ id: 'p', name: 'Provider P', models: [{ id: 'm', name: 'Model M', reasoning: false }, { id: 'm2', name: 'Model M2', reasoning: false }] }],
+    statsPayload: () => (currentRouteForStats === 'A'
+      ? { ok: true, session: { totalCalls: 0, activeRequests: [] }, global: { totalCalls: 0 }, modelEfforts: ['medium', 'high'] }
+      : bStatsPromise),
+    executeImpl: (_sessionId, line) => {
+      if (line === '/advisor session model p/m2') {
+        currentRouteForStats = 'B'
+        projectionState = { ...projectionState, provider: 'p', model: 'm2' }
+      }
+    },
+  })
+  try {
+    const props = {
+      locked: false,
+      sessionId: 'sess-switch-model',
+      useSession: selector => selector({ subagent: null }),
+      useProjection: key => (key === 'consultAdvisorSession' ? projectionState : null),
+    }
+    let tree = await setup.mountCapsule('capsule', props)
+    clickTrigger(tree)
+    tree = await settleCapsule(setup, props)
+    tree = await settleCapsule(setup, props)
+    assert.equal(setup.calls.stats.length, 1, '打开胶囊先拉到模型 A 的 stats')
+
+    // 模型 A：目录未声明 reasoning，下拉展示 modelEfforts ['medium', 'high']
+    fieldButton(tree, 'reasoningEffort').props.onClick()
+    tree = await settleCapsule(setup, props)
+    assert.deepEqual(findNodes(tree, n => n.props?.['data-effort'] !== undefined).map(n => n.props['data-effort']), ['default', 'medium', 'high'])
+    actionButton(tree, 'back-home').props.onClick()
+    tree = await settleCapsule(setup, props)
+
+    // 切到模型 B（B 的 /stats 回包故意挂起，验证旧 A 档位已立即清掉并立刻发起新拉取）
+    fieldButton(tree, 'model').props.onClick()
+    tree = await settleCapsule(setup, props)
+    const modelBItem = findNodes(tree, n => n.type === 'button' && n.props?.className === 'ca-menuItem' && collectText(n).join('').includes('Model M2'))[0]
+    assert.ok(modelBItem)
+    modelBItem.props.onClick()
+    tree = await settleCapsule(setup, props)
+
+    assert.equal(setup.calls.stats.length, 2, '换模后立即重拉一次 /stats')
+    assert.equal(fieldButton(tree, 'reasoningEffort').props.disabled, true, 'B 回包到达前模型 A 旧档位已清除，不误用 medium/high')
+
+    resolveBStats({ ok: true, session: { totalCalls: 0, activeRequests: [] }, global: { totalCalls: 0 }, modelEfforts: ['low', 'xhigh'] })
+    tree = await settleCapsule(setup, props)
+    tree = await settleCapsule(setup, props)
+    const effortRowB = fieldButton(tree, 'reasoningEffort')
+    assert.equal(effortRowB.props.disabled, false, '拿到 B 的档位后下拉恢复可用')
+    effortRowB.props.onClick()
+    tree = await settleCapsule(setup, props)
+    assert.deepEqual(findNodes(tree, n => n.props?.['data-effort'] !== undefined).map(n => n.props['data-effort']), ['default', 'low', 'xhigh'], '切模后只展示模型 B 的真实档位')
+  } finally {
+    resolveBStats({ ok: true, modelEfforts: null })
+    setup.close()
   }
 })

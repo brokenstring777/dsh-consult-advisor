@@ -527,6 +527,7 @@ export function apply(ctx, rawConfig) {
   const readCatalog = () => readModelCatalog(ctx)
   // resolveModelInfo 结果轻量缓存：按 provider/model 索引，适配器或凭据变动时清空。
   const modelInfoCache = new Map()
+  const MODEL_INFO_CACHE_MAX = 256
   const readModelInfoCached = async (provider, model) => {
     if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return undefined
     const key = `${provider}/${model}`
@@ -539,13 +540,22 @@ export function apply(ctx, rawConfig) {
       }
     }
     let info
+    let resolved
     try {
-      const resolved = await readModelMetadata(ctx, provider, model)
+      resolved = await readModelMetadata(ctx, provider, model)
       info = resolved ?? cached
     } catch {
       info = cached
     }
-    if (info !== undefined) modelInfoCache.set(key, info)
+    // 只缓存精确解析成功的结果，避免把回退的目录残缺条目写死；上限 256 项，超出淘汰最旧键。
+    if (resolved !== undefined) {
+      modelInfoCache.delete(key)
+      modelInfoCache.set(key, resolved)
+      while (modelInfoCache.size > MODEL_INFO_CACHE_MAX) {
+        const oldestKey = modelInfoCache.keys().next().value
+        modelInfoCache.delete(oldestKey)
+      }
+    }
     return info
   }
 
