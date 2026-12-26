@@ -211,6 +211,7 @@ function createAdvisorReviewDefinition() {
         seq: event.seq,
         time: event.time,
         route: meta.route,
+        channel: typeof source.channel === 'string' ? source.channel : '',
         outcome: resolved.outcome,
         failureKind: resolved.failureKind,
         unresolved: resolved.unresolved,
@@ -485,7 +486,7 @@ function createAdvisorReviewComponents(deps) {
     var bodyText = data.advice || data.summary || ''
     var preview = firstLinePreview(bodyText, 88)
     var titleText = failed
-      ? lang.reviewRowFailedTitle
+      ? (data.channel === 'proactive' ? lang.reviewRowPatrolFailedTitle : lang.reviewRowFailedTitle)
       : partial
         ? lang.reviewRowPartialTitle
         : isAudit
@@ -790,7 +791,7 @@ function createAdvisorReviewComponents(deps) {
     // 「已按顾问意见修订」这类断言一律不再出现——「之后有助手回复」只说明主模型
     // 回应过，证明不了它按顾问意见改了什么。
     var labelText = failed
-      ? lang.reviewTailFailed
+      ? (data.channel === 'proactive' ? lang.reviewTailPatrolFailed : lang.reviewTailFailed)
       : partial
         ? lang.reviewTailPartial
         : isAudit

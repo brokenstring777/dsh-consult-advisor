@@ -15,6 +15,7 @@
 import z from '@deepseek-ai/schemastery'
 
 import {
+  REASONING_EFFORT_LEVELS,
   STRATEGIES,
   isNativeTopLevel,
   isPilotPreset,
@@ -524,6 +525,29 @@ export function apply(ctx, rawConfig) {
 
   // 宿主模型目录（ctx.llm.listProviders / listModels）：命令与 dsh-go 面板共用。
   const readCatalog = () => readModelCatalog(ctx)
+  // resolveModelInfo 结果轻量缓存：按 provider/model 索引，适配器或凭据变动时清空。
+  const modelInfoCache = new Map()
+  const readModelInfoCached = async (provider, model) => {
+    if (typeof provider !== 'string' || provider === '' || typeof model !== 'string' || model === '') return undefined
+    const key = `${provider}/${model}`
+    if (modelInfoCache.has(key)) return modelInfoCache.get(key)
+    let cached
+    if (Array.isArray(catalogGroups)) {
+      const group = catalogGroups.find(item => item?.id === provider)
+      if (group && Array.isArray(group.models)) {
+        cached = group.models.find(item => item?.id === model || item?.model === model)
+      }
+    }
+    let info
+    try {
+      const resolved = await readModelMetadata(ctx, provider, model)
+      info = resolved ?? cached
+    } catch {
+      info = cached
+    }
+    if (info !== undefined) modelInfoCache.set(key, info)
+    return info
+  }
 
   const resolveEntryId = () => {
     // 1. 优先沿 fiber 链取 entry.options.id：dsh-settings 的 settings.mutate()
@@ -624,21 +648,7 @@ export function apply(ctx, rawConfig) {
         }
       },
       readCatalog,
-      readModelInfo: async (provider, model) => {
-        let cached
-        if (Array.isArray(catalogGroups) && provider && model) {
-          const group = catalogGroups.find(item => item?.id === provider)
-          if (group && Array.isArray(group.models)) {
-            cached = group.models.find(item => item?.id === model || item?.model === model)
-          }
-        }
-        try {
-          const resolved = await readModelMetadata(ctx, provider, model)
-          return resolved ?? cached
-        } catch {
-          return cached
-        }
-      },
+      readModelInfo: readModelInfoCached,
       probeRoute: params => {
         const config = current().config
         return probeAdvisorRoute(ctx, {
@@ -695,6 +705,26 @@ export function apply(ctx, rawConfig) {
   const disposeStatsRoute = registerStatsRoute(ctx, runtime, {
     auditSummary: () => auditState.registrationSummary?.(),
     readAuditStatus: sessionId => auditState.statusOf?.(sessionId),
+    readModelEfforts: async sessionId => {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      try {
+        const agent = ctx.agents?.get?.(sessionId)
+        if (agent?.session) hydrateSessionFromProjection(agent.session, { notify: false })
+      } catch {
+        // 读不到 agent 时沿用内存中的会话覆盖。
+      }
+      const route = routeOf(sessionId)
+      if (!route || route.provider === '' || route.model === '') return undefined
+      const info = await readModelInfoCached(route.provider, route.model)
+      const rawEfforts = info?.reasoning?.efforts
+      if (!Array.isArray(rawEfforts)) return undefined
+      const efforts = []
+      for (const item of rawEfforts) {
+        const level = typeof item === 'string' ? item.trim() : (item && typeof item.id === 'string' ? item.id.trim() : '')
+        if (level !== '' && REASONING_EFFORT_LEVELS.includes(level) && !efforts.includes(level)) efforts.push(level)
+      }
+      return efforts.length > 0 ? efforts : undefined
+    },
   })
   // 审阅行的「忽略」动作：把用户的表态写回决策日志（仅在有 webServer 时挂载）。
   const disposeReviewActionRoute = registerReviewActionRoute(ctx, { insights })
@@ -731,6 +761,7 @@ export function apply(ctx, rawConfig) {
     readGlobalStats: () => runtime.globalStats(),
     buildStatsText,
     readCatalog,
+    readModelInfo: readModelInfoCached,
   })
   const disposeInjectHandle = handle => {
     if (typeof handle === 'function') handle()
@@ -856,9 +887,11 @@ export function apply(ctx, rawConfig) {
   // 往往在 consult-advisor 之后注册，或等凭据服务就绪后才暴露模型目录。
   void refreshChoiceFields().catch(() => {})
   const disposeAdaptersUpdated = ctx.on?.('llm/adapters-updated', () => {
+    modelInfoCache.clear()
     scheduleCatalogRefresh(50)
   })
   const disposeCredentialsUpdated = ctx.on?.('credentials/reference-updated', () => {
+    modelInfoCache.clear()
     scheduleCatalogRefresh(50)
   })
   const disposeConfigReload = ctx.on?.('app-boot/config-reload', () => {
@@ -958,6 +991,7 @@ export function apply(ctx, rawConfig) {
 
   return () => {
     disposed = true
+    modelInfoCache.clear()
     if (pendingModelSync !== null) {
       clearTimeout(pendingModelSync)
       pendingModelSync = null

@@ -42,6 +42,7 @@ window.__ModuleLoader__.load({
         reviewRowTitle: '顾问审阅建议',
         reviewRowPartialTitle: '顾问审阅建议（审阅不完整）',
         reviewRowFailedTitle: '顾问本轮未给出意见',
+        reviewRowPatrolFailedTitle: '顾问巡检未完成',
         reviewRowAuditTitle: '独立复核意见（谱系未核实）',
         reviewRowDispositionTitle: '独立复核处置回执（谱系未核实）',
         reviewRowUnresolved: '未决 {n} 项',
@@ -70,6 +71,7 @@ window.__ModuleLoader__.load({
         reviewTailReceived: '已附顾问审阅意见',
         reviewTailPartial: '已附顾问意见（审阅不完整）',
         reviewTailFailed: '顾问本轮未给出意见',
+        reviewTailPatrolFailed: '本轮顾问巡检未完成',
         reviewTailAudit: '已附独立复核意见（谱系未核实）',
         reviewTailDisposition: '独立复核回执（谱系未核实）',
         reviewTailResponded: '主模型已回应',
@@ -200,6 +202,7 @@ window.__ModuleLoader__.load({
         reviewRowTitle: 'Advisor review',
         reviewRowPartialTitle: 'Advisor review (incomplete)',
         reviewRowFailedTitle: 'Advisor gave no advice this turn',
+        reviewRowPatrolFailedTitle: 'Advisor patrol did not complete',
         reviewRowAuditTitle: 'Independent audit (lineage unverified)',
         reviewRowDispositionTitle: 'Audit disposition (lineage unverified)',
         reviewRowUnresolved: '{n} unresolved',
@@ -228,6 +231,7 @@ window.__ModuleLoader__.load({
         reviewTailReceived: 'Advisor review attached',
         reviewTailPartial: 'Advisor advice attached (incomplete review)',
         reviewTailFailed: 'Advisor gave no advice this turn',
+        reviewTailPatrolFailed: 'Advisor patrol did not complete this turn',
         reviewTailAudit: 'Independent audit attached (lineage unverified)',
         reviewTailDisposition: 'Audit disposition (lineage unverified)',
         reviewTailResponded: 'main model responded',
@@ -741,7 +745,7 @@ window.__ModuleLoader__.load({
      * 仅使用 GET + no-store；不发送任何会话正文。404/401/403 或网络异常视为
      * 宿主未提供该只读端点（停止轮询），429 交由调用方退避重试。
      * @param {string} sessionId 当前会话 id。
-     * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, audit?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
+     * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, audit?: object|null, modelEfforts?: string[]|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
      */
     function fetchSessionStats(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') {
@@ -769,6 +773,7 @@ window.__ModuleLoader__.load({
               session: data.session === undefined || data.session === null ? null : data.session,
               global: data.global === undefined || data.global === null ? null : data.global,
               audit: data.audit && typeof data.audit === 'object' ? data.audit : null,
+              modelEfforts: Array.isArray(data.modelEfforts) ? data.modelEfforts : null,
             }
           }
           return { ok: false, unsupported: true }
@@ -975,7 +980,7 @@ window.__ModuleLoader__.load({
       return { providerName: provider, name: modelId }
     }
 
-    function effortsFor(models, provider, model, currentEffort, defaultLabel) {
+    function effortsFor(models, provider, model, currentEffort, defaultLabel, fallbackEfforts) {
       var selectedItem = null
       var wantProvider = String(provider).toLowerCase()
       for (var i = 0; i < models.length; i += 1) {
@@ -989,7 +994,9 @@ window.__ModuleLoader__.load({
       var reasoning = selectedItem !== null ? selectedItem.reasoning : undefined
       // 与后端 src/config.js 的 REASONING_EFFORT_LEVELS 保持一致：未知档位后端必定拒收，不渲染成可点按钮。
       var allowedLevels = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true }
-      if (reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)) {
+      var addedLevels = false
+      var hasEffortsArray = reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)
+      if (hasEffortsArray) {
         for (var j = 0; j < reasoning.efforts.length; j += 1) {
           var level = reasoning.efforts[j]
           var rawId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
@@ -998,8 +1005,20 @@ window.__ModuleLoader__.load({
           seen[levelId] = true
           var levelName = level !== null && typeof level === 'object' && typeof level.name === 'string' && level.name !== '' ? level.name : levelId
           out.push({ id: levelId, name: levelName })
+          addedLevels = true
         }
-      } else if (reasoning !== null && reasoning !== false) {
+      }
+      // 目录未声明 reasoning.efforts 时回退到 /stats 透出的当前模型真实档位（resolveModelInfo）。
+      if (!addedLevels && Array.isArray(fallbackEfforts)) {
+        for (var f = 0; f < fallbackEfforts.length; f += 1) {
+          var fallbackId = typeof fallbackEfforts[f] === 'string' ? fallbackEfforts[f].trim().toLowerCase() : ''
+          if (fallbackId === '' || allowedLevels[fallbackId] !== true || seen[fallbackId]) continue
+          seen[fallbackId] = true
+          out.push({ id: fallbackId, name: fallbackId })
+          addedLevels = true
+        }
+      }
+      if (!addedLevels && !hasEffortsArray && reasoning !== null && reasoning !== false) {
         var fallback = ['low', 'medium', 'high', 'xhigh']
         for (var k = 0; k < fallback.length; k += 1) {
           if (!seen[fallback[k]]) {
@@ -1642,7 +1661,7 @@ window.__ModuleLoader__.load({
         var value = valueOf(snapshot)
         var writable = snapshot === undefined || snapshot === null || snapshot.writable !== false
         var unavailable = snapshot !== undefined && snapshot !== null && snapshot.status === 'unavailable'
-        var locked = (props !== undefined && props !== null && props.locked === true) || !writable || unavailable
+        var locked = props !== undefined && props !== null && props.locked === true
 
         var sessionProvider = sessionProjection && typeof sessionProjection.provider === 'string' ? sessionProjection.provider : ''
         var sessionModel = sessionProjection && typeof sessionProjection.model === 'string' ? sessionProjection.model : ''
@@ -1718,7 +1737,7 @@ window.__ModuleLoader__.load({
         var probeStateHook = useState({ status: 'idle' })
         var probeState = probeStateHook[0]
         var setProbeState = probeStateHook[1]
-        var statsStateHook = useState({ sessionId: '', session: null, global: null, audit: null })
+        var statsStateHook = useState({ sessionId: '', session: null, global: null, audit: null, modelEfforts: null })
         var statsState = statsStateHook[0]
         var setStatsState = statsStateHook[1]
         var auditNoticeState = useState('')
@@ -1740,7 +1759,11 @@ window.__ModuleLoader__.load({
         var controllerActionsRef = useRef(null)
         var latestEffortContextRef = useRef({ effort: '', declaredEfforts: [] })
         var models = flattenCatalog(catalog.groups)
+        var currentModelEfforts = statsState && statsState.sessionId === sessionId && Array.isArray(statsState.modelEfforts) ? statsState.modelEfforts : null
         var declaredEfforts = hasModel ? declaredReasoningEffortsFor(models, provider, model) : []
+        if (declaredEfforts.length === 0 && currentModelEfforts !== null) {
+          declaredEfforts = normalizeDeclaredReasoningEfforts(currentModelEfforts)
+        }
         latestEffortContextRef.current = { effort: effort, declaredEfforts: declaredEfforts }
         controllerActionsRef.current = {
           openModelPicker: function () {
@@ -1821,7 +1844,7 @@ window.__ModuleLoader__.load({
           livePollMetaRef.current = { sessionId: sessionId, unsupported: false, rateLimited: false }
           setStatsState(function (prev) {
             if (!prev || prev.sessionId === sessionId) return prev
-            return { sessionId: sessionId, session: null, global: null, audit: null }
+            return { sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null }
           })
         }, [sessionId])
 
@@ -1839,6 +1862,7 @@ window.__ModuleLoader__.load({
                 session: Object.assign({}, prev.session, { activeRequests: [] }),
                 global: prev.global,
                 audit: prev.audit !== undefined ? prev.audit : null,
+                modelEfforts: prev.modelEfforts !== undefined ? prev.modelEfforts : null,
               }
             })
             return
@@ -1888,7 +1912,8 @@ window.__ModuleLoader__.load({
                 var nextSession = result.session !== null && typeof result.session === 'object' ? result.session : null
                 var nextGlobal = result.global !== null && typeof result.global === 'object' ? result.global : null
                 var nextAudit = result.audit !== null && typeof result.audit === 'object' ? result.audit : null
-                setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal, audit: nextAudit })
+                var nextModelEfforts = Array.isArray(result.modelEfforts) ? result.modelEfforts : null
+                setStatsState({ sessionId: sessionId, session: nextSession, global: nextGlobal, audit: nextAudit, modelEfforts: nextModelEfforts })
                 if (meta.unsupported || isHidden()) return
                 var activeCount = nextSession && Array.isArray(nextSession.activeRequests) ? nextSession.activeRequests.length : 0
                 var delay = activeCount > 0 ? 1500 : (enabled === true ? 3000 : 0)
@@ -1902,13 +1927,13 @@ window.__ModuleLoader__.load({
               }
               meta.unsupported = true
               clearTimer()
-              setStatsState({ sessionId: sessionId, session: null, global: null, audit: null })
+              setStatsState({ sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null })
             }, function () {
               inFlight = false
               if (!alive || meta.sessionId !== sessionId) return
               meta.unsupported = true
               clearTimer()
-              setStatsState({ sessionId: sessionId, session: null, global: null, audit: null })
+              setStatsState({ sessionId: sessionId, session: null, global: null, audit: null, modelEfforts: null })
             })
           }
           var onVisibilityChange = function () {
@@ -2010,7 +2035,7 @@ window.__ModuleLoader__.load({
 
         var labelInfo = hasModel ? findModelLabel(models, provider, model) : { providerName: '', name: '' }
         var displayName = labelInfo.name || model
-        var effortChoices = hasModel ? effortsFor(models, provider, model, effort, t.effortDefault) : [{ id: '', name: t.effortDefault }]
+        var effortChoices = hasModel ? effortsFor(models, provider, model, effort, t.effortDefault, currentModelEfforts) : [{ id: '', name: t.effortDefault }]
         var selectedEffortChoice = null
         for (var effortIndex = 0; effortIndex < effortChoices.length; effortIndex += 1) {
           if (effortChoices[effortIndex].id === effort) { selectedEffortChoice = effortChoices[effortIndex]; break }
@@ -2223,6 +2248,7 @@ window.__ModuleLoader__.load({
               session: base && base.session ? base.session : null,
               global: base && base.global ? base.global : null,
               audit: nextAudit,
+              modelEfforts: base && Array.isArray(base.modelEfforts) ? base.modelEfforts : null,
             }
           })
           setStatsRefreshKey(function (n) { return n + 1 })
@@ -2914,6 +2940,7 @@ window.__ModuleLoader__.load({
             seq: event.seq,
             time: event.time,
             route: meta.route,
+            channel: typeof source.channel === 'string' ? source.channel : '',
             outcome: resolved.outcome,
             failureKind: resolved.failureKind,
             unresolved: resolved.unresolved,
@@ -3188,7 +3215,7 @@ window.__ModuleLoader__.load({
         var bodyText = data.advice || data.summary || ''
         var preview = firstLinePreview(bodyText, 88)
         var titleText = failed
-          ? lang.reviewRowFailedTitle
+          ? (data.channel === 'proactive' ? lang.reviewRowPatrolFailedTitle : lang.reviewRowFailedTitle)
           : partial
             ? lang.reviewRowPartialTitle
             : isAudit
@@ -3493,7 +3520,7 @@ window.__ModuleLoader__.load({
         // 「已按顾问意见修订」这类断言一律不再出现——「之后有助手回复」只说明主模型
         // 回应过，证明不了它按顾问意见改了什么。
         var labelText = failed
-          ? lang.reviewTailFailed
+          ? (data.channel === 'proactive' ? lang.reviewTailPatrolFailed : lang.reviewTailFailed)
           : partial
             ? lang.reviewTailPartial
             : isAudit

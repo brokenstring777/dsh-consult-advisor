@@ -28,6 +28,8 @@ import {
 
 const VALID_EFFORTS = new Set(['', ...REASONING_EFFORT_LEVELS])
 const DEFAULT_CATALOG_REFRESH_TIMEOUT_MS = 2500
+const DEFAULT_MODEL_INFO_TIMEOUT_MS = 1200
+const PICKER_STEP_MAX_SESSIONS = 128
 
 const TOAST_NO_SESSION = '请在具体对话内打开顾问面板操作'
 const TOAST_NEED_MODEL = '请先选择本对话顾问模型'
@@ -60,6 +62,7 @@ const TOAST_PROBE_SENT = '已发起顾问测活'
  * @param {() => object} deps.readGlobalStats 读全局统计快照。
  * @param {(scope: object) => string} deps.buildStatsText 生成可复制的统计文本。
  * @param {() => Promise<Array<object>>} deps.readCatalog 读宿主模型目录。
+ * @param {(provider: string, model: string) => Promise<object|undefined>} [deps.readModelInfo] 读单个模型精确元数据（含思考档位）。
  * @returns {{register: (ctx: object) => () => void, notifyConfigChanged: () => void}} 注册器与即时刷新通知器。
  */
 /** 从 options / chips / list action 事件里兼容提取单个字符串值。 */
@@ -92,8 +95,10 @@ function pickToggleValue(event) {
 }
 
 export function createDshGoHost(deps) {
-  const { readConfig, readSessionConfig, readMainModel, readStats, readGlobalStats, buildStatsText, readCatalog } = deps
+  const { readConfig, readSessionConfig, readMainModel, readStats, readGlobalStats, buildStatsText, readCatalog, readModelInfo } = deps
   const modelDataPushers = new Set()
+  // 选模型面板导航步骤按会话隔离：避免手机端多会话互相串页。
+  const pickerStepBySession = new Map()
   let activeDshGo = null
 
   /**
@@ -158,6 +163,36 @@ export function createDshGoHost(deps) {
 
   /** 当前面板作用域是否绑定到具体对话。 */
   const sessionIdOf = scope => (typeof scope?.sessionId === 'string' && scope.sessionId !== '' ? scope.sessionId : '')
+
+  const pickerScopeKey = scope => sessionIdOf(scope) || '__global__'
+  const getPickerStep = scope => pickerStepBySession.get(pickerScopeKey(scope)) || 'home'
+  const setPickerStep = (scope, step) => {
+    const key = pickerScopeKey(scope)
+    if (pickerStepBySession.has(key)) pickerStepBySession.delete(key)
+    pickerStepBySession.set(key, step)
+    while (pickerStepBySession.size > PICKER_STEP_MAX_SESSIONS) {
+      const oldest = pickerStepBySession.keys().next().value
+      pickerStepBySession.delete(oldest)
+    }
+  }
+
+  /** 带短超时读取模型精确元数据（远低于桥接 3s 硬超时，超时/失败静默回退目录声明）。 */
+  const readModelInfoForPicker = async (provider, model) => {
+    if (typeof readModelInfo !== 'function') return undefined
+    let timer = null
+    try {
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => resolve(undefined), DEFAULT_MODEL_INFO_TIMEOUT_MS)
+        if (timer && typeof timer.unref === 'function') timer.unref()
+      })
+      const info = await Promise.race([Promise.resolve().then(() => readModelInfo(provider, model)), timeout])
+      return info !== null && typeof info === 'object' ? info : undefined
+    } catch {
+      return undefined
+    } finally {
+      if (timer !== null) clearTimeout(timer)
+    }
+  }
 
   /**
    * 按面板作用域读取真实生效态；无 sessionId 时只返回安全的只读视图。
@@ -359,14 +394,18 @@ export function createDshGoHost(deps) {
     // 面板：顾问模型选择器（主屏 + 下级服务/模型目录钻取）。
     if (typeof dshGo.panel === 'function') {
       guard('panel:model-picker', () => {
-        let pickerStep = 'home'
         dshGo.panel('advisor-model', {
           view: scope => guardAsync('panel:model-picker view', async () => {
             if (!catalogLoaded) await refreshCatalog()
-            return advisorModelPickerView(readSessionState(scope), catalogSnapshot, { step: pickerStep })
+            const step = getPickerStep(scope)
+            const config = readSessionState(scope)
+            const modelInfo = step === 'home' && config.provider !== '' && config.model !== ''
+              ? await readModelInfoForPicker(config.provider, config.model)
+              : undefined
+            return advisorModelPickerView(config, catalogSnapshot, { step, ...(modelInfo !== undefined ? { modelInfo } : {}) })
           }, () => {
             try {
-              return advisorModelPickerView(readSessionState(scope), catalogSnapshot, { step: pickerStep })
+              return advisorModelPickerView(readSessionState(scope), catalogSnapshot, { step: getPickerStep(scope) })
             } catch {
               return { type: 'stack', v: 2, accent: 'app', title: '顾问', style: { gap: 'S' }, children: [{ type: 'text', text: TOAST_CATALOG_UNAVAILABLE }] }
             }
@@ -383,21 +422,21 @@ export function createDshGoHost(deps) {
             push()
             return () => {
               modelDataPushers.delete(push)
-              if (modelDataPushers.size === 0) pickerStep = 'home'
+              pickerStepBySession.delete(pickerScopeKey(scope))
             }
           },
           actions: {
-            'go-home': () => {
-              pickerStep = 'home'
+            'go-home': scope => {
+              setPickerStep(scope, 'home')
               return { type: 'refresh' }
             },
-            'open-providers': () => {
-              pickerStep = 'providers'
+            'open-providers': scope => {
+              setPickerStep(scope, 'providers')
               return { type: 'refresh' }
             },
             'open-models': scope => {
               const config = readSessionState(scope)
-              pickerStep = config.provider === '' ? 'providers' : 'models'
+              setPickerStep(scope, config.provider === '' ? 'providers' : 'models')
               return { type: 'refresh' }
             },
             'toggle-enabled': (scope, event) => toggleEnabled(scope, event, 'advisor-model'),
@@ -413,7 +452,7 @@ export function createDshGoHost(deps) {
                 const modelId = resolveModelForProvider(catalogSnapshot, providerId, config.model)
                 if (modelId === '') return toastOnly(TOAST_PROVIDER_EMPTY)
                 if (/\s/.test(modelId)) return toastOnly(TOAST_PROVIDER_EMPTY)
-                pickerStep = 'models'
+                setPickerStep(scope, 'models')
                 return commandEffects(`session model ${providerId}/${modelId}`, TOAST_PROVIDER_CHANGED, 'advisor-model')
               })
             }, () => toastOnly(TOAST_CATALOG_UNAVAILABLE)),
@@ -422,7 +461,7 @@ export function createDshGoHost(deps) {
               const providerId = config.provider
               if (typeof providerId !== 'string' || providerId === '' || /\s/.test(providerId)) return toastOnly(TOAST_MODEL_INVALID)
               if (typeof modelId !== 'string' || modelId === '' || /\s/.test(modelId)) return toastOnly(TOAST_MODEL_INVALID)
-              pickerStep = 'home'
+              setPickerStep(scope, 'home')
               return commandEffects(`session model ${providerId}/${modelId}`, TOAST_MODEL_CHANGED, 'advisor-model')
             }),
           },
@@ -434,6 +473,7 @@ export function createDshGoHost(deps) {
     return () => {
       if (activeDshGo === dshGo) activeDshGo = null
       modelDataPushers.clear()
+      pickerStepBySession.clear()
       for (const dispose of disposeCatalogEvents) dispose?.()
     }
   }

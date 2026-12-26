@@ -115,7 +115,7 @@ function resolveHttpOrigin() {
  * 仅使用 GET + no-store；不发送任何会话正文。404/401/403 或网络异常视为
  * 宿主未提供该只读端点（停止轮询），429 交由调用方退避重试。
  * @param {string} sessionId 当前会话 id。
- * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, audit?: object|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
+ * @returns {Promise<{ok: boolean, session?: object|null, global?: object|null, audit?: object|null, modelEfforts?: string[]|null, unsupported?: boolean, rateLimited?: boolean}>} 结果。
  */
 function fetchSessionStats(sessionId) {
   if (typeof sessionId !== 'string' || sessionId === '') {
@@ -143,6 +143,7 @@ function fetchSessionStats(sessionId) {
           session: data.session === undefined || data.session === null ? null : data.session,
           global: data.global === undefined || data.global === null ? null : data.global,
           audit: data.audit && typeof data.audit === 'object' ? data.audit : null,
+          modelEfforts: Array.isArray(data.modelEfforts) ? data.modelEfforts : null,
         }
       }
       return { ok: false, unsupported: true }
@@ -349,7 +350,7 @@ function findModelLabel(models, provider, modelId) {
   return { providerName: provider, name: modelId }
 }
 
-function effortsFor(models, provider, model, currentEffort, defaultLabel) {
+function effortsFor(models, provider, model, currentEffort, defaultLabel, fallbackEfforts) {
   var selectedItem = null
   var wantProvider = String(provider).toLowerCase()
   for (var i = 0; i < models.length; i += 1) {
@@ -363,7 +364,9 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
   var reasoning = selectedItem !== null ? selectedItem.reasoning : undefined
   // 与后端 src/config.js 的 REASONING_EFFORT_LEVELS 保持一致：未知档位后端必定拒收，不渲染成可点按钮。
   var allowedLevels = { off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true }
-  if (reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)) {
+  var addedLevels = false
+  var hasEffortsArray = reasoning !== null && typeof reasoning === 'object' && Array.isArray(reasoning.efforts)
+  if (hasEffortsArray) {
     for (var j = 0; j < reasoning.efforts.length; j += 1) {
       var level = reasoning.efforts[j]
       var rawId = typeof level === 'string' ? level.trim() : (level !== null && typeof level === 'object' && typeof level.id === 'string' ? level.id.trim() : '')
@@ -372,8 +375,20 @@ function effortsFor(models, provider, model, currentEffort, defaultLabel) {
       seen[levelId] = true
       var levelName = level !== null && typeof level === 'object' && typeof level.name === 'string' && level.name !== '' ? level.name : levelId
       out.push({ id: levelId, name: levelName })
+      addedLevels = true
     }
-  } else if (reasoning !== null && reasoning !== false) {
+  }
+  // 目录未声明 reasoning.efforts 时回退到 /stats 透出的当前模型真实档位（resolveModelInfo）。
+  if (!addedLevels && Array.isArray(fallbackEfforts)) {
+    for (var f = 0; f < fallbackEfforts.length; f += 1) {
+      var fallbackId = typeof fallbackEfforts[f] === 'string' ? fallbackEfforts[f].trim().toLowerCase() : ''
+      if (fallbackId === '' || allowedLevels[fallbackId] !== true || seen[fallbackId]) continue
+      seen[fallbackId] = true
+      out.push({ id: fallbackId, name: fallbackId })
+      addedLevels = true
+    }
+  }
+  if (!addedLevels && !hasEffortsArray && reasoning !== null && reasoning !== false) {
     var fallback = ['low', 'medium', 'high', 'xhigh']
     for (var k = 0; k < fallback.length; k += 1) {
       if (!seen[fallback[k]]) {
