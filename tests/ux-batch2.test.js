@@ -581,7 +581,7 @@ test('DSH Go 面板 pickerStep 按会话隔离与订阅清理、readModelInfo �
   }
 })
 
-test('index.js 端到端：/stats readModelEfforts 走缓存 readModelInfo + 合法枚举白名单，适配器变动清缓存', async () => {
+test('index.js 端到端：/stats readModelEfforts 走缓存 readModelInfo + 合法枚举白名单，适配器与目录/凭据更新清缓存', async () => {
   const { apply: applyPlugin } = await import('../index.js')
   let statsRoute
   let resolveCalls = 0
@@ -615,7 +615,11 @@ test('index.js 端到端：/stats readModelEfforts 走缓存 readModelInfo + 合
     on(event, fn) {
       if (!listeners.has(event)) listeners.set(event, [])
       listeners.get(event).push(fn)
-      return () => {}
+      return () => {
+        const list = listeners.get(event) || []
+        const index = list.indexOf(fn)
+        if (index >= 0) list.splice(index, 1)
+      }
     },
     logger: { info() {}, warn() {}, error() {} },
   }
@@ -650,8 +654,19 @@ test('index.js 端到端：/stats readModelEfforts 走缓存 readModelInfo + 合
     for (const fn of listeners.get('llm/adapters-updated') || []) fn()
     await invoke()
     assert.equal(resolveCalls, 2, 'llm/adapters-updated 后缓存清空并重新解析')
+
+    // DSH 0.4 新增的目录/记录型凭据更新事件也必须清缓存并触发重新解析。
+    for (const [event, expected] of [['llm/models-updated', 3], ['credentials/record-updated', 4]]) {
+      assert.equal((listeners.get(event) || []).length, 1, event + ' 应已注册监听')
+      for (const fn of listeners.get(event) || []) fn()
+      await invoke()
+      assert.equal(resolveCalls, expected, event + ' 后缓存清空并重新解析')
+    }
   } finally {
     disposePlugin()
+  }
+  for (const event of ['llm/models-updated', 'credentials/record-updated']) {
+    assert.equal((listeners.get(event) || []).length, 0, event + ' 监听应在插件卸载后释放')
   }
 })
 

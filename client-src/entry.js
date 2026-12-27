@@ -232,6 +232,8 @@ function register(ctx) {
   // `models` 命名空间必须与 `remote` 同时声明在同一个 `ctx.inject` 里：
   // Cordis 4.2 严格校验嵌套服务访问权限，只有同时注入 `['remote', 'remote.models']`
   // 后，在该 scope 上读取 `scope.remote.models` 才合法且不会抛 `without inject`。
+  // 0.4.x 网关以 `remote:models` 注册，依赖 Cordis P19 normalizeServiceName 把此处
+  // 点号注入键过渡为冒号键；若未来移除该兼容层，需要同步迁移为冒号键。
   ctx.inject(['remote', 'remote.models'], function (scope) {
     clearModelsWaitTimer()
     var directNs = safeProp(scope, 'remote.models')
@@ -255,6 +257,7 @@ function register(ctx) {
       }
     }, 'consult-advisor: models namespace handle')
   })
+  // 同上：0.4.x 的 `remote:commands` 通过 Cordis P19 点号→冒号过渡层解析。
   ctx.inject(['remote', 'remote.commands'], function (scope) {
     var direct = safeProp(scope, 'remote.commands')
     var nested = safeProp(safeProp(scope, 'remote'), 'commands')

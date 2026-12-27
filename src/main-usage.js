@@ -67,6 +67,27 @@ function usageFromStream(stream) {
 }
 
 /**
+ * 判断 assistant/attempt 的 stream 中是否已经出现 finish chunk。
+ *
+ * 宿主 tokenUsage v3 起：attempt 的流一旦到达 finish，就关闭当前替换槽
+ *（即使该 attempt 的 usage 没变），让同一 (turn, step) 的下一 attempt 累加。
+ *
+ * @param {unknown} stream 事件的 `data.stream`。
+ * @returns {boolean} 是否含 finish chunk。
+ */
+function hasFinishChunk(stream) {
+  if (!Array.isArray(stream)) return false
+  for (const record of stream) {
+    if (record === null || typeof record !== 'object') continue
+    if (record.type !== 'chunk') continue
+    const chunk = record.chunk
+    if (chunk === null || typeof chunk !== 'object') continue
+    if (chunk.type === 'finish') return true
+  }
+  return false
+}
+
+/**
  * 两个用量桶是否完全相同（与宿主的 bucketsEqual 一致）。
  *
  * @param {object} left 左桶。
@@ -87,7 +108,9 @@ function bucketsEqual(left, right) {
  * usage-projection.ts 的 `addReplacing`）：
  *
  *   - 同一 (turn, step) 再次出现 usage 时，**替换**上一次的值，而不是叠加；
- *   - `llm/retry-started` 结束替换槽，使重试后的那次 attempt 重新计入。
+ *   - `llm/retry-started` 结束替换槽，使重试后的那次 attempt 重新计入；
+ *   - `assistant/attempt` 的 stream 已到 finish chunk 时同样关闭替换槽
+ *     （与宿主 tokenUsage stateVersion 3 对齐），下一 attempt 改为累加。
  *
  * 为什么不能简单累加：一次被重试覆盖的尝试，它的用量已经被下一次尝试替换
  * 了；再累加就会把同一段对话计两次。宿主用替换语义，插件必须一样，否则两边
@@ -133,6 +156,7 @@ export class MainUsageFolder {
     if (type !== 'assistant/message' && type !== 'assistant/attempt') return false
     const usage = mainUsageOfEvent(event)
     if (usage === undefined) return false
+    const closesSlot = type === 'assistant/attempt' && hasFinishChunk(event.data?.stream)
     const turn = event.data?.turn
     const step = event.data?.step
     // 替换只适用于「同一个 (turn, step) 的二次结算」。缺少 turn/step 时
@@ -143,7 +167,11 @@ export class MainUsageFolder {
     const previous = sameSlot ? this.last.buckets : undefined
     // 同一 (turn, step) 的第二次结算若四桶完全相同，说明是同一份用量的
     // 重复投递，跳过（与宿主一致）。
-    if (previous !== undefined && bucketsEqual(previous, usage)) return false
+    if (previous !== undefined && bucketsEqual(previous, usage)) {
+      // 即使重复投递不计新用量，已到 finish 的 attempt 仍必须关闭替换槽。
+      if (closesSlot) this.last = null
+      return false
+    }
     // 同一 (turn, step) 的第二次结算替换上一次；否则叠加。
     this.totals.uncachedInputTokens += usage.uncachedInputTokens - (previous?.uncachedInputTokens ?? 0)
     this.totals.outputTokens += usage.outputTokens - (previous?.outputTokens ?? 0)
@@ -154,7 +182,7 @@ export class MainUsageFolder {
       + this.totals.cacheWriteTokens
     this.totals.totalTokens = this.totals.billedInputTokens + this.totals.outputTokens
     if (previous === undefined) this.calls += 1
-    this.last = {
+    this.last = closesSlot ? null : {
       turn,
       step,
       buckets: {

@@ -43,6 +43,88 @@ test('MainUsageFolder 在 retry-started 后让新尝试重新计入', () => {
   assert.equal(s.mainCalls, 2)
 })
 
+test('MainUsageFolder 在 assistant/attempt 流到 finish 后让下一 attempt 改为累加', () => {
+  // 对齐宿主 tokenUsage v3：attempt 的 stream 已含 finish chunk，替换槽关闭，
+  // 同一 (turn, step) 的下一 attempt 必须累加而不是覆盖。
+  const folder = new MainUsageFolder()
+  const finished = folder.apply({
+    type: 'assistant/attempt',
+    data: {
+      turn: 1,
+      step: 1,
+      stream: [
+        { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } } },
+        { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } },
+      ],
+    },
+  })
+  const next = folder.apply({
+    type: 'assistant/attempt',
+    data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 20 } },
+  })
+  assert.equal(finished, true)
+  assert.equal(next, true)
+  const s = folder.snapshot()
+  assert.equal(s.mainCalls, 2)
+  assert.equal(s.mainBilledInputTokens, 300)
+  assert.equal(s.mainOutputTokens, 30)
+})
+
+test('MainUsageFolder 在 assistant/attempt 无 finish chunk 时仍按原替换语义', () => {
+  const folder = new MainUsageFolder()
+  folder.apply({
+    type: 'assistant/attempt',
+    data: {
+      turn: 1,
+      step: 1,
+      stream: [
+        { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } } },
+        { type: 'chunk', chunk: { type: 'text-delta', text: 'partial' } },
+      ],
+    },
+  })
+  folder.apply({
+    type: 'assistant/attempt',
+    data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 20 } },
+  })
+  const s = folder.snapshot()
+  assert.equal(s.mainCalls, 1)
+  assert.equal(s.mainBilledInputTokens, 200)
+  assert.equal(s.mainOutputTokens, 20)
+})
+
+test('MainUsageFolder 对相同四桶且带 finish 的重复 attempt 返回 false 但仍清槽', () => {
+  // 先让一个未 finish 的 attempt 占据替换槽，再用相同四桶但带 finish 的
+  // 重复投递触发 bucketsEqual 早退；此时仍必须清槽，后续同槽 attempt 累加。
+  const folder = new MainUsageFolder()
+  folder.apply({
+    type: 'assistant/attempt',
+    data: { turn: 1, step: 1, usage: { inputTokens: 100, outputTokens: 10 } },
+  })
+  const duplicate = folder.apply({
+    type: 'assistant/attempt',
+    data: {
+      turn: 1,
+      step: 1,
+      stream: [
+        { type: 'chunk', chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } } },
+        { type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } },
+      ],
+    },
+  })
+  assert.equal(duplicate, false)
+  assert.equal(folder.last, null)
+  const next = folder.apply({
+    type: 'assistant/attempt',
+    data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 20 } },
+  })
+  assert.equal(next, true)
+  const s = folder.snapshot()
+  assert.equal(s.mainCalls, 2)
+  assert.equal(s.mainBilledInputTokens, 300)
+  assert.equal(s.mainOutputTokens, 30)
+})
+
 test('MainUsageFolder 忽略不相关事件', () => {
   const folder = new MainUsageFolder()
   folder.apply({ type: 'step/end', data: {} })

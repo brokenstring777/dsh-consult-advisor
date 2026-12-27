@@ -742,7 +742,7 @@ function sessionBadText(error) {
     return 'session strategy 的参数有误：应为 minimax、breakthrough 或 proactive；示例：/advisor session strategy proactive。'
   }
   if (raw === 'model must be provider/model, or clear') {
-    return 'session model 的参数有误：应为 provider/model 或 clear；示例：/advisor session model openai/o3。'
+    return 'session model 的参数有误：应为 provider/model 或 clear；示例：/advisor session model <provider>/<model>。'
   }
   if (raw.startsWith('reasoningEffort must be one of')) {
     return `session reasoningEffort 的参数有误：可选 ${REASONING_EFFORT_LEVELS.join(', ')} 或 clear；示例：/advisor session reasoningEffort low。`
@@ -791,7 +791,7 @@ export function createAdvisorCommand(io) {
       if (parsed.action === 'ask-bad') {
         return {
           kind: 'error',
-          text: `临时会诊参数有误：${parsed.error}；示例：/advisor ask openai/o3 检查这段实现。`,
+          text: `临时会诊参数有误：${parsed.error}；示例：/advisor ask <provider>/<model> 检查这段实现。`,
         }
       }
       if (parsed.action === 'help') {

@@ -381,19 +381,19 @@ export function createAdvisorAsk({
     if (parsedRoute === undefined) {
       return {
         kind: 'error',
-        text: '临时会诊路由无效（应为 provider/model，不含尖括号或空格）；示例：/advisor ask openai/o3 检查实现。',
+        text: '临时会诊路由无效（应为 provider/model，不含尖括号或空格）；示例：/advisor ask <provider>/<model> 检查实现。',
       }
     }
     const effortCheck = normalizeEffortOverride(reasoningEffort)
     if (!effortCheck.ok) {
-      return { kind: 'error', text: `临时会诊参数有误：${effortCheck.error}；示例：/advisor ask openai/o3 --effort high 检查实现。` }
+      return { kind: 'error', text: `临时会诊参数有误：${effortCheck.error}；示例：/advisor ask <provider>/<model> --effort high 检查实现。` }
     }
     const effortOverride = effortCheck.value
     const focusText = typeof focus === 'string' ? focus.trim() : ''
     if (focusText === '') {
       return {
         kind: 'error',
-        text: '临时会诊缺少焦点文本；示例：/advisor ask openai/o3 检查这段实现。',
+        text: '临时会诊缺少焦点文本；示例：/advisor ask <provider>/<model> 检查这段实现。',
       }
     }
     if (typeof readConfigProblems === 'function') {

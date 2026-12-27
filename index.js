@@ -905,6 +905,14 @@ export function apply(ctx, rawConfig) {
     modelInfoCache.clear()
     scheduleCatalogRefresh(50)
   })
+  const disposeModelsUpdated = ctx.on?.('llm/models-updated', () => {
+    modelInfoCache.clear()
+    scheduleCatalogRefresh(50)
+  })
+  const disposeCredentialsRecordUpdated = ctx.on?.('credentials/record-updated', () => {
+    modelInfoCache.clear()
+    scheduleCatalogRefresh(50)
+  })
   const disposeConfigReload = ctx.on?.('app-boot/config-reload', () => {
     syncPrompt()
     toolVisibility.refreshAll()
@@ -1037,6 +1045,8 @@ export function apply(ctx, rawConfig) {
     safeDispose('dshGo', disposeDshGo)
     safeDispose('adaptersUpdated', disposeAdaptersUpdated)
     safeDispose('credentialsUpdated', disposeCredentialsUpdated)
+    safeDispose('modelsUpdated', disposeModelsUpdated)
+    safeDispose('credentialsRecordUpdated', disposeCredentialsRecordUpdated)
     safeDispose('configReload', disposeConfigReload)
     safeDispose('settingsDocUpdated', disposeSettingsDocUpdated)
     safeDispose('volatile', disposeVolatile)
