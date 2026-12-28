@@ -43,6 +43,23 @@ jobs:
       - name: Verify the client bundle is in sync
         run: node scripts/build-client.mjs --check
 
+  # 保留 Node 22 基线检查；另用本机 DSH 内置同款 Node 24.22.3 跑插件检查与单测，
+  # 对齐 DSH 0.4.0-rc.1 的 engines.node（^24.22.3 || >=26.13.1）。
+  check-node24:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Syntax, client sync, and unit tests on Node 24.22.3
+        run: |
+          npm run check
+          npm test
+
   market-index:
     runs-on: ubuntu-latest
     steps:

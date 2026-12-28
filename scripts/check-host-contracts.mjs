@@ -2,8 +2,8 @@
 /**
  * DSH 宿主契约自动校验（零外部依赖）。
  *
- * 只读本机 DSH 的 Electron ASAR 归档或普通源码目录，核验本插件依赖的 7 组
- * 宿主契约；不落盘解压、不联网、不依赖 npm 包。
+ * 只读本机 DSH 的 Electron ASAR 归档或普通源码目录，核验本插件依赖的 12 组
+ * 宿主契约（7 组基线 + 5 组 0.4 兼容守卫）；不落盘解压、不联网、不依赖 npm 包。
  */
 
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
@@ -215,6 +215,12 @@ export function createDirReader(rootDir) {
         if (isRegularFile(candidate)) return readFileSync(candidate, 'utf8')
       }
       return null
+    },
+    readFile(filePath) {
+      const parts = normalizeRelPath(filePath)
+      if (parts === null) return null
+      const candidate = join(resolved, ...parts)
+      return isRegularFile(candidate) ? readFileSync(candidate, 'utf8') : null
     },
   }
 }
@@ -1022,6 +1028,339 @@ function checkClientInputAndSlots(reader, pluginRoot) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 0.4 compatibility guards (12-group contract set). The first 7 checks above
+// stay unchanged; the following 5 groups cover manifest ranges, Cordis remote
+// service keys, agent event/turn boundary, session projection/usage, and LLM
+// catalog refresh events. All checks are version-tolerant: 0.3.0-rc.5 and
+// 0.4.0-rc.1 both pass.
+// ---------------------------------------------------------------------------
+
+function parseSemverLoose(version) {
+  if (typeof version !== 'string') return null
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version.trim())
+  if (match === null) return null
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] === undefined ? [] : match[4].split('.'),
+  }
+}
+
+function compareSemverLoose(left, right) {
+  for (const key of ['major', 'minor', 'patch']) {
+    if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1
+  }
+  if (left.pre.length === 0 && right.pre.length === 0) return 0
+  if (left.pre.length === 0) return 1
+  if (right.pre.length === 0) return -1
+  const count = Math.max(left.pre.length, right.pre.length)
+  for (let index = 0; index < count; index += 1) {
+    const a = left.pre[index]
+    const b = right.pre[index]
+    if (a === undefined) return -1
+    if (b === undefined) return 1
+    const aNumeric = /^\d+$/.test(a)
+    const bNumeric = /^\d+$/.test(b)
+    if (aNumeric && bNumeric) {
+      const an = Number(a)
+      const bn = Number(b)
+      if (an !== bn) return an < bn ? -1 : 1
+    } else if (aNumeric !== bNumeric) {
+      return aNumeric ? -1 : 1
+    } else if (a !== b) {
+      return a < b ? -1 : 1
+    }
+  }
+  return 0
+}
+
+/**
+ * Minimal zero-dependency SemVer range check covering the forms used by
+ * DSH/plugin manifests: comparator sets joined by ||, >= <= > < =, caret, tilde.
+ * Prerelease identifiers are compared by SemVer precedence (includePrerelease
+ * style, matching DSH's plugin compatibility evaluator).
+ */
+export function satisfiesSemverRange(version, range) {
+  const target = parseSemverLoose(version)
+  if (target === null || typeof range !== 'string' || range.trim() === '') return false
+  return range.split('||').some((part) => {
+    const tokens = part.trim().split(/\s+/).filter(Boolean)
+    if (tokens.length === 0) return false
+    for (const token of tokens) {
+      const match = /^(<=|>=|<|>|=|\^|~)?\s*(.+)$/.exec(token)
+      if (match === null) return false
+      const op = match[1] ?? '='
+      const bound = parseSemverLoose(match[2])
+      if (bound === null) return false
+      const cmp = compareSemverLoose(target, bound)
+      if (op === '>=') { if (cmp < 0) return false }
+      else if (op === '<=') { if (cmp > 0) return false }
+      else if (op === '>') { if (cmp <= 0) return false }
+      else if (op === '<') { if (cmp >= 0) return false }
+      else if (op === '=') { if (cmp !== 0) return false }
+      else if (op === '^' || op === '~') {
+        if (cmp < 0) return false
+        let upper
+        if (op === '~') {
+          upper = { major: bound.major, minor: bound.minor + 1, patch: 0, pre: ['0'] }
+        } else if (bound.major > 0) {
+          upper = { major: bound.major + 1, minor: 0, patch: 0, pre: ['0'] }
+        } else if (bound.minor > 0) {
+          upper = { major: 0, minor: bound.minor + 1, patch: 0, pre: ['0'] }
+        } else {
+          upper = { major: 0, minor: 0, patch: bound.patch + 1, pre: ['0'] }
+        }
+        if (compareSemverLoose(target, upper) >= 0) return false
+      }
+    }
+    return true
+  })
+}
+
+function parseJsonObject(text) {
+  if (typeof text !== 'string') return null
+  try {
+    const value = JSON.parse(text)
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+function checkManifestAndHostVersion(reader, pluginRoot) {
+  const id = 'manifest-and-host-version'
+  const issues = []
+  const warnings = []
+  const pluginText = readPluginFile(pluginRoot, 'package.json')
+  const hostText = readHostFileRequired(reader, 'dsh-app-boot', 'package.json', issues)
+
+  const plugin = parseJsonObject(pluginText)
+  const host = parseJsonObject(hostText)
+  if (plugin === null) issues.push('plugin package.json is missing or invalid JSON')
+  if (hostText !== null && host === null) issues.push('dsh-app-boot/package.json is invalid JSON')
+
+  let hostVersion = null
+  if (host !== null) {
+    hostVersion = typeof host.version === 'string' ? host.version : null
+    if (hostVersion === null || parseSemverLoose(hostVersion) === null) {
+      issues.push('dsh-app-boot/package.json has no valid version')
+      hostVersion = null
+    }
+  }
+
+  if (plugin !== null && hostVersion !== null) {
+    const enginesDsh = plugin.engines?.dsh
+    const toolsPeer = plugin.peerDependencies?.['@deepseek-ai/dsh-tools']
+    if (typeof enginesDsh !== 'string' || !satisfiesSemverRange(hostVersion, enginesDsh)) {
+      issues.push(`Host ${hostVersion} does not satisfy package.json engines.dsh "${String(enginesDsh)}"`)
+    }
+    if (typeof toolsPeer !== 'string' || !satisfiesSemverRange(hostVersion, toolsPeer)) {
+      issues.push(`Host ${hostVersion} does not satisfy peerDependencies["@deepseek-ai/dsh-tools"] "${String(toolsPeer)}"`)
+    }
+  }
+
+  let hostNodeRange = null
+  let nodeRangeSource = ''
+  if (typeof reader.readFile === 'function') {
+    const rootManifest = parseJsonObject(reader.readFile('package.json'))
+    if (rootManifest?.engines?.node !== undefined) {
+      hostNodeRange = rootManifest.engines.node
+      nodeRangeSource = 'root package.json'
+    }
+  }
+  if (hostNodeRange === null && host?.engines?.node !== undefined) {
+    hostNodeRange = host.engines.node
+    nodeRangeSource = 'dsh-app-boot/package.json'
+  }
+
+  if (hostNodeRange !== null) {
+    if (typeof hostNodeRange !== 'string' || hostNodeRange.trim() === '') {
+      warnings.push(`Host engines.node in ${nodeRangeSource} is not a non-empty string`)
+    } else if (!satisfiesSemverRange(process.versions.node, hostNodeRange)) {
+      warnings.push(`current Node ${process.versions.node} does not satisfy Host engines.node "${hostNodeRange}" (${nodeRangeSource}); use a matching Node for runtime smoke tests`)
+    }
+  }
+
+  if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+  const base = `Host ${hostVersion} satisfies engines.dsh and @deepseek-ai/dsh-tools peer range`
+  if (warnings.length > 0) return { id, status: 'warn', details: `${base}; ${warnings.join('; ')}` }
+  const nodeNote = typeof hostNodeRange === 'string' && hostNodeRange.trim() !== ''
+    ? `; Node ${process.versions.node} satisfies Host engines.node "${hostNodeRange}"`
+    : '; Host engines.node undeclared (accepted)'
+  return { id, status: 'pass', details: `${base}${nodeNote}` }
+}
+
+function checkCordisRemoteServiceKeys(reader, pluginRoot) {
+  const id = 'cordis-remote-service-keys'
+  const issues = []
+  const gateway = readHostFileRequired(reader, 'dsh-api-gateway', 'src/client/index.ts', issues)
+  let separator = null
+  if (gateway !== null) {
+    const match = /function\s+remoteServiceKey\s*\([^)]*\)[^{]*\{[\s\S]{0,500}?return\s+`remote([.:])\$\{namespace\}`/.exec(gateway)
+    if (match === null) {
+      issues.push('dsh-api-gateway/src/client/index.ts: cannot detect remoteServiceKey separator (expected `remote.${namespace}` or `remote:${namespace}`)')
+    } else {
+      separator = match[1]
+    }
+  }
+
+  if (separator === '.') {
+    if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+    return {
+      id,
+      status: 'pass',
+      details: 'dsh-api-gateway remoteServiceKey uses remote.<namespace> (0.3 native dot key); no colon compatibility shim required',
+    }
+  }
+
+  if (separator === ':') {
+    const cordis = readHostFileRequired(reader, 'cordis', 'src/utils.ts', issues)
+    if (cordis !== null && !/\bfunction\s+normalizeServiceName\s*\(/.test(cordis)) {
+      issues.push('dsh-api-gateway remoteServiceKey uses remote:<namespace> but cordis/src/utils.ts no longer defines normalizeServiceName(); migrate plugin inject keys to remote:models / remote:commands')
+    }
+    if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+    return {
+      id,
+      status: 'pass',
+      details: 'dsh-api-gateway remoteServiceKey uses remote:<namespace>; cordis/src/utils.ts still provides normalizeServiceName dot-to-colon compatibility',
+    }
+  }
+
+  return { id, status: 'fail', details: issues.length > 0 ? issues.join('; ') : 'remoteServiceKey separator undetected' }
+}
+
+function checkAgentEventsAndTurnBoundary(reader, pluginRoot) {
+  const id = 'agent-events-and-turn-boundary'
+  const issues = []
+  const runtime = readHostFileRequired(reader, 'dsh-agent', 'src/runtime-types.ts', issues)
+  const loop = readHostFileRequired(reader, 'dsh-agent-loop', 'src/agent.ts', issues)
+  let requestEvent = null
+
+  if (runtime !== null) {
+    const runtimeCode = stripComments(runtime)
+    for (const event of ['agent/created', 'agent/inbox/inserted', 'agent/pre-step', 'agent/turn-stopping']) {
+      const pattern = new RegExp(`['"]${escapeRegExp(event)}['"]`)
+      if (!pattern.test(runtimeCode)) issues.push(`dsh-agent/src/runtime-types.ts missing event declaration: ${event}`)
+    }
+    for (const method of ['inject', 'steer']) {
+      if (!new RegExp(`\\b${method}\\s*\\(`).test(runtimeCode)) {
+        issues.push(`dsh-agent/src/runtime-types.ts missing Agent.${method}() method`)
+      }
+    }
+    const hasFinish = /['"]agent\/request-finish['"]/.test(runtimeCode)
+    const hasLegacyError = /['"]agent\/request-error['"]/.test(runtimeCode)
+    if (hasFinish) requestEvent = 'agent/request-finish'
+    else if (hasLegacyError) requestEvent = 'legacy agent/request-error'
+    else issues.push('dsh-agent/src/runtime-types.ts exposes neither agent/request-finish nor legacy agent/request-error')
+  }
+
+  if (loop !== null) {
+    const loopCode = stripComments(loop)
+    const stepEnd = /append\s*\(\s*['"]step\/end['"]/.exec(loopCode)
+    const turnStopping = /['"]agent\/turn-stopping['"]/.exec(loopCode)
+    const turnEnd = /append\s*\(\s*['"]turn\/end['"]/.exec(loopCode)
+    if (stepEnd === null) issues.push('dsh-agent-loop/src/agent.ts missing append(step/end)')
+    if (turnStopping === null) issues.push('dsh-agent-loop/src/agent.ts missing agent/turn-stopping dispatch')
+    if (turnEnd === null) issues.push('dsh-agent-loop/src/agent.ts missing append(turn/end)')
+    if (stepEnd !== null && turnStopping !== null && turnEnd !== null
+      && !(stepEnd.index < turnStopping.index && turnStopping.index < turnEnd.index)) {
+      issues.push('dsh-agent-loop/src/agent.ts turn boundary order must be step/end -> agent/turn-stopping -> turn/end')
+    }
+  }
+
+  if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+  return {
+    id,
+    status: 'pass',
+    details: `agent/created, agent/inbox/inserted, agent/pre-step, agent/turn-stopping present; inject/steer present; loop order step/end -> agent/turn-stopping -> turn/end; request event=${requestEvent}`,
+  }
+}
+
+function checkSessionProjectionAndUsage(reader, pluginRoot) {
+  const id = 'session-projection-and-usage'
+  const issues = []
+  const projection = readHostFileRequired(reader, 'dsh-session-projection', 'src/index.ts', issues)
+  const commands = readHostFileRequired(reader, 'dsh-commands', 'src/index.ts', issues)
+  const sessionStore = readHostFileRequired(reader, 'dsh-session-store', 'src/index.ts', issues)
+  const usage = readHostFileRequired(reader, 'dsh-token-meter', 'src/usage-projection.ts', issues)
+
+  if (projection !== null) {
+    const code = stripComments(projection)
+    if (!/\bregister\s*\(/.test(code)) issues.push('dsh-session-projection/src/index.ts missing register()')
+    if (!/\bstateOf\s*\(/.test(code)) issues.push('dsh-session-projection/src/index.ts missing stateOf()')
+  }
+  if (commands !== null) {
+    const code = stripComments(commands)
+    for (const event of ['command/run', 'command/done']) {
+      if (!new RegExp(`['"]${escapeRegExp(event)}['"]`).test(code)) issues.push(`dsh-commands/src/index.ts missing event: ${event}`)
+    }
+  }
+  if (sessionStore !== null) {
+    const code = stripComments(sessionStore)
+    if (!/reenter/i.test(code) || !/another append/i.test(code)) {
+      issues.push('dsh-session-store/src/index.ts missing append reentrancy error containing "reenter"/"another append"')
+    }
+  }
+  let stateVersion = null
+  if (usage !== null) {
+    const code = stripComments(usage)
+    const keyIndex = code.search(/key\s*:\s*['"]tokenUsage['"]/)
+    if (keyIndex < 0) {
+      issues.push('dsh-token-meter/src/usage-projection.ts missing tokenUsage projection key')
+    } else {
+      const region = code.slice(keyIndex, keyIndex + 3000)
+      const versionMatch = /stateVersion\s*:\s*(\d+)/.exec(region)
+      if (versionMatch === null) issues.push('dsh-token-meter/src/usage-projection.ts tokenUsage missing numeric stateVersion')
+      else stateVersion = Number(versionMatch[1])
+      if (!/\bwire\s*:\s*\{/.test(region) || !/\bviewSchema\b/.test(region) || !/\bview\s*:/.test(region)) {
+        issues.push('dsh-token-meter/src/usage-projection.ts tokenUsage missing wire { viewSchema, view }')
+      }
+    }
+  }
+
+  if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+  return {
+    id,
+    status: 'pass',
+    details: `sessionProjections.register/stateOf present; command/run + command/done present; session.append reentrancy guard present; tokenUsage stateVersion=${stateVersion} wire(viewSchema/view) present`,
+  }
+}
+
+function checkLlmCatalogAndRefreshEvents(reader, pluginRoot) {
+  const id = 'llm-catalog-and-refresh-events'
+  const issues = []
+  const llmIndex = readHostFileRequired(reader, 'dsh-llm', 'src/index.ts', issues)
+  const llmTypes = readHostFileRequired(reader, 'dsh-llm', 'src/types.ts', issues)
+  const credentialsTypes = readHostFileRequired(reader, 'dsh-credentials', 'src/types.ts', issues)
+  const extras = []
+
+  if (llmIndex !== null) {
+    const code = stripComments(llmIndex)
+    for (const method of ['listProviders', 'listModels', 'resolveModelInfo', 'prepareCall']) {
+      if (!new RegExp(`\\b${method}\\s*\\(`).test(code)) issues.push(`dsh-llm/src/index.ts missing method: ${method}`)
+    }
+  }
+  const llmSource = `${llmTypes ?? ''}\n${llmIndex ?? ''}`
+  if (!/['"]llm\/adapters-updated['"]/.test(llmSource)) issues.push('dsh-llm missing llm/adapters-updated event')
+  if (/['"]llm\/models-updated['"]/.test(llmSource)) extras.push('llm/models-updated')
+  if (credentialsTypes !== null) {
+    if (!/['"]credentials\/reference-updated['"]/.test(credentialsTypes)) {
+      issues.push('dsh-credentials/src/types.ts missing credentials/reference-updated event')
+    }
+    if (/['"]credentials\/record-updated['"]/.test(credentialsTypes)) extras.push('credentials/record-updated')
+  }
+
+  if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+  const extraDetails = extras.length > 0 ? `; newer refresh events present: ${extras.join(', ')}` : '; newer refresh events absent (0.3 baseline accepted)'
+  return {
+    id,
+    status: 'pass',
+    details: `LLM methods listProviders/listModels/resolveModelInfo/prepareCall present; events llm/adapters-updated + credentials/reference-updated${extraDetails}`,
+  }
+}
+
 export function verifyHostContracts(reader, pluginRoot = PLUGIN_ROOT) {
   if (reader === null || typeof reader !== 'object' || typeof reader.readHostFile !== 'function') {
     throw new TypeError('reader must expose readHostFile(pkgName, relPath)')
@@ -1035,6 +1374,11 @@ export function verifyHostContracts(reader, pluginRoot = PLUGIN_ROOT) {
     ['tool-result-pruner', checkToolResultPruner],
     ['session-events', checkSessionEvents],
     ['client-input-and-slots', checkClientInputAndSlots],
+    ['manifest-and-host-version', checkManifestAndHostVersion],
+    ['cordis-remote-service-keys', checkCordisRemoteServiceKeys],
+    ['agent-events-and-turn-boundary', checkAgentEventsAndTurnBoundary],
+    ['session-projection-and-usage', checkSessionProjectionAndUsage],
+    ['llm-catalog-and-refresh-events', checkLlmCatalogAndRefreshEvents],
   ]
   return checks.map(([id, fn]) => {
     try {
@@ -1132,7 +1476,7 @@ function prepareReader(args, env) {
     return { status: 'skip', path: resolvedPath, reason: 'no node_modules/@deepseek-ai or @deepseek-ai directory found' }
   }
   // 常见误传：把 Electron 解包后的 resources\app 传进来（少一层 dsh\）。它同样含 node_modules/@deepseek-ai，
-  // 但宿主源码在 app\dsh\node_modules\@deepseek-ai 下，直接继续只会报 7 条 missing host file。
+  // 但宿主源码在 app\dsh\node_modules\@deepseek-ai 下，直接继续只会报一串 missing host file。
   if ((source.origin === '--dsh-root' || source.origin === 'DSH_ROOT') && basename(resolvedPath) !== 'dsh') {
     const nested = join(resolvedPath, 'dsh')
     if (isDirectory(nested) && dirHasHost(nested)) {

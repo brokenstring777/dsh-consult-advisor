@@ -16,6 +16,7 @@ import {
   createDirReader,
   parseLlmFailureCodes,
   readAsarFile,
+  satisfiesSemverRange,
   verifyHostContracts,
 } from '../scripts/check-host-contracts.mjs'
 
@@ -29,6 +30,11 @@ const CHECK_IDS = [
   'tool-result-pruner',
   'session-events',
   'client-input-and-slots',
+  'manifest-and-host-version',
+  'cordis-remote-service-keys',
+  'agent-events-and-turn-boundary',
+  'session-projection-and-usage',
+  'llm-catalog-and-refresh-events',
 ]
 
 const HOST_FIXTURE = Object.freeze({
@@ -54,6 +60,13 @@ const HOST_FIXTURE = Object.freeze({
     '',
   ].join('\n'),
   'dsh-llm/src/types.ts': [
+    "declare module '@deepseek-ai/cordis' {",
+    '  interface Events {',
+    "    'llm/adapters-updated'(): void",
+    "    'llm/models-updated'(): void",
+    '  }',
+    '}',
+    '',
     'export interface LlmFailure {',
     '  readonly message: string',
     '  readonly code: string',
@@ -153,7 +166,99 @@ const HOST_FIXTURE = Object.freeze({
     '  UNSTORABLE_PROVIDER_ID: {},',
     '} as const',
     '',
-  ].join('\n'),  'dsh-compaction-image-offload/src/projection.ts': [
+  ].join('\n'),  'dsh-app-boot/package.json': JSON.stringify({ name: '@deepseek-ai/dsh-app-boot', version: '0.4.0-rc.1' }) + '\n',
+  'dsh-api-gateway/src/client/index.ts': [
+    'function remoteServiceKey(namespace: string): `remote:${string}` {',
+    '  return `remote:${namespace}`',
+    '}',
+    '',
+  ].join('\n'),
+  'cordis/src/utils.ts': [
+    'export function normalizeServiceName(name: string): string {',
+    "  return name.includes('.') ? name.replaceAll('.', ':') : name",
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-agent/src/runtime-types.ts': [
+    'export interface Agent {',
+    '  inject(message: UserMessage): void',
+    '  steer(message: UserMessage): void',
+    '}',
+    "declare module '@deepseek-ai/cordis' {",
+    '  interface Events {',
+    "    'agent/created'(this: unknown, payload: { agent: unknown }): void",
+    "    'agent/inbox/inserted'(this: unknown, payload: { agent: unknown; message: unknown }): void",
+    "    'agent/pre-step'(this: unknown, payload: { agent: unknown }, next: () => Promise<unknown>): Promise<unknown>",
+    "    'agent/turn-stopping'(this: unknown, payload: { agent: unknown; turn: number }): Promise<void> | void",
+    "    'agent/request-finish'(this: unknown, payload: { agent: unknown }): Promise<unknown>",
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-agent-loop/src/agent.ts': [
+    'export class Loop {',
+    '  async run(): Promise<void> {',
+    "    this.session.append('step/end', { turn, step })",
+    "    await this.dispatch.serial('agent/turn-stopping', { turn, signal })",
+    "    this.session.append('turn/end', { turn, reason })",
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-session-projection/src/index.ts': [
+    'export class SessionProjectionRegistry {',
+    '  register(definition: unknown): unknown { return definition }',
+    '  stateOf(session: unknown): unknown { return session }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-commands/src/index.ts': [
+    'export class CommandRuntime {',
+    '  settle(result: unknown): void {',
+    "    this.appendLifecycle(agent.session, 'command/run', { commandId, source: { kind: 'user' } })",
+    "    this.appendLifecycle(agent.session, 'command/done', { commandId, kind: result.kind })",
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-session-store/src/index.ts': [
+    'export class LiveSession {',
+    '  append(): void {',
+    "    throw new Error('session append cannot reenter while another append is being published')",
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-token-meter/src/usage-projection.ts': [
+    'export const tokenUsageProjectionDefinition = {',
+    "  key: 'tokenUsage',",
+    '  stateVersion: 3,',
+    '  stateSchema: tokenUsageStateSchema,',
+    '  init: () => ({ totals: zeroBuckets(), last: null }),',
+    '  apply: (state, event) => state,',
+    '  wire: { viewSchema: projectionSchema, view: state => state.totals },',
+    "} satisfies ProjectionDefinition<'tokenUsage', TokenUsageState>",
+    '',
+  ].join('\n'),
+  'dsh-llm/src/index.ts': [
+    'export class LlmRuntime {',
+    '  listProviders(): unknown[] { return [] }',
+    '  async listModels(provider: string): Promise<unknown[]> { return [] }',
+    '  async resolveModelInfo(provider: string, model: string): Promise<unknown> { return undefined }',
+    '  async prepareCall(config: unknown): Promise<unknown> { return undefined }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-credentials/src/types.ts': [
+    "declare module '@deepseek-ai/cordis' {",
+    '  interface Events {',
+    "    'credentials/reference-updated'(ref: unknown): void",
+    "    'credentials/record-updated'(key: unknown): void",
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-compaction-image-offload/src/projection.ts': [
     'export interface ImageOffloadTarget {',
     '  seq: SessionSeq',
     '  imageIndexes: number[]',
@@ -276,7 +381,7 @@ function runChecker(args, envOverrides = {}) {
   })
 }
 
-test('合成 ASAR 与普通目录：createAsarReader/createDirReader 读取一致，7 组契约全部 pass', () => {
+test('合成 ASAR 与普通目录：createAsarReader/createDirReader 读取一致，12 组契约全部 pass', () => {
   for (const prefix of ['', 'dsh/']) {
     withTempDir((dir) => {
       const archivePath = join(dir, 'app.asar')
@@ -439,12 +544,12 @@ test('CLI 找不到宿主路径：默认输出 SKIP 且退出 0，--strict 退�
   })
 })
 
-test('CLI --dsh-root 合成目录：7 组契约全部通过并退出 0', () => {
+test('CLI --dsh-root 合成目录：12 组契约全部通过并退出 0', () => {
   withTempDir((dir) => {
     writeHostDir(dir, HOST_FIXTURE, 'node_modules')
     const result = runChecker(['--dsh-root', dir])
     assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+    assert.match(result.stdout, /summary: 12 pass, 0 warn, 0 fail/)
   })
 })
 
@@ -459,7 +564,7 @@ test('P3-4 win32 自动发现：只有解包目录 resources\\app\\dsh（无 app
     const unpacked = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(unpacked.status, 0, unpacked.stderr || unpacked.stdout)
     assert.match(unpacked.stdout, /\(dir: .*resources[\\/]app[\\/]dsh\)/)
-    assert.match(unpacked.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+    assert.match(unpacked.stdout, /summary: 12 pass, 0 warn, 0 fail/)
 
     // 场景 B：解包目录与 app.asar 并存 → 优先解包目录（dir）
     writeFileSync(join(resources, 'app.asar'), buildAsar(HOST_FIXTURE, 'dsh/'))
@@ -472,11 +577,11 @@ test('P3-4 win32 自动发现：只有解包目录 resources\\app\\dsh（无 app
     const asarOnly = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(asarOnly.status, 0, asarOnly.stderr || asarOnly.stdout)
     assert.match(asarOnly.stdout, /\(asar: .*app\.asar\)/)
-    assert.match(asarOnly.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+    assert.match(asarOnly.stdout, /summary: 12 pass, 0 warn, 0 fail/)
   })
 })
 
-test('P3-4 --dsh-root 少一层（指向 resources\\app）：给出可操作提示，而不是 7 条 missing host file', () => {
+test('P3-4 --dsh-root 少一层（指向 resources\\app）：给出可操作提示，而不是一串 missing host file', () => {
   withTempDir((dir) => {
     const app = join(dir, 'resources', 'app')
     // resources\app 下同时有 node_modules\@deepseek-ai（让 dirHasHost 为真）和 dsh\ 子目录（真正的宿主源码）
@@ -488,7 +593,7 @@ test('P3-4 --dsh-root 少一层（指向 resources\\app）：给出可操作提�
     assert.equal(short.status, 1, '少一层的路径应以非零退出并提示')
     assert.match(short.stderr, /live one level deeper/)
     assert.ok(short.stderr.includes(join(app, 'dsh')), '提示中应给出应传的正确路径')
-    assert.doesNotMatch(short.stdout, /missing host file/, '不应再以 7 条 missing host file 的形式误导')
+    assert.doesNotMatch(short.stdout, /missing host file/, '不应再以一串 missing host file 的形式误导')
 
     const shortJson = runChecker(['--dsh-root', app, '--json'])
     assert.equal(shortJson.status, 1)
@@ -499,7 +604,7 @@ test('P3-4 --dsh-root 少一层（指向 resources\\app）：给出可操作提�
     // 按提示传正确路径即全绿
     const fixed = runChecker(['--dsh-root', join(app, 'dsh')])
     assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
-    assert.match(fixed.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+    assert.match(fixed.stdout, /summary: 12 pass, 0 warn, 0 fail/)
   })
 })
 
@@ -515,12 +620,154 @@ test('P3-4 win32 自动发现：resources\\app\\dsh 存在但不是宿主目录�
     const viaAsar = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(viaAsar.status, 0, viaAsar.stderr || viaAsar.stdout)
     assert.match(viaAsar.stdout, /\(asar: .*app\.asar\)/, '应回落到 app.asar，而不是把无关 dsh 目录当宿主')
-    assert.match(viaAsar.stdout, /summary: 7 pass, 0 warn, 0 fail/)
+    assert.match(viaAsar.stdout, /summary: 12 pass, 0 warn, 0 fail/)
 
     // 对照：一旦该目录真的含宿主包，则优先走解包目录
     writeHostDir(join(resources, 'app', 'dsh'), HOST_FIXTURE, 'node_modules')
     const viaDir = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(viaDir.status, 0, viaDir.stderr || viaDir.stdout)
     assert.match(viaDir.stdout, /\(dir: .*resources[\\/]app[\\/]dsh\)/)
+  })
+})
+
+test('SemVer 范围助手：0.4 兼容范围与上游 Node 引擎范围判定正确', () => {
+  const range = '>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0'
+  for (const version of ['0.3.0-rc.1', '0.3.0-rc.5', '0.4.0-rc.1', '0.4.0']) {
+    assert.equal(satisfiesSemverRange(version, range), true, version)
+  }
+  for (const version of ['0.4.0-alpha.1', '0.5.0-rc.1']) {
+    assert.equal(satisfiesSemverRange(version, range), false, version)
+  }
+  const nodeRange = '^24.22.3 || >=26.13.1'
+  assert.equal(satisfiesSemverRange('24.22.3', nodeRange), true)
+  assert.equal(satisfiesSemverRange('24.19.0', nodeRange), false)
+  assert.equal(satisfiesSemverRange('26.13.1', nodeRange), true)
+})
+
+test('0.3 风格 dot 服务键：即使 Cordis 没有 normalizeServiceName 也兼容通过', () => {
+  const fixture = {
+    ...HOST_FIXTURE,
+    'dsh-api-gateway/src/client/index.ts': [
+      'function remoteServiceKey(namespace: string): string {',
+      '  return `remote.${namespace}`',
+      '}',
+      '',
+    ].join('\n'),
+    'cordis/src/utils.ts': 'export const noNormalizer = true\n',
+  }
+  withTempDir((dir) => {
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    assert.equal(byId['cordis-remote-service-keys'].status, 'pass', byId['cordis-remote-service-keys'].details)
+    assert.match(byId['cordis-remote-service-keys'].details, /remote\.<namespace>/)
+    assert.equal(checks.filter(check => check.status === 'fail').length, 0)
+  })
+})
+
+test('0.4 风格 colon 服务键但移除 normalizeServiceName：必须 fail 并提示迁移', () => {
+  const fixture = {
+    ...HOST_FIXTURE,
+    'cordis/src/utils.ts': 'export const noNormalizer = true\n',
+  }
+  withTempDir((dir) => {
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    assert.equal(byId['cordis-remote-service-keys'].status, 'fail', byId['cordis-remote-service-keys'].details)
+    assert.match(byId['cordis-remote-service-keys'].details, /normalizeServiceName/)
+    for (const other of checks) {
+      if (other.id === 'cordis-remote-service-keys') continue
+      assert.equal(other.status, 'pass', `${other.id}: ${other.details}`)
+    }
+  })
+})
+
+test('manifest-and-host-version：Host 版本不满足 engines.dsh 必须 fail', () => {
+  const manifest = JSON.parse(HOST_FIXTURE['dsh-app-boot/package.json'])
+  manifest.version = '0.5.0-rc.1'
+  const fixture = {
+    ...HOST_FIXTURE,
+    'dsh-app-boot/package.json': JSON.stringify(manifest),
+  }
+  withTempDir((dir) => {
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    assert.equal(byId['manifest-and-host-version'].status, 'fail', byId['manifest-and-host-version'].details)
+    assert.match(byId['manifest-and-host-version'].details, /engines\.dsh/)
+    for (const other of checks) {
+      if (other.id === 'manifest-and-host-version') continue
+      assert.equal(other.status, 'pass', `${other.id}: ${other.details}`)
+    }
+  })
+})
+
+test('manifest-and-host-version：Host engines.node 高于当前 Node 只 warn 不 fail', () => {
+  withTempDir((dir) => {
+    writeHostDir(dir, HOST_FIXTURE, 'node_modules')
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: '@deepseek-ai/dsh-root',
+      version: '0.4.0-rc.1',
+      engines: { node: '>=99.0.0' },
+    }), 'utf8')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    assert.equal(byId['manifest-and-host-version'].status, 'warn', byId['manifest-and-host-version'].details)
+    assert.match(byId['manifest-and-host-version'].details, /does not satisfy Host engines\.node/)
+    assert.equal(checks.filter(check => check.status === 'fail').length, 0)
+    for (const other of checks) {
+      if (other.id === 'manifest-and-host-version') continue
+      assert.equal(other.status, 'pass', `${other.id}: ${other.details}`)
+    }
+  })
+})
+
+test('0.3 兼容：旧 agent/request-error 与缺少 0.4 刷新事件都不 fail', () => {
+  const fixture = {
+    ...HOST_FIXTURE,
+    'dsh-agent/src/runtime-types.ts': HOST_FIXTURE['dsh-agent/src/runtime-types.ts']
+      .replace("'agent/request-finish'", "'agent/request-error'"),
+    'dsh-llm/src/types.ts': HOST_FIXTURE['dsh-llm/src/types.ts']
+      .replace("    'llm/models-updated'(): void\n", ''),
+    'dsh-credentials/src/types.ts': HOST_FIXTURE['dsh-credentials/src/types.ts']
+      .replace("    'credentials/record-updated'(key: unknown): void\n", ''),
+  }
+  withTempDir((dir) => {
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    assert.equal(byId['agent-events-and-turn-boundary'].status, 'pass', byId['agent-events-and-turn-boundary'].details)
+    assert.match(byId['agent-events-and-turn-boundary'].details, /legacy agent\/request-error/)
+    assert.equal(byId['llm-catalog-and-refresh-events'].status, 'pass', byId['llm-catalog-and-refresh-events'].details)
+    assert.match(byId['llm-catalog-and-refresh-events'].details, /newer refresh events absent/)
+    for (const check of checks) assert.equal(check.status, 'pass', `${check.id}: ${check.details}`)
+  })
+})
+
+test('agent 回合边界顺序破坏：turn-stopping 落到 turn/end 之后必须 fail', () => {
+  const fixture = {
+    ...HOST_FIXTURE,
+    'dsh-agent-loop/src/agent.ts': [
+      'export class Loop {',
+      '  async run(): Promise<void> {',
+      "    this.session.append('step/end', { turn, step })",
+      "    this.session.append('turn/end', { turn, reason })",
+      "    await this.dispatch.serial('agent/turn-stopping', { turn, signal })",
+      '  }',
+      '}',
+      '',
+    ].join('\n'),
+  }
+  withTempDir((dir) => {
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    assert.equal(byId['agent-events-and-turn-boundary'].status, 'fail', byId['agent-events-and-turn-boundary'].details)
+    assert.match(byId['agent-events-and-turn-boundary'].details, /turn boundary order/)
+    for (const other of checks) {
+      if (other.id === 'agent-events-and-turn-boundary') continue
+      assert.equal(other.status, 'pass', `${other.id}: ${other.details}`)
+    }
   })
 })

@@ -572,6 +572,38 @@ test('P1-3 refreshCatalog：默认 2500ms 超时必清定时器、置 catalogLoa
   }
 })
 
+test('P1-3 refreshCatalog：0.4 目录/记录型凭据更新事件也触发刷新并在 dispose 后释放监听', async () => {
+  let version = 1
+  let reads = 0
+  const { panels, events, dispose } = makeDshGoRegistration({
+    readCatalog: async () => {
+      reads += 1
+      return { groups: [{ id: 'p1', name: 'P1', models: [{ id: `m${version}`, name: `M${version}` }] }] }
+    },
+    catalogRefreshTimeoutMs: 100,
+  })
+  try {
+    const modelPanel = panels.get('advisor-model')
+    modelPanel.actions['open-models']({ sessionId: 'sess-1' })
+    const first = await modelPanel.view({ sessionId: 'sess-1' })
+    assert.ok(JSON.stringify(first).includes('M1'), '初始目录应为 M1')
+    for (const event of ['llm/adapters-updated', 'credentials/reference-updated', 'llm/models-updated', 'credentials/record-updated']) {
+      version += 1
+      const before = reads
+      assert.equal(typeof events.get(event), 'function', `${event} 应已注册监听`)
+      events.get(event)()
+      await new Promise(r => setTimeout(r, 25))
+      assert.ok(reads > before, `${event} 应触发 refreshCatalog`)
+      const view = await modelPanel.view({ sessionId: 'sess-1' })
+      assert.ok(JSON.stringify(view).includes(`M${version}`), `${event} 应刷新到最新目录 M${version}`)
+    }
+    assert.equal(events.size, 4, '目录相关事件监听应为 4 个')
+  } finally {
+    dispose()
+  }
+  assert.equal(events.size, 0, '卸载后目录事件监听必须全部释放')
+})
+
 test('P1-3 refreshCatalog：抛错保留旧 catalogSnapshot，可用短超时真实返回不挂进程', async () => {
   let failNext = false
   const goodGroups = [{ id: 'p1', name: 'P1', models: [{ id: 'm1', name: 'M1' }] }]

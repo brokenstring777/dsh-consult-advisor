@@ -350,6 +350,12 @@ export function createDshGoHost(deps) {
       ctx.on?.('credentials/reference-updated', () => {
         void refreshCatalog().then(() => notifyConfigChanged())
       }),
+      ctx.on?.('llm/models-updated', () => {
+        void refreshCatalog().then(() => notifyConfigChanged())
+      }),
+      ctx.on?.('credentials/record-updated', () => {
+        void refreshCatalog().then(() => notifyConfigChanged())
+      }),
     ]
 
     // 面板：顾问控制与统计（开/关、协作模式、推理强度、跳转选模型 + 聚合统计）。

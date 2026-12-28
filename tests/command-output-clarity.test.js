@@ -607,5 +607,5 @@ test('/advisor ask 成功与失败为简洁中文，不含 [status=... reason=..
   const badAsk = await command.handler({ ...session('s1'), rawInput: ' ask openai/o3 --effort ultra 检查' })
   assert.equal(badAsk.kind, 'error')
   assert.equal(visibleLines(badAsk.text).length, 1, badAsk.text)
-  assert.match(badAsk.text, /^临时会诊参数有误：思考深度无效 "ultra"（可选：.*）；示例：\/advisor ask openai\/o3 检查这段实现。$/)
+  assert.match(badAsk.text, /^临时会诊参数有误：思考深度无效 "ultra"（可选：.*）；示例：\/advisor ask <provider>\/<model> 检查这段实现。$/)
 })
