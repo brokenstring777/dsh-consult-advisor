@@ -88,10 +88,10 @@ https://brokenstring777.github.io/dsh-consult-advisor/index.json
 
 ### 宿主兼容性与验证范围
 
-- 要求 **DSH `>=0.3.0-rc.1 <0.4.0-0`**（0.3 线）；**DSH 0.4 alpha 兼容不在本版承诺内**。已在隔离环境对 **DSH 0.3.0-rc.3** 实测（安装/加载、确认卡拒绝与超时零派发、minimax/breakthrough/proactive 三档策略、显式 audit 确认、卸载无残留）。
+- 要求 **DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`**（兼容 0.3 线与 `0.4.0-rc.1` 及之后的 0.4.x；未验证的 `0.4.0-alpha.*` 与 `0.5.0+` 已排除）。已在隔离环境对 **DSH 0.3.0-rc.3**（安装/加载、确认卡拒绝与超时零派发、minimax/breakthrough/proactive 三档策略、显式 audit 确认、卸载无残留）与 **DSH 0.4.0-rc.1**（Node `24.22.3`，12 组契约校验、`cordis@4.3.0` P19 过渡层、`tokenUsage` v3 对账、HTTP 来源围栏与无头浏览器空态 UI）实测，并在本机 **DSH 0.4.0-rc.1** 桌面端实机验证 `consult_advisor`、`finalReview`、多行未闭合引号凭据脱敏与决策日志落盘。
 - **DSH 0.2.x 用户请留在 0.11.x 线**（最后一个兼容 0.2.x 的版本为 `0.11.4`）；`0.12.0` 是 DSH 0.3.x 线的首个正式版。
 - `finalReview` 转录字节扩至 **320,000 字节仅在**模型窗口已核实且未显式设置 `maxConversationBytes` 上限时生效；显式上限（含 `120000`）始终为硬顶，`proactive` 或未知窗口仍为 `120,000` 字节。
-- 验证范围：已在已见开发题与隔离 0.3.0-rc.3 宿主上验证；未见题未测试，不宣称正式净收益；不宣称省 token/省钱、绝对安全或保证不截断。
+- 验证范围：已在已见开发题、隔离 `0.3.0-rc.3` / `0.4.0-rc.1` 宿主及本机 `0.4.0-rc.1` 桌面端验证；`compaction-basic` 长上下文压缩、`auxiliary-model` 边界与受 `pi-ai 1.11.0` 影响的思考档位剔除路由尚未逐一实机覆盖，未见题未测试，不宣称正式净收益、省 token/省钱、绝对安全或保证不截断。
 
 ## 三条入口：本对话自决（无全局默认顾问）
 
@@ -121,7 +121,7 @@ https://brokenstring777.github.io/dsh-consult-advisor/index.json
 - **配置**：`auditPolicy`（仅显式标记 `explicit` / 关闭 `off`，默认 `explicit`）与 `auditFamilyPolicy`（尽量不同 `prefer_different` / 必须核实不同 `require_verified_different`，默认 `prefer_different`）可在设置页默认折叠的「高级选项 → 独立复核」中修改；选择 `require_verified_different` 且本机无法核实谱系时不外发，终态 `family_unverified`。`auditTimeoutMs`（默认 `100000`）与 `auditMarkTtlMs`（默认 `1800000`）仍只靠默认值或 profile patch 生效；深度/模板已固定为 `blind` / `general`，旧键 `auditDepth` / `auditTemplate` 已移除并静默忽略。
 - **首版不做**：领域检查清单已通过命令行 `/advisor audit <template>` 落地，暂不做 A2 两段核对请求、跨谱系自动证明与按风险自动排队。
 
-状态：0.15.4（按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、删除全局硬刹车并 fail-closed 迁移、`finalReview` 本对话开关默认关闭、已删除 `fallbackRoute`、设置页精简为四项全局高级配置、未显式 maxTokens 不下发且记录宿主实际生效值、修复 #40 脱敏正则回溯卡死；已在隔离环境实测 DSH 0.3.0-rc.3，0.4 alpha 兼容不在本版承诺内，DSH 0.2.x 用户请留在 0.11.4）。
+状态：0.15.5（兼容 DSH 0.3 线与 `0.4.0-rc.1+`、12 组宿主契约守卫与 Node 24.22.3 CI、多行未闭合引号凭据脱敏与行内反引号收口、`outputDiagnostics` 补记 `reasoningEffort` 与来源；按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、`finalReview` 本对话开关默认关闭、设置页精简为四项全局高级配置；DSH 0.2.x 用户请留在 0.11.4）。
 
 ## 三档协作模式
 
