@@ -6,6 +6,7 @@
  * - 绝不包含顾问正文、凭据、文件路径或工具参数。
  */
 
+import { REASONING_EFFORT_LEVELS } from './config.js'
 import { cutToBytes } from './redaction.js'
 import { normalizeUsage } from './usage.js'
 
@@ -80,6 +81,11 @@ export const HOST_MAX_TOKEN_SOURCES = Object.freeze([
   'unset', 'host_default', 'host_config', 'request_explicit', 'unknown',
 ])
 
+/** 实际下发 `reasoningEffort` 的解析来源枚举（对齐 `resolveEffectiveReasoningEffort().source`）。 */
+export const REASONING_EFFORT_SOURCES = Object.freeze([
+  'adapter_default', 'configured', 'fallback_undeclared', 'fallback_unsupported', 'unknown',
+])
+
 /** 输出诊断可记录的截断/未完成原因枚举。 */
 export const OUTPUT_DIAGNOSTIC_REASONS = Object.freeze([
   'none', 'max_tokens', 'collection_limit', 'local_clip', 'empty_output',
@@ -94,6 +100,8 @@ const HOST_VIS_SET = new Set(HOST_VISIBILITY)
 const BRIDGE_VIS_SET = new Set(BRIDGE_INPUT_VISIBILITY)
 const BUDGET_SOURCE_SET = new Set(MAX_OUTPUT_TOKEN_SOURCES)
 const HOST_MAX_TOKEN_SOURCE_SET = new Set(HOST_MAX_TOKEN_SOURCES)
+const REASONING_EFFORT_SET = new Set(['', ...REASONING_EFFORT_LEVELS])
+const REASONING_EFFORT_SOURCE_SET = new Set(REASONING_EFFORT_SOURCES)
 const DIAGNOSTIC_PARTIAL_SET = new Set(DIAGNOSTIC_PARTIAL_REASONS)
 const OUTPUT_DIAGNOSTIC_REASON_SET = new Set(OUTPUT_DIAGNOSTIC_REASONS)
 
@@ -322,6 +330,15 @@ export function buildOutputDiagnostics(input = {}) {
   const hostMaxTokensSource = HOST_MAX_TOKEN_SOURCE_SET.has(input?.hostMaxTokensSource)
     ? input.hostMaxTokensSource
     : (HOST_MAX_TOKEN_SOURCE_SET.has(response.hostMaxTokensSource) ? response.hostMaxTokensSource : 'unknown')
+  const normalizeEffort = val => {
+    if (typeof val !== 'string') return undefined
+    const trimmed = val.trim().toLowerCase()
+    return REASONING_EFFORT_SET.has(trimmed) ? trimmed : undefined
+  }
+  const reasoningEffort = normalizeEffort(input?.reasoningEffort) ?? normalizeEffort(response.reasoningEffort)
+  const reasoningEffortSource = REASONING_EFFORT_SOURCE_SET.has(input?.reasoningEffortSource)
+    ? input.reasoningEffortSource
+    : (REASONING_EFFORT_SOURCE_SET.has(response.reasoningEffortSource) ? response.reasoningEffortSource : undefined)
   const usage = normalizeUsage(response.usage ?? input?.usage)
   const maxResponseBytes = posInt(parsed?.maxBodyBytes) ?? posInt(input?.maxResponseBytes)
   const outputBytesBefore = nonNegInt(parsed?.outputBytesBefore)
@@ -365,6 +382,8 @@ export function buildOutputDiagnostics(input = {}) {
     maxOutputTokensSource,
     ...(hostMaxTokens === undefined ? {} : { hostMaxTokens }),
     hostMaxTokensSource,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(reasoningEffortSource === undefined ? {} : { reasoningEffortSource }),
     truncationReason,
     truncationReasons: Object.freeze(truncationReasons),
     ...(usage === undefined ? {} : {
