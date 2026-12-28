@@ -345,6 +345,8 @@ async function dispatchOnce(ctx, request) {
         ...result,
         ...(preparedMeta.maxTokens === undefined ? {} : { hostMaxTokens: preparedMeta.maxTokens }),
         hostMaxTokensSource,
+        ...(typeof preparedMeta.reasoningEffort === 'string' ? { reasoningEffort: preparedMeta.reasoningEffort } : {}),
+        ...(typeof preparedMeta.reasoningEffortSource === 'string' ? { reasoningEffortSource: preparedMeta.reasoningEffortSource } : {}),
       }
     }
     // 句柄随结果交回调用方：结算要等实际用量记完，不能在这里释放。
@@ -407,6 +409,8 @@ async function dispatchBody(ctx, request, reservationHandle, onUsage, onPrepared
   onPrepared?.({
     maxTokens: preparedMaxTokens,
     adapterDefaulted: prepared.adapterDefaults?.maxTokens === true,
+    reasoningEffort: effectiveEffort,
+    reasoningEffortSource: effortResolution.source,
   })
 
   if (signal.aborted) return { status: abortStatus(signal) }

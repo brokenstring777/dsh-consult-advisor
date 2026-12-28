@@ -39,6 +39,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, resolve } from 'node:path'
 import { DISPOSITIONS, RESPONSE } from './adoption.js'
+import { REASONING_EFFORT_LEVELS } from './config.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES } from './advisor-protocol.js'
 import { AUDIT_TEMPLATES } from './audit-protocol.js'
 import { CONTEXT_STRATEGIES } from './context-budget.js'
@@ -55,6 +56,7 @@ import {
   OUTPUT_DIAGNOSTIC_REASONS,
   OUTPUT_INCOMPLETE_REASONS,
   HOST_MAX_TOKEN_SOURCES,
+  REASONING_EFFORT_SOURCES,
 } from './output-integrity.js'
 
 /** 默认日志文件名。 */
@@ -284,6 +286,8 @@ export const COVERAGE_MISSING_REASONS = Object.freeze([
 const COVERAGE_MISSING_REASON_SET = new Set(COVERAGE_MISSING_REASONS)
 const OUTPUT_DIAGNOSTIC_REASON_SET = new Set(OUTPUT_DIAGNOSTIC_REASONS)
 const HOST_MAX_TOKEN_SOURCE_SET = new Set(HOST_MAX_TOKEN_SOURCES)
+const REASONING_EFFORT_SET = new Set(['', ...REASONING_EFFORT_LEVELS])
+const REASONING_EFFORT_SOURCE_SET = new Set(REASONING_EFFORT_SOURCES)
 
 function normalizeOutputTruncation(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -328,6 +332,12 @@ function normalizeOutputDiagnostics(value) {
   const hostMaxTokens = nonNegInt(value.hostMaxTokens, MAX_LOG_TOKENS)
   if (hostMaxTokens !== undefined) out.hostMaxTokens = hostMaxTokens
   if (HOST_MAX_TOKEN_SOURCE_SET.has(value.hostMaxTokensSource)) out.hostMaxTokensSource = value.hostMaxTokensSource
+  if (typeof value.reasoningEffort === 'string' && REASONING_EFFORT_SET.has(value.reasoningEffort)) {
+    out.reasoningEffort = value.reasoningEffort
+  }
+  if (REASONING_EFFORT_SOURCE_SET.has(value.reasoningEffortSource)) {
+    out.reasoningEffortSource = value.reasoningEffortSource
+  }
   for (const key of ['maxResponseBytes', 'outputBytesBefore', 'bodyBytesAfterClip', 'markerBytes', 'outputBytesAfter']) {
     const bytes = nonNegInt(value[key], MAX_LOG_BYTES)
     if (bytes !== undefined) out[key] = bytes

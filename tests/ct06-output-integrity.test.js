@@ -1050,3 +1050,99 @@ test('CT-06 审查 P2 组合回归: finish.reason=null 防崩溃、probe 拒残�
   assert.equal(silentRev.outputBytesBefore, Buffer.byteLength('NO_CONCERNS', 'utf8'))
 
 })
+
+test('决策日志观测：reasoningEffort 与 reasoningEffortSource 全链路透传、保留空串并严格校验白名单', async () => {
+  const makeCtx = () => ({
+    llm: {
+      async prepareCall(cfg) {
+        return {
+          config: { provider: cfg.provider, model: cfg.model },
+          adapterDefaults: {},
+          async *stream() {
+            yield { type: 'text-delta', text: 'NO_CONCERNS' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      },
+    },
+  })
+  const cases = [
+    {
+      label: 'configured',
+      reasoningEffort: 'high',
+      routeCapacity: { supportedEfforts: ['low', 'medium', 'high'] },
+      expectedEffort: 'high',
+      expectedSource: 'configured',
+    },
+    {
+      label: 'adapter_default',
+      reasoningEffort: '',
+      routeCapacity: { supportedEfforts: ['low', 'medium', 'high'] },
+      expectedEffort: '',
+      expectedSource: 'adapter_default',
+    },
+    {
+      label: 'fallback_undeclared',
+      reasoningEffort: 'xhigh',
+      routeCapacity: { supportedEfforts: ['low', 'medium'] },
+      expectedEffort: '',
+      expectedSource: 'fallback_undeclared',
+    },
+    {
+      label: 'fallback_unsupported',
+      reasoningEffort: 'high',
+      routeCapacity: { reasoningExplicitlyUnsupported: true },
+      expectedEffort: '',
+      expectedSource: 'fallback_unsupported',
+    },
+  ]
+  for (const item of cases) {
+    const response = await requestAdvisor(makeCtx(), {
+      provider: 'test-prov',
+      model: 'test-model',
+      reasoningEffort: item.reasoningEffort,
+      routeCapacity: item.routeCapacity,
+      payloadText: 'hello',
+      signal: new AbortController().signal,
+      onDispatch() {},
+    })
+    assert.equal(response.status, 'ok', item.label)
+    assert.equal(response.reasoningEffort, item.expectedEffort, item.label)
+    assert.equal(response.reasoningEffortSource, item.expectedSource, item.label)
+    const diag = buildOutputDiagnostics({ provider: 'test-prov', response })
+    assert.equal(diag.reasoningEffort, item.expectedEffort, item.label)
+    assert.equal(diag.reasoningEffortSource, item.expectedSource, item.label)
+    const sanitized = sanitizeLogEntry({
+      kind: 'decision',
+      id: `d-${item.label}`,
+      sessionId: 's-effort',
+      channel: 'finalReview',
+      status: 'ok',
+      outputDiagnostics: diag,
+    }, Date.now())
+    assert.equal(sanitized.outputDiagnostics.reasoningEffort, item.expectedEffort, item.label)
+    assert.equal(sanitized.outputDiagnostics.reasoningEffortSource, item.expectedSource, item.label)
+  }
+
+  // 未提供字段时保持 undefined（不向旧日志/旧测试强塞占位值）
+  const legacyDiag = buildOutputDiagnostics({ provider: 'test-prov', response: { status: 'ok' } })
+  assert.equal(Object.hasOwn(legacyDiag, 'reasoningEffort'), false)
+  assert.equal(Object.hasOwn(legacyDiag, 'reasoningEffortSource'), false)
+
+  // 非法枚举与非严格大小写/空白在写入侧白名单中被剔除
+  for (const badEffort of ['ultra', 'HIGH', ' high ', 123, null]) {
+    const clean = sanitizeLogEntry({
+      kind: 'decision',
+      id: 'd-bad-effort',
+      outputDiagnostics: { reasoningEffort: badEffort, reasoningEffortSource: 'invalid_src' },
+    }, Date.now())
+    assert.equal(Object.hasOwn(clean.outputDiagnostics, 'reasoningEffort'), false, String(badEffort))
+    assert.equal(Object.hasOwn(clean.outputDiagnostics, 'reasoningEffortSource'), false)
+  }
+  const badDiag = buildOutputDiagnostics({
+    provider: 'test-prov',
+    response: { status: 'ok', reasoningEffort: 'ultra', reasoningEffortSource: 'bogus' },
+  })
+  assert.equal(Object.hasOwn(badDiag, 'reasoningEffort'), false)
+  assert.equal(Object.hasOwn(badDiag, 'reasoningEffortSource'), false)
+})
