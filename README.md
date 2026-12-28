@@ -34,8 +34,9 @@ In 0.15.0, `fallbackRoute` was removed, and after the 0.15.2 cleanup O6 defines 
 
 ## Host compatibility
 
-- Supports the **DSH 0.3 line** (`engines.dsh`: `>=0.3.0-rc.1 <0.4.0-0`).
-- **DSH 0.4 alpha compatibility is not promised in this release.**
+- Supports the **DSH 0.3 line** and **DSH 0.4.0-rc.1+** (`engines.dsh`: `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`; unverified `0.4.0-alpha.*` and `0.5.0+` are excluded).
+- Verified with isolated smoke checks on `0.3.0-rc.3` and `0.4.0-rc.1` (Node `24.22.3`, 12 host contract checks passing, `cordis@4.3.0` P19 shim, `tokenUsage` v3 parity, HTTP guards, and headless UI), plus live desktop `0.4.0-rc.1` verification of `consult_advisor`, `finalReview`, multiline unclosed-credential redaction, and decision logging.
+- Deferred live-matrix coverage: `compaction-basic` interaction, `auxiliary-model` edge cases, and `pi-ai 1.11.0` removed reasoning-effort options on affected routes.
 
 ## Development
 

@@ -2,6 +2,15 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
+## 0.15.5 (2026-12-28)
+
+### 兼容性与守卫增强
+- DSH `v0.4.0-rc.1` 兼容适配与 5 组宿主契约守卫（PR #91）：`package.json` 与 `package-lock.json` 将 `engines.dsh` 及 `peerDependencies["@deepseek-ai/dsh-tools"]` 同步放宽至 `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`（排除未验证的 `0.4.0-alpha.*` 与 `0.5.0+`）；`src/main-usage.js` 对齐宿主 `tokenUsage` v3（`assistant/attempt` 流含 `finish` chunk 时关闭替换槽，含相同四桶早退路径）；`index.js` 与 `src/dsh-go/host.js` 补监听 `llm/models-updated` 与 `credentials/record-updated` 并在卸载时释放 disposer；`scripts/check-host-contracts.mjs` 扩展为 12 组契约校验（含 Cordis `remote:<namespace>` + `normalizeServiceName` 过渡层检查与零依赖 SemVer 范围助手）；`client-src/entry.js` / `client.js` 保留点号键并补注 Cordis P19 过渡层；用户可见命令示例中的 `openai/o3` 替换为 `<provider>/<model>`；`.github/workflows/ci.yml` 新增 Node `24.22.3` 的 `check-node24` CI 作业。
+
+### 修复与可观测性
+- 多行未闭合引号凭据脱敏与行内反引号收口（PR #92）：`src/redaction.js` 将 `unclosed-tail-credential` 规则升级为逐行线性扫描（保留原始 `\r\n` / `\n` / `\r` 与行尾空白），封口工具输出尾行（如 `bytes=51` / `exit_code=0`）、多行提示词及 Markdown 代码块围栏前的漏报；对成对 Markdown 行内反引号片段内的非反引号未闭合引号在闭合反引号前收口，同时保证普通未闭合引号值内的字面反引号不提前截断漏密；调整 `SECRET_RULES` 顺序防止同行多段反引号跨界配对；新增合成夹具 `SYNTHETIC_TAIL_LITERAL_BT` / `SYNTHETIC_TAIL_PAIRED_BT` 及多行/端到端/ReDoS 线性回归单测。
+- 决策日志记录实际 `reasoningEffort` 与解析来源（PR #93）：`src/advisor-client.js`、`src/output-integrity.js` 与 `src/decision-log.js` 在 `outputDiagnostics` 中补记白名单枚举 `reasoningEffort`（保留空串 `''` 区分适配器默认与历史未记录记录）与 `reasoningEffortSource`（`adapter_default` / `configured` / `fallback_undeclared` / `fallback_unsupported` / `unknown`），不新增 `DEFAULTS` 配置键（维持 58 键与冻结守卫不变），不改变调用与降档行为。
+
 ## 0.15.4 (2026-12-27)
 
 ### 修复与可靠性硬化

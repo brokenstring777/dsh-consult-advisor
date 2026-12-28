@@ -6,12 +6,13 @@
 
 | Version | Supported |
 |---|---|
-| 0.12.x (DSH 0.3.x) | ✅ |
+| 0.15.5+ (DSH 0.3.x / 0.4.0-rc.1+) | ✅ |
+| 0.12.x–0.15.4 (DSH 0.3.x) | ✅ |
 | 0.11.x (DSH 0.2.x) | ✅ |
 | 0.10.x | ✅ |
 | < 0.10 | ❌ |
 
-`0.12.x` requires DSH `>=0.3.0-rc.1 <0.4.0-0` (verified on 0.3.0-rc.3). DSH 0.2.x users should stay on the 0.11.x line (`0.11.4` is the last 0.2.x-compatible release).
+`0.15.5+` supports DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0` (isolated smoke & 12 host contract checks on `0.4.0-rc.1` plus live desktop verification of tool calls, `finalReview`, multiline redaction, and decision logging). `0.12.x`–`0.15.4` require DSH `>=0.3.0-rc.1 <0.4.0-0` (verified on 0.3.0-rc.3 / 0.3.0-rc.5). DSH 0.2.x users should stay on the 0.11.x line (`0.11.4` is the last 0.2.x-compatible release).
 
 ## Reporting a vulnerability
 
