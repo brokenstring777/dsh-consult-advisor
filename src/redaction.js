@@ -2065,16 +2065,18 @@ const SECRET_RULES = [
     ),
   },
   {
-    id: 'assigned-credential',
-    confidence: 'high',
-    scan: hasAssignedCredential,
-    mask: maskAssignedCredentials,
-  },
-  {
+    // 先于 assigned-credential 执行：防止同行多个 Markdown 行内反引号片段内的未闭合引号
+    // 被 container-pair / assigned-credential 跨反引号配对，吞掉中间正文并漏出第二处凭据。
     id: 'unclosed-tail-credential',
     confidence: 'high',
     scan: hasUnclosedTailCredential,
     mask: maskUnclosedTailCredential,
+  },
+  {
+    id: 'assigned-credential',
+    confidence: 'high',
+    scan: hasAssignedCredential,
+    mask: maskAssignedCredentials,
   },
   {
     id: 'xml-credential-tag',
@@ -3035,20 +3037,60 @@ function firstDefinedGroup(match, from, to) {
 /** 逆序分支的 value 命名组名（与七种开引号形态一一对应）。 */
 const REVERSE_VALUE_GROUPS = ['rvValDq', 'rvValSq', 'rvValBt', 'rvValEdq', 'rvValEsq', 'rvValDdq', 'rvValDsq']
 
+/** 行内凭据线索快筛（所有 UNCLOSED_TAIL_CREDENTIAL_RE 分支都含分隔符）。 */
+const UNCLOSED_TAIL_CLUE_RE = /[:=：＝]/
+
 /**
- * 线性查找文本物理末尾未闭合的高置信凭据值，返回其区间；无命中返回 null。
- * @param {string} text 原始文本。
+ * 判断普通片段在紧邻单反引号之前是否仍处于非反引号开引号的未闭合赋值值内。
+ * 直接复用主值原子（将最小长度 `{8,}` 放宽为 `*`），与 `UNCLOSED_TAIL_CREDENTIAL_RE` 保持单源；
+ * 用于在线性扫描里决定是否检查「跨过后续反引号直到行尾」的普通凭据，
+ * 避免 `a="1" \`password="...\`` 这类已闭合键值对在每段上重复触发整行正则。
+ */
+const OPEN_ASSIGN_QUOTE_BEFORE_BT_RE = new RegExp(
+  `[:=：＝]\\s*(?:(?<!\\\\)"${DOUBLE_QUOTED_CRED_VALUE.replace('{8,}', '*')}$|(?<!\\\\)'${SINGLE_QUOTED_CRED_VALUE.replace('{8,}', '*')}$|(?<!\\\\)\\\\"${ESCAPED_QUOTED_CRED_VALUE.replace('{8,}', '*')}$|(?<!\\\\)\\\\'${ESCAPED_QUOTED_CRED_VALUE.replace('{8,}', '*')}$|\\\\{2}"${ESCAPED_QUOTED_CRED_VALUE.replace('{8,}', '*')}$|\\\\{2}'${ESCAPED_QUOTED_CRED_VALUE.replace('{8,}', '*')}$)`,
+)
+
+/**
+ * 线性收集单行内所有未转义且不隶属于连续反引号串（如 `` `` `` / ``` ``` ```）的单反引号下标。
+ * @param {string} line 单行文本。
+ * @returns {number[]} 单反引号下标（严格递增）。
+ */
+function collectUnescapedSingleBackticks(line) {
+  const indices = []
+  const len = line.length
+  let i = 0
+  let backslashes = 0
+  while (i < len) {
+    const ch = line[i]
+    if (ch === '\\') {
+      backslashes += 1
+      i += 1
+      continue
+    }
+    if (ch === '`') {
+      const escaped = (backslashes & 1) === 1
+      backslashes = 0
+      let runEnd = i + 1
+      while (runEnd < len && line[runEnd] === '`') runEnd += 1
+      if (!escaped && runEnd - i === 1) {
+        indices.push(i)
+      }
+      i = runEnd
+      continue
+    }
+    backslashes = 0
+    i += 1
+  }
+  return indices
+}
+
+/**
+ * 校验单次 `UNCLOSED_TAIL_CREDENTIAL_RE` 匹配结果并返回绝对区间；不满足凭据键/信息量时返回 null。
+ * @param {RegExpExecArray|null} match 正则匹配结果（需带 `d` 标志 `indices`）。
+ * @param {number} offset 匹配目标子串在原文本中的起始偏移。
  * @returns {{valueStart: number, valueEnd: number}|null}
  */
-function findUnclosedTailCredentialSpan(text) {
-  if (typeof text !== 'string' || text.length < 12) return null
-  // 值必须延伸到物理末尾：先剥掉尾部空白再匹配，避免「尾部有换行」就整体绕过。
-  let end = text.length
-  while (end > 0 && /\s/.test(text[end - 1])) end -= 1
-  if (end < 12) return null
-  const body = text.slice(0, end)
-  UNCLOSED_TAIL_CREDENTIAL_RE.lastIndex = 0
-  const match = UNCLOSED_TAIL_CREDENTIAL_RE.exec(body)
+function evaluateUnclosedTailMatch(match, offset) {
   if (match === null || match.indices === undefined) return null
   const groups = match.indices.groups
   // 逆序分支：value 已闭合、name 未闭合在末尾。区间直接取 indices，不用 lastIndexOf ——
@@ -3063,7 +3105,7 @@ function findUnclosedTailCredentialSpan(text) {
     if (valueGroup === null) return null
     if (!isInformativeTailCredentialValue(match.groups[valueGroup])) return null
     const [valueStart, valueEnd] = groups[valueGroup]
-    return { valueStart, valueEnd }
+    return { valueStart: offset + valueStart, valueEnd: offset + valueEnd }
   }
   // 容器分支（组 2）：name 的值必须是凭据键，避免 K8s `name: hostname` / `name: image` 等普通键值对被误伤。
   if (match[2] !== undefined) {
@@ -3078,17 +3120,160 @@ function findUnclosedTailCredentialSpan(text) {
   const vg = firstDefinedGroup(match, 4, 10)
   if (vg < 0) return null
   if (!isInformativeTailCredentialValue(match[vg])) return null
-  return { valueStart: match.indices[vg][0], valueEnd: match.indices[vg][1] }
+  return {
+    valueStart: offset + match.indices[vg][0],
+    valueEnd: offset + match.indices[vg][1],
+  }
+}
+
+/**
+ * 在单行切片 `[start, end)` 上执行一次未闭合尾部凭据匹配（剥离切片末尾空白）。
+ * @param {string} line 单行文本。
+ * @param {number} start 切片起点。
+ * @param {number} end 切片终点。
+ * @param {number} lineOffset 该行在原文本中的起始偏移。
+ * @returns {{valueStart: number, valueEnd: number}|null}
+ */
+function matchUnclosedTailSegment(line, start, end, lineOffset) {
+  let segEnd = end
+  while (segEnd > start && /\s/.test(line[segEnd - 1])) segEnd -= 1
+  if (segEnd - start < 12) return null
+  const segment = start === 0 && segEnd === line.length ? line : line.slice(start, segEnd)
+  if (!UNCLOSED_TAIL_CLUE_RE.test(segment)) return null
+  UNCLOSED_TAIL_CREDENTIAL_RE.lastIndex = 0
+  return evaluateUnclosedTailMatch(UNCLOSED_TAIL_CREDENTIAL_RE.exec(segment), lineOffset + start)
+}
+
+/**
+ * 线性收集单行内全部未闭合凭据区间：
+ * - 无成对单反引号时，直接整行匹配（保留值内孤立反引号不被提前截断）；
+ * - 有成对单反引号时，按行内代码片段逐段收口，同时用 `OPEN_ASSIGN_QUOTE_BEFORE_BT_RE`
+ *   保住「普通未闭合引号值内恰好含成对反引号」的全段打码。
+ * @param {string} line 单行文本。
+ * @param {number} lineOffset 该行在原文本中的起始偏移。
+ * @param {boolean} stopAfterFirst 仅扫描时命中即停。
+ * @param {Array<{valueStart: number, valueEnd: number}>} out 输出区间数组。
+ * @returns {boolean} 是否至少命中一处。
+ */
+function collectLineUnclosedTailSpans(line, lineOffset, stopAfterFirst, out) {
+  let trimmedEnd = line.length
+  while (trimmedEnd > 0 && /\s/.test(line[trimmedEnd - 1])) trimmedEnd -= 1
+  if (trimmedEnd < 12) return false
+  const body = trimmedEnd === line.length ? line : line.slice(0, trimmedEnd)
+  if (!UNCLOSED_TAIL_CLUE_RE.test(body)) return false
+
+  if (!body.includes('`')) {
+    const span = matchUnclosedTailSegment(body, 0, body.length, lineOffset)
+    if (span === null) return false
+    out.push(span)
+    return true
+  }
+
+  const singleBackticks = collectUnescapedSingleBackticks(body)
+  if (singleBackticks.length < 2) {
+    const span = matchUnclosedTailSegment(body, 0, body.length, lineOffset)
+    if (span === null) return false
+    out.push(span)
+    return true
+  }
+
+  let matched = false
+  let cursor = 0
+  let btIdx = 0
+  let plainCache = null
+  while (cursor < body.length) {
+    while (btIdx < singleBackticks.length && singleBackticks[btIdx] < cursor) btIdx += 1
+    if (btIdx + 1 >= singleBackticks.length) {
+      const span = matchUnclosedTailSegment(body, cursor, body.length, lineOffset)
+      if (span !== null) {
+        out.push(span)
+        matched = true
+      }
+      break
+    }
+    const openBt = singleBackticks[btIdx]
+    const closeBt = singleBackticks[btIdx + 1]
+    if (cursor < openBt) {
+      const plainHead = body.slice(cursor, openBt)
+      if (UNCLOSED_TAIL_CLUE_RE.test(plainHead) && OPEN_ASSIGN_QUOTE_BEFORE_BT_RE.test(plainHead)) {
+        if (plainCache === null || plainCache.matchStart < cursor) {
+          const tail = cursor === 0 ? body : body.slice(cursor)
+          UNCLOSED_TAIL_CREDENTIAL_RE.lastIndex = 0
+          const m = UNCLOSED_TAIL_CREDENTIAL_RE.exec(tail)
+          if (m === null) {
+            plainCache = { matchStart: Infinity, span: null }
+          } else {
+            plainCache = {
+              matchStart: cursor + m.index,
+              span: evaluateUnclosedTailMatch(m, lineOffset + cursor),
+            }
+          }
+        }
+        if (plainCache.matchStart < openBt) {
+          if (plainCache.span !== null) {
+            out.push(plainCache.span)
+            matched = true
+            break
+          }
+          // 起点在 openBt 之前的候选已被分类/信息量拒绝且已延伸到行尾，避免后续反引号段重复扫描。
+          plainCache.matchStart = body.length
+        }
+      }
+    }
+    const codeSpan = matchUnclosedTailSegment(body, openBt + 1, closeBt, lineOffset)
+    if (codeSpan !== null) {
+      out.push(codeSpan)
+      matched = true
+      if (stopAfterFirst) return true
+    }
+    cursor = closeBt + 1
+    btIdx += 2
+  }
+  return matched
+}
+
+/**
+ * 线性逐行查找未闭合的高置信凭据值，返回全部绝对区间（保留原始行尾与行外正文）。
+ * @param {string} text 原始文本。
+ * @param {boolean} [stopAfterFirst=false] 仅检测是否存在时命中即停。
+ * @returns {Array<{valueStart: number, valueEnd: number}>}
+ */
+function findUnclosedTailCredentialSpans(text, stopAfterFirst = false) {
+  if (typeof text !== 'string' || text.length < 12) return []
+  const spans = []
+  const len = text.length
+  let pos = 0
+  while (pos < len) {
+    let lineEnd = pos
+    while (lineEnd < len && text[lineEnd] !== '\n' && text[lineEnd] !== '\r') lineEnd += 1
+    let nextPos = lineEnd
+    if (lineEnd < len) {
+      nextPos = text[lineEnd] === '\r' && text[lineEnd + 1] === '\n' ? lineEnd + 2 : lineEnd + 1
+    }
+    if (lineEnd - pos >= 12) {
+      const hit = collectLineUnclosedTailSpans(text.slice(pos, lineEnd), pos, stopAfterFirst, spans)
+      if (hit && stopAfterFirst) return spans
+    }
+    pos = nextPos
+  }
+  return spans
 }
 
 function hasUnclosedTailCredential(text) {
-  return findUnclosedTailCredentialSpan(text) !== null
+  return findUnclosedTailCredentialSpans(text, true).length > 0
 }
 
 function maskUnclosedTailCredential(text) {
-  const span = findUnclosedTailCredentialSpan(text)
-  if (span === null) return text
-  return `${text.slice(0, span.valueStart)}[凭据已脱敏]${text.slice(span.valueEnd)}`
+  const spans = findUnclosedTailCredentialSpans(text, false)
+  if (spans.length === 0) return text
+  const parts = []
+  let cursor = 0
+  for (const span of spans) {
+    parts.push(text.slice(cursor, span.valueStart), '[凭据已脱敏]')
+    cursor = span.valueEnd
+  }
+  parts.push(text.slice(cursor))
+  return parts.join('')
 }
 
 /**

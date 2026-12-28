@@ -157,6 +157,12 @@ export const SYNTHETIC_TAIL_ESCAPED_SQ = "abc\\'def12345"
 /** P1-1 边界：反引号值内含转义反引号（实际字符 ``abc\`def12345``）。 */
 export const SYNTHETIC_TAIL_ESCAPED_BT = 'abc\\`def12345'
 
+/** P1-1 多行反引号防截断：双引号值内含单个字面反引号（非行内代码场景）。 */
+export const SYNTHETIC_TAIL_LITERAL_BT = 'abc`def123456'
+
+/** P1-1 多行反引号防截断：双引号值内含成对字面反引号（非行内代码场景）。 */
+export const SYNTHETIC_TAIL_PAIRED_BT = 'abc`def`123456'
+
 /** P1-1 边界：逆序样例里的假令牌值。 */
 export const SYNTHETIC_TAIL_REVERSE_TOKEN = 'tokentoken12345'
 

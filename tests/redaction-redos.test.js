@@ -212,12 +212,23 @@ if (!isMainThread) {
       })
 
       await t.test('P1-1 unclosed-tail-credential：候选洪泛与超长未闭合值均线性完成且不误报', async () => {
-        // 大量「凭据键 + 开引号」候选，值被换行打断：每个候选都要被尝试，不得退化为二次回溯。
-        // 规则只针对文本**物理末尾**那一个未闭合值；中间行被换行打断的值不在本规则范围（交由 capped 路径的尾扫处理）。
+        // 大量「凭据键 + 开引号」候选，值被换行打断：逐行扫描后 4000 行全部被打码，且不得退化为二次回溯。
         const manyCandidates = `password="${SYNTHETIC_TAIL_FLOOD_PASSWORD}\n`.repeat(4000)
         const manyMasked = await run('maskSecrets', manyCandidates)
-        assert.ok(manyMasked.endsWith('password="[凭据已脱敏]\n'), '物理末尾的未闭合候选值应被打码')
-        assert.equal((manyMasked.match(/\[凭据已脱敏\]/g) ?? []).length, 1, '只打码物理末尾那一个')
+        assert.ok(manyMasked.endsWith('password="[凭据已脱敏]\n'), '末尾的未闭合候选值应被打码')
+        assert.equal((manyMasked.match(/\[凭据已脱敏\]/g) ?? []).length, 4000, '4000 行未闭合候选值应全部打码')
+        assert.ok(!manyMasked.includes(SYNTHETIC_TAIL_FLOOD_PASSWORD), '打码后不得残留任何合成口令')
+
+        // 多行 Markdown 行内反引号洪泛：2000 行均含未闭合凭据，全部精确收口在闭合反引号前且线性完成。
+        const btSecretFlood = `写入 \`{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\` 后文\n`.repeat(2000)
+        const btSecretMasked = await run('maskSecrets', btSecretFlood)
+        assert.equal((btSecretMasked.match(/\[凭据已脱敏\]/g) ?? []).length, 2000, '2000 行反引号内未闭合凭据应全部打码')
+        assert.ok(!btSecretMasked.includes(SYNTHETIC_BASIC_AUTH_B64), '打码后不得残留任何 Basic 载荷')
+        assert.equal((btSecretMasked.match(/` 后文\n/g) ?? []).length, 2000, '闭合反引号与后文应全部保留')
+        // 无凭据的多行反引号普通文本洪泛：零误报、不改写且线性完成。
+        const btBenignFlood = '参考 `key=value` 与 `foo="bar"` 后文说明\n'.repeat(4000)
+        assert.deepEqual(await run('scanHighConfidenceSecrets', btBenignFlood), [])
+        assert.equal(await run('maskSecrets', btBenignFlood), btBenignFlood)
 
         // 候选全部闭合（值后紧跟闭合引号）：新规则不介入，交回主规则，且无泄漏。
         const allClosed = `{"token":"${SYNTHETIC_TAIL_CLOSED_TOKEN}"}`.repeat(4000)
