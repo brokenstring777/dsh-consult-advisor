@@ -910,3 +910,33 @@ test('P1-1 边界：含转义引号 / 反斜杠 / 另一种引号的未闭合凭
     assert.ok(masked.payloadText.includes(content), `${JSON.stringify(content)}: 原文应完整保留，不被吞掉后文`)
   }
 })
+
+test('多行工具输出与用户消息反引号包裹的未闭合凭据在 mask/block 外发管线均正确处理', () => {
+  const containsLeak = (text) => SYNTHETIC_TAIL_LEAK_FRAGMENTS.some((fragment) => text.includes(fragment))
+  const cases = [
+    [
+      'tool-multiline-bytes-tail',
+      [{ role: 'tool', name: 'read_file', content: `{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\n\nbytes=51` }],
+      ['bytes=51', '{"name":"Authorization","value":"[凭据已脱敏]'],
+    ],
+    [
+      'user-multiline-inline-backtick',
+      [{ role: 'user', human: true, content: `2. 写入 \`{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\` 并用工具读取。\n3. 下一步` }],
+      ['`{"name":"Authorization","value":"[凭据已脱敏]` 并用工具读取。', '3. 下一步'],
+    ],
+  ]
+
+  for (const [label, msgs, keptFragments] of cases) {
+    const masked = prepareAdvisorOutbound(msgs, { secretPolicy: 'mask' })
+    assert.equal(masked.blocked, false, `${label}: mask 模式不应拦截`)
+    assert.ok(!containsLeak(masked.payloadText), `${label}: mask 模式不得泄漏原始凭据`)
+    assert.ok(masked.payloadText.includes('[凭据已脱敏]'), `${label}: mask 模式应落打码占位`)
+    for (const kept of keptFragments) {
+      assert.ok(masked.payloadText.includes(kept), `${label}: 应保留正文片段 ${JSON.stringify(kept)}`)
+    }
+    assert.deepEqual(scanHighConfidenceSecrets(masked.payloadText), [], `${label}: 外发文本复扫必须清零`)
+
+    const blocked = prepareAdvisorOutbound(msgs, { secretPolicy: 'block' })
+    assert.equal(blocked.blocked, true, `${label}: block 模式必须整包拦截`)
+  }
+})

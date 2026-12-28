@@ -29,7 +29,9 @@ import {
   SYNTHETIC_TAIL_ESCAPED_BT,
   SYNTHETIC_TAIL_ESCAPED_DQ,
   SYNTHETIC_TAIL_ESCAPED_SQ,
+  SYNTHETIC_TAIL_LITERAL_BT,
   SYNTHETIC_TAIL_MIXED_QUOTE,
+  SYNTHETIC_TAIL_PAIRED_BT,
   SYNTHETIC_TAIL_PASSWORD,
   SYNTHETIC_TAIL_REVERSE_TOKEN,
   SYNTHETIC_TAIL_SK_LIVE,
@@ -1845,4 +1847,98 @@ test('P1-1 逆序边界：value 以转义反斜杠结尾时仍须检出并只打
   assert.ok(scanHighConfidenceSecrets(input).includes('unclosed-tail-credential'), 'value 以 \\\\ 结尾的逆序样例应被检出')
   assert.equal(maskSecrets(input), '{"value":"[凭据已脱敏]","name":"Authorization', '打码必须落在 value，name 原样保留')
   assert.deepEqual(scanHighConfidenceSecrets('{"value":"[凭据已脱敏]","name":"Authorization'), [], '打码后复扫应清零')
+})
+
+test('多行未闭合引号凭据与 Markdown 行内反引号收口（含防提前截断与零误报反例）', () => {
+  const exactCases = [
+    [
+      'tool-output-bytes-tail',
+      `{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\n\nbytes=51`,
+      '{"name":"Authorization","value":"[凭据已脱敏]\n\nbytes=51',
+    ],
+    [
+      'tool-output-exit-code-tail',
+      `{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\nexit_code=0`,
+      '{"name":"Authorization","value":"[凭据已脱敏]\nexit_code=0',
+    ],
+    [
+      'markdown-fence',
+      `\`\`\`text\n{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\n\`\`\`\nnext turn`,
+      '```text\n{"name":"Authorization","value":"[凭据已脱敏]\n```\nnext turn',
+    ],
+    [
+      'mixed-multiline-crlf',
+      `{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\r\npassword="${SYNTHETIC_TAIL_PASSWORD}\r\n{"value":"${SYNTHETIC_TAIL_SK_LIVE}","name":"X-Api-Key\r\nok`,
+      '{"name":"Authorization","value":"[凭据已脱敏]\r\npassword="[凭据已脱敏]\r\n{"value":"[凭据已脱敏]","name":"X-Api-Key\r\nok',
+    ],
+    [
+      'reverse-trailing-backslash-multiline',
+      `{"value":"${SYNTHETIC_TAIL_TRAILING_BACKSLASH}","name":"Authorization\nnext`,
+      '{"value":"[凭据已脱敏]","name":"Authorization\nnext',
+    ],
+    [
+      'reverse-same-name-multiline',
+      '{"value":"Authorization","name":"Authorization\nnext',
+      '{"value":"[凭据已脱敏]","name":"Authorization\nnext',
+    ],
+    [
+      'inline-backtick-single-line',
+      `2. 写入 \`{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\` 并用工具读取。`,
+      '2. 写入 `{"name":"Authorization","value":"[凭据已脱敏]` 并用工具读取。',
+    ],
+    [
+      'inline-backtick-multiline',
+      `2. 写入 \`{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\` 并用工具读取。\n3. 下一步`,
+      '2. 写入 `{"name":"Authorization","value":"[凭据已脱敏]` 并用工具读取。\n3. 下一步',
+    ],
+    [
+      'inline-backtick-two-spans-same-line',
+      `第一处 \`{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\` 中间正文 \`password="${SYNTHETIC_TAIL_PASSWORD}\` 末尾正文`,
+      '第一处 `{"name":"Authorization","value":"[凭据已脱敏]` 中间正文 `password="[凭据已脱敏]` 末尾正文',
+    ],
+    [
+      'inline-backtick-reverse-container',
+      `写入 \`{"value":"${SYNTHETIC_BASIC_AUTH_VALUE}","name":"Authorization\` 并用工具读取。`,
+      '写入 `{"value":"[凭据已脱敏]","name":"Authorization` 并用工具读取。',
+    ],
+    [
+      'inline-backtick-after-benign-span',
+      `先看 \`{"name":"hostname","value":"web-01.example.com\` 再看 \`{"name":"Authorization","value":"${SYNTHETIC_BASIC_AUTH_VALUE}\` 结束`,
+      '先看 `{"name":"hostname","value":"web-01.example.com` 再看 `{"name":"Authorization","value":"[凭据已脱敏]` 结束',
+    ],
+    [
+      'anti-truncation-single-literal-backtick',
+      `password="${SYNTHETIC_TAIL_LITERAL_BT}\nnext`,
+      'password="[凭据已脱敏]\nnext',
+    ],
+    [
+      'anti-truncation-paired-literal-backticks',
+      `password="${SYNTHETIC_TAIL_PAIRED_BT}\nnext`,
+      'password="[凭据已脱敏]\nnext',
+    ],
+  ]
+
+  for (const [label, input, expected] of exactCases) {
+    assert.ok(scanHighConfidenceSecrets(input).includes('unclosed-tail-credential'), `${label}: 应检出 unclosed-tail-credential`)
+    const masked = maskSecrets(input)
+    assert.equal(masked, expected, `${label}: 打码结果与预期不符`)
+    assert.deepEqual(scanHighConfidenceSecrets(masked), [], `${label}: 打码后复扫必须清零`)
+  }
+
+  // 防提前截断反例额外断言：反引号后半段字面内容不得残留。
+  assert.ok(!maskSecrets(`password="${SYNTHETIC_TAIL_LITERAL_BT}\nnext`).includes('def123456'))
+  assert.ok(!maskSecrets(`password="${SYNTHETIC_TAIL_PAIRED_BT}\nnext`).includes('123456'))
+
+  // 良性多行反例：非凭据容器 name、闭合短值、回归 #40 多行低信息量尾部均零误报、不改写。
+  for (const benign of [
+    '{"name":"hostname","value":"web-01.example.com\nnext',
+    'token="abc" hello\nnext',
+    "token='abc' hello\nnext",
+    'token=`abc` hello\nnext',
+    '\\"token\\":\\"abc\\",\\"other\\":\\"def\nnext',
+    '"password": "' + '\\u0041'.repeat(26) + ' ...\nnext',
+  ]) {
+    assert.deepEqual(scanHighConfidenceSecrets(benign), [], `良性多行文本不应判高置信: ${JSON.stringify(benign)}`)
+    assert.equal(maskSecrets(benign), benign, `良性多行文本不应被改写: ${JSON.stringify(benign)}`)
+  }
 })
