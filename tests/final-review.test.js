@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import { createFinalReviewHook, buildFinalReviewMessage } from '../src/final-review.js'
 import { createInsights } from '../src/insights.js'
+import { createDecisionLog } from '../src/decision-log.js'
 import { createRuntime } from '../src/runtime.js'
 import { buildAdvisorPolicy, FINAL_EVIDENCE_CHECK } from '../src/policy.js'
 import {
@@ -1092,6 +1093,207 @@ test('O8：仅调过一次 todo_write + 纯文本长答（>=200 码点）+ 显�
     await env.hook({ agent: env.agent, turn: 1, signal: new AbortController().signal })
     assert.equal(env.ctx.calls.length, 2, '同版纯文本长答不得重复二审')
     assert.equal(env.runtime.statsOf(env.session.id).finalReviewCalls, 1)
+  } finally {
+    env.cleanup()
+  }
+})
+
+
+const sleepMs = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+/**
+ * P1-3 / P1-4 回归夹具：真实 requestAdvisor + beginTurnGuard + makePhaseSignal 全链路离线驱动。
+ */
+function setupFinalReviewReliability(opts = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-p13-fr-'))
+  const logPath = join(dir, 'decisions.jsonl')
+  const config = {
+    ...CONFIG,
+    confirmBeforeSend: false,
+    confirmationTimeoutMs: 120000,
+    reasoningEffort: 'high',
+    maxOutputTokens: 2048,
+    maxResponseBytes: 65536,
+    ...(opts.config ?? {}),
+  }
+  const insights = createInsights({
+    readConfig: () => ({ ...config, decisionLogEnabled: true, decisionLogPath: logPath }),
+  })
+  const records = []
+  const origRecord = insights.record.bind(insights)
+  insights.record = entry => {
+    records.push(entry)
+    return origRecord(entry)
+  }
+  const runtime = createRuntime({ insights })
+  const callArgs = []
+  const origRecordCall = runtime.recordAdvisorCall.bind(runtime)
+  runtime.recordAdvisorCall = (sid, entry) => {
+    callArgs.push(entry)
+    return origRecordCall(sid, entry)
+  }
+  const appended = []
+  const session = {
+    id: opts.sessionId ?? ('s-fr-rel-' + Math.random().toString(16).slice(2)),
+    header: { delegationDepth: 0, isSeeded: false },
+    append(type, message, messageOpts) { appended.push({ type, message, opts: messageOpts }); return { seq: appended.length } },
+  }
+  const agent = makeAgent(session)
+  runtime.recordSessionEvent(session, userMessage('Fix the parser bug in merge'), 100)
+  runtime.recordSessionEvent(session, toolCall('write'), 100)
+  runtime.recordSessionEvent(session, assistantMessage('Fixed the merge function and verified tests.'), 100)
+
+  const sent = []
+  const asks = []
+  const warnings = []
+  const ctx = {
+    get: () => undefined,
+    logger: {
+      info() {},
+      warn(...args) { warnings.push(args) },
+      error() {},
+    },
+    userQuestions: {
+      async ask(input) {
+        const questions = input?.questions ?? []
+        asks.push(questions)
+        if (opts.confirmDelayMs) await sleepMs(opts.confirmDelayMs)
+        return { answers: [{ id: questions[0]?.id ?? 'consult-advisor-send', selected: ['发送这一次'] }] }
+      },
+    },
+    llm: {
+      async prepareCall(route) {
+        return {
+          config: { ...route, maxTokens: 4096 },
+          stream(request) {
+            sent.push(request)
+            return (async function* () {
+              try {
+                if (opts.hang === true) {
+                  yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }
+                  yield { type: 'text-delta', index: 0, text: 'partial draft before hang' }
+                  await new Promise(resolve => {
+                    const signal = request.signal
+                    if (signal?.aborted) { resolve(); return }
+                    signal?.addEventListener('abort', () => resolve(), { once: true })
+                  })
+                  return
+                }
+                yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 } }
+                yield { type: 'text-delta', index: 0, text: opts.reply ?? 'Check the sign handling in src/a.js' }
+                yield { type: 'finish', reason: { kind: 'stop' } }
+              } finally {
+                opts.onStreamClosed?.()
+              }
+            })()
+          },
+        }
+      },
+    },
+  }
+  const route = { enabled: true, provider: 'custom-gpt', model: 'gpt-6.2-sol' }
+  const hook = createFinalReviewHook({ ctx, readConfig: () => config, routeOf: () => route, runtime })
+  const run = () => hook({ agent, turn: 1, signal: new AbortController().signal })
+  const cleanup = () => rmSync(dir, { recursive: true, force: true })
+  return { config, ctx, runtime, insights, records, callArgs, appended, session, agent, sent, asks, warnings, logPath, run, cleanup }
+}
+
+test('P1-3 回归：confirmBeforeSend 确认耗时超过 finalReviewTimeoutMs 但未超 confirmationTimeoutMs 时正常派发并完成', async () => {
+  const env = setupFinalReviewReliability({
+    config: { confirmBeforeSend: true, finalReviewTimeoutMs: 40, confirmationTimeoutMs: 1000 },
+    confirmDelayMs: 100,
+  })
+  try {
+    await env.run()
+    assert.equal(env.asks.length >= 1, true, '应触发发送前确认卡')
+    assert.equal(env.sent.length, 1, '确认耗时未超 confirmationTimeoutMs，必须正常派发 LLM')
+    assert.equal(env.agent.injected.length, 1, '确认通过后的建议应正常交付主模型')
+    assert.equal(env.records.length, 1)
+    assert.equal(env.records[0].status, 'ok')
+    assert.equal(env.records.some(r => r.status === 'confirmation_timeout' || r.reason === 'confirmation_timeout'), false, '不得误报 confirmation_timeout')
+    assert.equal(env.appended.length, 0, '正常完成不得写入失败提示行')
+    const persisted = createDecisionLog({ path: env.logPath }).readAll().filter(r => r.kind === 'decision')
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].status, 'ok')
+    assert.equal(persisted[0].dispatched, true)
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('P1-4 回归：confirmBeforeSend:false 下 requestAdvisor 挂起触发 finalReviewTimeoutMs 时记 timeout、failed、落 outputDiagnostics 与可见失败行', async () => {
+  const env = setupFinalReviewReliability({
+    config: { confirmBeforeSend: false, finalReviewTimeoutMs: 40, reasoningEffort: 'high' },
+    hang: true,
+  })
+  try {
+    await env.run()
+    assert.equal(env.sent.length, 1, '应实际派发一次 LLM 请求')
+    assert.equal(env.agent.injected.length, 0, '超时的半成品建议不得交付主模型')
+    assert.equal(env.records.length, 1)
+    const rec = env.records[0]
+    assert.equal(rec.status, 'timeout')
+    assert.equal(rec.outcome, 'failed')
+    assert.equal(env.callArgs.length, 1)
+    assert.equal(env.callArgs[0].finalOutcome, 'failed')
+    assert.equal(rec.dispatched, true)
+    assert.equal(rec.failureKind, 'timeout')
+    assert.ok(rec.outputDiagnostics, '超时失败记录必须带 outputDiagnostics')
+    assert.equal(rec.outputDiagnostics.reasoningEffort, 'high')
+    assert.equal(rec.outputDiagnostics.reasoningEffortSource, 'configured')
+    assert.equal(rec.outputDiagnostics.hostVisibility, 'not_delivered')
+    assert.ok(rec.outputDiagnostics.truncationReasons?.includes('timeout'), 'truncationReasons 应含 timeout')
+
+    // 落盘并读回：确认经过 decision-log 白名单后 status / dispatched / reasoningEffort 均保留。
+    const persisted = createDecisionLog({ path: env.logPath }).readAll().filter(r => r.kind === 'decision')
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].status, 'timeout')
+    assert.equal(persisted[0].dispatched, true)
+    assert.equal(persisted[0].outputDiagnostics?.reasoningEffort, 'high')
+    assert.equal(persisted[0].outputDiagnostics?.reasoningEffortSource, 'configured')
+
+    const failureNotices = env.appended.filter(item => item.message?.source?.outcome === 'failed')
+    assert.equal(failureNotices.length, 1, '必须向会话写入一条可见失败提示行')
+    const text = String(failureNotices[0].message.content?.[0]?.text ?? '')
+    assert.ok(text.includes('<failure kind="timeout">'), '可见失败行必须标注 timeout 类别，实际：' + text)
+  } finally {
+    env.cleanup()
+  }
+})
+
+test('对照回归：在途期间新人工输入触发真正 superseded 时零送达、finalOutcome=superseded 且保留 outputDiagnostics', async () => {
+  let env
+  env = setupFinalReviewReliability({
+    config: { confirmBeforeSend: false, finalReviewTimeoutMs: 5000, reasoningEffort: 'high' },
+    onStreamClosed: () => {
+      // 流结束收尾时新人工输入到达：触发 inbox/turn guard 作废，请求计时窗口本身并未超时。
+      env.runtime.cancelAgent(env.agent)
+    },
+  })
+  try {
+    await env.run()
+    assert.equal(env.sent.length, 1, '在途请求已实际发出过一次')
+    assert.equal(env.agent.injected.length, 0, '作废后建议不得注入主模型（零送达）')
+    assert.equal(env.records.length, 1)
+    const rec = env.records[0]
+    assert.equal(env.callArgs.length, 1)
+    assert.equal(env.callArgs[0].finalOutcome, 'superseded')
+    assert.equal(rec.status, 'cancelled')
+    assert.equal(rec.advice, undefined, '作废记录不得带可投递 advice')
+    assert.ok(rec.outputDiagnostics, 'superseded 也必须保留基于 response 构造的 outputDiagnostics')
+    const od = rec.outputDiagnostics
+    assert.equal(od.hostVisibility, 'not_delivered')
+    assert.equal(od.reasoningEffort, 'high')
+    assert.equal(od.reasoningEffortSource, 'configured')
+    assert.equal(od.hostMaxTokens, 4096)
+    assert.ok(typeof od.hostMaxTokensSource === 'string' && od.hostMaxTokensSource !== '')
+
+    const persisted = createDecisionLog({ path: env.logPath }).readAll().filter(r => r.kind === 'decision')
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].outputDiagnostics?.hostMaxTokens, 4096)
+    assert.equal(persisted[0].outputDiagnostics?.reasoningEffort, 'high')
+    // 作废不是请求超时：不得追加 timeout 失败提示行。
+    assert.equal(env.appended.filter(item => item.message?.source?.outcome === 'failed').length, 0)
   } finally {
     env.cleanup()
   }

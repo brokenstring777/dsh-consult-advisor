@@ -142,17 +142,21 @@ const PACK_VERSION_RE = /^ev\d+-(?:edited-)?[0-9a-f]{6,64}$/
 
 /** 写入侧按记录类型整体白名单化的固定枚举表（绝不落自由正文）。 */
 const LOG_CHANNELS = new Set(['tool', 'proactive', 'finalReview', 'audit'])
-const LOG_STATUSES = new Set([
-  'ok', 'unavailable', 'provider_error', 'invalid_output', 'timeout', 'cancelled', 'stale',
-  'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
-  'handoff_failed', 'truncated', 'interrupted', 'declined', 'superseded', 'unknown',
-])
 /** 明确未到达物理 LLM 派发的前置拦截状态（兼容缺 `dispatched` 字段的历史日志）。 */
 const PRE_DISPATCH_STATUSES = new Set([
   'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
   'declined', 'interrupted', 'confirmation_timeout', 'policy_off', 'advisor_disabled',
   'out_of_scope', 'route_missing', 'route_blocked', 'family_unverified', 'budget_exhausted',
   'no_evidence', 'revoked', 'expired',
+])
+const LOG_STATUSES = new Set([
+  // 前置拦截状态一并入白名单：否则 status 落盘被剥除，读回后会被误判为已派发而虚增日预算。
+  ...PRE_DISPATCH_STATUSES,
+  'ok', 'unavailable', 'provider_error', 'invalid_output', 'timeout', 'cancelled', 'stale',
+  'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
+  'handoff_failed', 'truncated', 'interrupted', 'declined', 'superseded', 'unknown',
+  // audit 未传 extra.status 而直接作为 status 落盘的终态（前置构建期失败也会落此值）。
+  'advisor_failed',
 ])
 
 /**

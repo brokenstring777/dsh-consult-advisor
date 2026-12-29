@@ -5,6 +5,11 @@ import { normalizeConfig } from '../src/config.js'
 import { OUTPUT_SCHEMA } from '../src/result.js'
 import { advisorCardView } from '../src/dsh-go/views.js'
 import { createRuntime } from '../src/runtime.js'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { createDecisionLog } from '../src/decision-log.js'
+import { createInsights } from '../src/insights.js'
+import { join } from 'node:path'
 import { createTool as createRealTool, renderConversation } from '../src/tool.js'
 import { SYNTHETIC_API_KEY_24 } from './fixtures/synthetic-secrets.mjs'
 
@@ -1155,4 +1160,84 @@ test('模型声明上限不触发自动 maxTokens：硬顶/默认声明均不下
   assert.match(explicitOverCap.res.failureText ?? '', /来源=explicit_config/)
   assert.match(explicitOverCap.res.failureText ?? '', /宿主 prepareCall 实际生效 maxTokens=40000（request_explicit）/)
   assert.ok((explicitOverCap.res.failureText ?? '').includes(template))
+})
+
+
+test('P2-5：tool 内部 requestAdvisor reject 时不裸抛，落盘失败记账（不占日预算）并返回结构化 unavailable 结果', async () => {
+  const secretMarker = 'internal-tool-reject-marker'
+  const secretPath = '/home/doctor/secret-patient-file.txt'
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-p25-tool-'))
+  const logPath = join(dir, 'decisions.jsonl')
+  const config = {
+    ...CONFIG,
+    confirmBeforeSend: false,
+    budgetMaxCallsPerDay: 10,
+    decisionLogEnabled: true,
+    decisionLogPath: logPath,
+  }
+  let runtime
+  const insights = createInsights({
+    readConfig: () => config,
+    sessionUsage: sid => (runtime ? runtime.sessionUsageOf(sid) : { totalCalls: 0, totalTokens: 0 }),
+  })
+  runtime = createRuntime({ insights })
+  const recordCalls = []
+  const origRecordCall = runtime.recordAdvisorCall.bind(runtime)
+  runtime.recordAdvisorCall = (sid, entry) => {
+    recordCalls.push({ sessionId: sid, entry })
+    return origRecordCall(sid, entry)
+  }
+  const warnings = []
+  const ctx = makeCtx({ answer: ['发送这一次'] })
+  ctx.logger = { info() {}, warn(...args) { warnings.push(args) }, error() {} }
+  ctx.llm.prepareCall = async () => ({
+    get config() { throw new Error(secretMarker + ' ' + secretPath) },
+    stream() { throw new Error('must not reach stream') },
+  })
+  const session = { id: 's-tool-p25', header: { ...AGENT.session.header, delegationDepth: 0, isSeeded: false } }
+  const agent = { ...AGENT, session }
+
+  try {
+    const beforeDayCalls = runtime.budgetSnapshot(session.id).dayCalls
+    const res = await createTool(ctx, () => config, runtime).execute({ phase: 'plan' }, exec({ agent }))
+    const afterDayCalls = runtime.budgetSnapshot(session.id).dayCalls
+
+    assert.equal(res.status, 'unavailable')
+    assert.equal(res.reason, 'dispatch_failed')
+    assert.equal(res.failureKind, 'unknown')
+    assert.equal(res.route, CONFIG.provider + '/' + CONFIG.model)
+    assert.ok(typeof res.failureText === 'string' && res.failureText.length > 0)
+    assert.ok(!res.failureText.includes(secretMarker), '返回 failureText 不得包含原始 error.message')
+    assert.ok(!JSON.stringify(res).includes(secretMarker) && !JSON.stringify(res).includes(secretPath))
+
+    assert.equal(recordCalls.length, 1, 'catch 必须调用一次 recordAdvisorCall 完成记账')
+    const arg = recordCalls[0].entry
+    assert.equal(recordCalls[0].sessionId, session.id)
+    assert.equal(arg.status, 'unavailable')
+    assert.equal(arg.failureKind, 'unknown')
+    assert.equal(arg.dispatched, false)
+    assert.equal(arg.countFailureStat, true)
+    assert.equal(arg.dispatchTracked, false)
+    assert.equal(typeof arg.nudgeFollowed, 'boolean')
+    assert.ok(Number.isFinite(arg.durationMs) && arg.durationMs >= 0)
+    assert.equal(arg.strategy, config.strategy)
+
+    assert.equal(afterDayCalls, beforeDayCalls, '未证明物理发出的异常 reject 不占日调用预算')
+    assert.equal(afterDayCalls, 0)
+
+    const log = createDecisionLog({ path: logPath })
+    const persisted = log.readAll().filter(r => r.kind === 'decision')
+    assert.equal(persisted.length, 1)
+    assert.equal(persisted[0].status, 'unavailable')
+    assert.equal(persisted[0].dispatched, false)
+    assert.equal(persisted[0].failureKind, 'unknown')
+    assert.equal(log.dayTotals(persisted[0].day).calls, 0)
+    assert.ok(!readFileSync(logPath, 'utf8').includes(secretMarker), '决策日志原文也不得包含 error.message')
+
+    assert.equal(warnings.length >= 1, true, '异常摘要应写入 ctx.logger.warn')
+    assert.ok(warnings.some(args => JSON.stringify(args).includes(secretMarker)))
+    assert.equal(runtime.activeRequestStats(session.id).filter(item => item.outcome === 'pending').length, 0, '异常后不得遗留 pending 活动记录')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

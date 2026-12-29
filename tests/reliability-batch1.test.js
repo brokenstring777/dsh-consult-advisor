@@ -316,7 +316,12 @@ test('tool / advisor-ask：并发满额与 requestAdvisor 抛错时均无遗留 
   })
 
   const hToolThrow = makeToolHarness({ configPatch: { confirmBeforeSend: false }, prepareImpl: crashingPrepare })
-  await assert.rejects(() => hToolThrow.run(), /unexpected failure after prepareCall/)
+  const toolErr = await hToolThrow.run()
+  assert.equal(toolErr.status, 'unavailable')
+  assert.equal(toolErr.reason, 'dispatch_failed')
+  assert.equal(toolErr.failureKind, 'unknown')
+  assert.ok(typeof toolErr.failureText === 'string' && toolErr.failureText.length > 0)
+  assert.ok(!toolErr.failureText.includes('unexpected failure after prepareCall'), 'tool 可见失败文案不得包含原始异常信息')
   assert.equal(pendingOf(hToolThrow.runtime, hToolThrow.sessionId).length, 0, 'tool 在 requestAdvisor 抛错后必须兜底收尾活动')
   assert.ok(hToolThrow.runtime.activeRequestStats(hToolThrow.sessionId).every(item => item.outcome !== 'pending' && item.terminalAt !== undefined))
 
