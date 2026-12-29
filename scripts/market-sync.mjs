@@ -2,7 +2,7 @@
 /**
  * 插件多市场同步（CI 与本地共用）。
  *
- * 发版后做三件事：
+ * 发版后做四件事：
  *   1. 等 npm 上出现 package.json 的 version（registry 传播有 1–2 分钟延迟）；
  *   2. 重建并校验 market/index.json，让 source 从 git 切到 npm；
  *   3. 线上核验 Pages 索引是否已指向新版本（--no-remote-verify 可跳过）；
