@@ -2,6 +2,18 @@
 
 All notable changes to `dsh-consult-advisor` are documented here.
 
+## 0.15.6 (2026-12-30)
+
+### 兼容性前瞻加固与宿主契约守卫
+- Cordis `0.4.1+` `serial/bail` 防护、`pilotPreset: 'cordis'` 别名兼容与 13 组宿主契约守卫（PR #96）：`index.js` 在 `agent/turn-stopping` 注册边界丢弃回调返回值、`src/tool-visibility.js` 的 `agent/created` 显式返回 `undefined`，避免未来误返 `false` 截断 Cordis `0.4.1+` `serial` 派发；`src/config.js` 的 `isPilotPreset` 与全仓 4 处调用点透传 `agent`，兼容 DSH `0.4.1+` 将 `'cordis'` 规范化为 `'standard'`（`DEFAULTS` 维持 58 键不变）；`scripts/check-host-contracts.mjs` 修复注释漏过滤（Nit 2）与派发调用收窄（Nit 1），补齐 `settings.section` 插槽校验并新增第 13 组 `agent-tool-registry`（`./pipeline` 导出与 `register`/`get`/`getAll`/`set`）。
+
+### 运行时可靠性修复
+- 决策日志状态白名单、收尾复核超时窗口与前端探活 404 分流（PR #97）：`src/decision-log.js` 将 `PRE_DISPATCH_STATUSES` 18 项单源展开并入 `LOG_STATUSES` 并补入 `advisor_failed`，修复写入/读回剥除 `status` 导致缺 `dispatched` 历史记录被误判为已派发而虚增日预算的缺陷；`src/final-review.js` 将请求计时从确认前 `beginTurnGuard` 迁至确认通过后的独立 `makePhaseSignal`，解耦确认与请求超时预算，并让请求超时自然落入可见失败分支（记 `finalOutcome: 'failed'`、落完整 `outputDiagnostics`、挂 `<failure kind="timeout">` 行）；`src/final-review.js`、`src/proactive.js`、`src/audit.js` 在作废分支保留原始 `response` 的 `outputDiagnostics`（含 `hostMaxTokens*` / `reasoningEffort*`）；统一 `src/audit.js` 与 `src/tool.js` 异常捕获的预算与固定失败模板口径；`client-src/catalog.js`、`client-src/i18n.js`、`client.js` 修复 `postProbe` 对结构化 HTTP 404（`session_not_found`）的透传与中英文提示，空体或非 JSON 才回落 `no_endpoint`。
+
+### 门禁、观测脚本与文档清理
+- `npm run check` 全覆盖与 `scripts/report.mjs` 口径校准（PR #98）：补齐 `package.json` `scripts.check` 漏检的 7 个受跟踪脚本/模块（75 → 82 项，含 `src/bounded-map.js`）并在 `tests/peer-deps.test.js` 加入防漏检离线守卫；`scripts/report.mjs` 统一按 `isDispatchedDecision` 计派发与早退、移除 `readRecords` 的主文件 `existsSync` 短路以兼容仅剩轮转分片时的读取、新增纯枚举 `dispatchConfig` 汇总 `reasoningEffort`/`reasoningEffortSource`/`hostMaxTokensSource`（非法值归 `unrecorded` 且不虚增有效计数），并仅在 `fallbacks > 0` 时渲染降级换路次数；修正 `scripts/market-sync.mjs` 头注释计数。
+- 文档事实校准、站内断链清零与零引用死代码清理（PR #99）：同步 5 处现行支持声明的 `check:host` 组数（12 → 13）、更新 `docs/ROADMAP.md` 58 键与按对话自决口径、对齐 `docs/PUBLISHING.zh.md` 发布清单与 `peerDependencies`-only 依赖契约、更正 `README.zh.md` 设置页说明与 DSH 徽章、移除已删机制残留文案并修复全部 5 处站内断链；删除 12 项零引用死导出、3 处纯转发再导出及 5 项未导出内部死代码，并重建 `client.js`。
+
 ## 0.15.5 (2026-12-28)
 
 ### 兼容性与守卫增强

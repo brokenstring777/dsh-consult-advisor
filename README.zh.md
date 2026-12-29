@@ -121,7 +121,7 @@ https://brokenstring777.github.io/dsh-consult-advisor/index.json
 - **配置**：`auditPolicy`（仅显式标记 `explicit` / 关闭 `off`，默认 `explicit`）与 `auditFamilyPolicy`（尽量不同 `prefer_different` / 必须核实不同 `require_verified_different`，默认 `prefer_different`）不显示在桌面设置页（设置页仅保留外发前确认 / 脱敏 / 隐私档位 / 决策日志四项），需通过 profile 配置（如 `cordis.patch.yml`）修改；选择 `require_verified_different` 且本机无法核实谱系时不外发，终态 `family_unverified`。`auditTimeoutMs`（默认 `100000`）与 `auditMarkTtlMs`（默认 `1800000`）仍只靠默认值或 profile patch 生效；深度/模板已固定为 `blind` / `general`，旧键 `auditDepth` / `auditTemplate` 已移除并静默忽略。
 - **首版不做**：领域检查清单已通过命令行 `/advisor audit <template>` 落地，暂不做 A2 两段核对请求、跨谱系自动证明与按风险自动排队。
 
-状态：0.15.5（兼容 DSH 0.3 线与 `0.4.0-rc.1+`、13 组宿主契约守卫与 Node 24.22.3 CI、多行未闭合引号凭据脱敏与行内反引号收口、`outputDiagnostics` 补记 `reasoningEffort` 与来源；按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、`finalReview` 本对话开关默认关闭、设置页精简为四项全局高级配置；DSH 0.2.x 用户请留在 0.11.4）。
+状态：0.15.6（兼容 DSH 0.3 线与 `0.4.0-rc.1+`、13 组宿主契约守卫与 Cordis `0.4.1+` `serial/bail` 防护、`decision-log` 状态白名单与 `finalReview` 超时可见性修复、`postProbe` 404 分流、`npm run check` 82 文件全覆盖与 `report.mjs` 下发档位汇总；按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、`finalReview` 本对话开关默认关闭、设置页精简为四项全局高级配置；DSH 0.2.x 用户请留在 0.11.4）。
 
 ## 三档协作模式
 
