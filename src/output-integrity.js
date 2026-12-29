@@ -16,9 +16,8 @@ export const LOCAL_CLIP_MARKER = '[The advice was cut off here at the plugin loc
 /** DSH `@deepseek-ai/dsh-compaction-tool-result-pruner` 的固定中段修剪标记。 */
 export const HOST_PRUNE_MARKER = '\n\n[... tool result middle pruned ...]\n\n'
 
-/** DSH 工具结果修剪器默认阈值与尾部保护区（Unicode 码点）。 */
+/** DSH 工具结果修剪器默认阈值（Unicode 码点）。 */
 export const HOST_PRUNE_DEFAULT_THRESHOLD_CHARS = 8192
-export const HOST_PRUNE_DEFAULT_TAIL_CHARS = 1024
 
 /** 上游模型生成终态完整性枚举。 */
 export const GENERATION_INTEGRITY = Object.freeze([

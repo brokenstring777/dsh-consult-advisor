@@ -54,14 +54,6 @@ export const COVERAGE_GAPS = Object.freeze([
   'batch_budget_insufficient', // 仅兼容历史日志；新计划通过 batchSkipReason 解释跳批。
 ])
 
-/** 证据必要性级别。 */
-export const EVIDENCE_LEVELS = Object.freeze([
-  'required_task',
-  'required_evidence',
-  'relevant_background',
-  'optional_history',
-])
-
 /** compact 模式下早期只读工具正文预览上限（字节）。 */
 const COMPACT_READ_PREVIEW_BYTES = 1200
 

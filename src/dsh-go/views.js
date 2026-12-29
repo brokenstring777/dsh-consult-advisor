@@ -188,16 +188,6 @@ const STATUS_VIEW = Object.freeze({
 })
 
 /**
- * 裁决 → 语气。
- * @type {Record<string, string>}
- */
-const VERDICT_TONE = Object.freeze({
-  on_track: 'good',
-  issues_found: 'warn',
-  insufficient_evidence: 'info',
-})
-
-/**
  * 把顾问正文里的块级 Markdown（标题、表格）整理成适合手机 `text` 节点的紧凑文本，
  * 围栏代码块内部原样保留。
  * @param {string} raw 原始建议文本。

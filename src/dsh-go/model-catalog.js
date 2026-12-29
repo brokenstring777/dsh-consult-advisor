@@ -12,15 +12,6 @@
  * 一个 provider 目录读失败不影响其余（宿主自己也这么做）。
  */
 
-/** 一个模型在目录里的最小形状。 */
-export const CATALOG_MODEL = Object.freeze({
-  provider: '',
-  providerName: '',
-  id: '',
-  name: '',
-  description: undefined,
-})
-
 const MODEL_CAP_KEYS = Object.freeze([
   'contextWindow',
   'maxContextTokens',

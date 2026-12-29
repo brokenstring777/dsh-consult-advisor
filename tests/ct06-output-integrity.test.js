@@ -7,7 +7,6 @@ import test from 'node:test'
 import { requestAdvisor } from '../src/advisor-client.js'
 import {
   buildOutputTruncation,
-  LOCAL_CLIP_MARKER,
   parseAdvisorOutput,
   partialReasonsOf,
 } from '../src/advisor-protocol.js'
@@ -30,6 +29,7 @@ import {
   extractAdvisorMetaDecisionId,
   HOST_PRUNE_MARKER,
   isHostPrunedToolResultEvent,
+  LOCAL_CLIP_MARKER,
   recoverOriginalToolResult,
 } from '../src/output-integrity.js'
 import { probeAdvisorRoute } from '../src/probe.js'

@@ -11,7 +11,7 @@
 ## Safety boundary (unchanged by packaging)
 
 - Outbound context still goes through the shared redaction and credential policy before sending.
-- Explicit audit always requires whole-pack confirmation, and a feasible multi-batch plan always requires confirmation; packaging and release settings do not lower these floors.
+- Explicit audit always requires whole-pack confirmation; packaging and release settings do not lower these floors.
 - Failures, timeouts and unconfirmed sends remain visible terminal outcomes; they are never recorded as delivered advice or a pass.
 
 For exact commands, workflows and rollback steps, see [PUBLISHING.zh.md](PUBLISHING.zh.md).

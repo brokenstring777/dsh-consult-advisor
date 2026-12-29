@@ -26,23 +26,6 @@ function resolveAdvisorRoute(value) {
   return { provider: p, model: m }
 }
 
-function normalizeStringList(raw) {
-  if (!Array.isArray(raw)) return []
-  var out = []
-  var seen = {}
-  for (var i = 0; i < raw.length; i += 1) {
-    if (typeof raw[i] !== 'string') continue
-    var trimmed = raw[i].trim()
-    var slash = trimmed.indexOf('/')
-    if (slash <= 0 || slash === trimmed.length - 1) continue
-    var key = normalizeKey(trimmed.slice(0, slash), trimmed.slice(slash + 1))
-    if (key === '' || seen[key]) continue
-    seen[key] = true
-    out.push(key)
-  }
-  return out
-}
-
 function formatDurationMs(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—'
   return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + 'ms'
@@ -86,17 +69,6 @@ function formatProbeFailureText(t, res) {
   if (status === 'no_endpoint') return t.probeErrNoEndpoint
   var detail = [reason, code, httpStatus].filter(Boolean).join(' / ') || status || 'failed'
   return t.probeErrGeneric.replace('{detail}', detail)
-}
-
-/**
- * 归一化预算上限：0 表示不限；非法值退回 0（不限）。
- * @param {unknown} raw 原始值。
- * @returns {number} 上限。
- */
-function normalizeBudgetLimit(raw) {
-  var n = typeof raw === 'string' ? Number(raw) : raw
-  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return 0
-  return Math.floor(n)
 }
 
 function resolveFetchFn() {
@@ -197,21 +169,6 @@ function postProbe(payload) {
   }, function () {
     return { ok: false, status: 'no_endpoint', reason: 'network_error' }
   })
-}
-
-/**
- * 归一化单图体积上限（字节）。
- *
- * 非法值**回落到默认值**（1048576 = 1 MB），不是 0：宿主侧配置归一化用的也是
- * 「非法即回落默认」，两边口径必须一致，否则输入框会显示「没设上限」，
- * 而实际生效的是 1 MB。
- * @param {unknown} raw 原始值。
- * @returns {number} 上限字节数。
- */
-function normalizeImageBytes(raw) {
-  var n = typeof raw === 'number' ? raw : Number(raw)
-  if (!Number.isFinite(n) || n <= 0) return 1048576
-  return Math.floor(n)
 }
 
 /**

@@ -23,9 +23,6 @@ import { clipAdvisorOutput } from './output-integrity.js'
 /** 协议版本：契约字段变了就换版本，解析侧按版本拒绝。 */
 export const AUDIT_PROTOCOL = 'audit-v1'
 
-/** 独立复核的阶段。首版只做盲答（A1），核对阶段（A2）属后续。 */
-export const AUDIT_STAGES = Object.freeze(['blind', 'compare'])
-
 /** 风险严重度。 */
 export const AUDIT_SEVERITIES = Object.freeze(['blocker', 'concern', 'nit'])
 
@@ -122,9 +119,6 @@ export function normalizeAuditTemplate(value) {
 
 /** 渲染领域检查清单时的关注优先级：`gap` → `unknown` → `met` → `na`。 */
 const CHECK_STATE_ORDER = Object.freeze({ gap: 0, unknown: 1, met: 2, na: 3 })
-
-/** 主模型对一条风险的处置动作。 */
-export const AUDIT_DISPOSITION_ACTIONS = Object.freeze(['accept', 'partial', 'maintain', 'defer'])
 
 /** 首版容量：超过就显式 partial，不静默截断成「顾问只说了这些」。 */
 export const AUDIT_CAPACITY = Object.freeze({

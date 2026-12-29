@@ -114,11 +114,6 @@ export function createAgentToolRegistry() {
     : new FallbackAgentToolRegistry()
 }
 
-/** 当前是否已解析到宿主 `@deepseek-ai/dsh-tools/pipeline` 的 `AgentToolRegistry`。 */
-export function hasHostAgentToolRegistry() {
-  return HostAgentToolRegistry !== undefined
-}
-
 /**
  * 安全读取 Agent 当前绑定的主模型选择（`agent.model.current()`）。
  * @param {object|undefined} agent 宿主 Agent。
