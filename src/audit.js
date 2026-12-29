@@ -636,7 +636,7 @@ export function createAuditHook(deps) {
       }
       if (config.enabled !== true) return finish('advisor_disabled', 'the advisor switch is off.')
       if (!isNativeTopLevel(agent)) return finish('out_of_scope', 'this session is not a native top-level session.')
-      if (!isPilotPreset(resolvePresetId(ctx, agent), config)) return finish('out_of_scope', 'this agent preset is out of scope.')
+      if (!isPilotPreset(resolvePresetId(ctx, agent), config, agent)) return finish('out_of_scope', 'this agent preset is out of scope.')
       if (!routeInfo.enabled || routeInfo.provider === '' || routeInfo.model === '') {
         return finish('route_missing', 'no advisor route is configured.')
       }

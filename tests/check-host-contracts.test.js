@@ -35,6 +35,7 @@ const CHECK_IDS = [
   'agent-events-and-turn-boundary',
   'session-projection-and-usage',
   'llm-catalog-and-refresh-events',
+  'agent-tool-registry',
 ]
 
 const HOST_FIXTURE = Object.freeze({
@@ -312,6 +313,59 @@ const HOST_FIXTURE = Object.freeze({
     '}',
     '',
   ].join('\n'),
+  'dsh-client-ui-settings/src/client/contract/slots.ts': [
+    'export interface SettingsSlotPropsMap {',
+    "  'settings.section': { kind: 'list'; scope: 'root' }",
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-tools/package.json': JSON.stringify({
+    name: '@deepseek-ai/dsh-tools',
+    version: '0.4.0-rc.1',
+    exports: {
+      '.': './lib/index.js',
+      './pipeline': './lib/pipeline.js',
+    },
+  }) + '\n',
+  'dsh-tools/src/pipeline.ts': [
+    "export { NativeToolRegistry } from './native-registry.ts'",
+    "export { AgentToolRegistry } from './agent-tools.ts'",
+    '',
+  ].join('\n'),
+  'dsh-tools/src/agent-tools.ts': [
+    "import { NativeToolRegistry } from './native-registry.ts'",
+    '',
+    'export class AgentToolRegistry extends NativeToolRegistry {',
+    '  override get(name: string, scope?: unknown): unknown {',
+    '    return super.get(name, scope)',
+    '  }',
+    '',
+    '  override getAll(scope?: unknown): unknown {',
+    '    return super.getAll(scope)',
+    '  }',
+    '',
+    '  set(agent: unknown, names: readonly string[]): void {',
+    '    this.added.set(agent, new Set(names))',
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
+  'dsh-tools/src/native-registry.ts': [
+    'export class NativeToolRegistry {',
+    '  register(tool: unknown): () => void {',
+    '    return () => {}',
+    '  }',
+    '',
+    '  get(name: string, scope?: unknown): unknown {',
+    '    return undefined',
+    '  }',
+    '',
+    '  getAll(scope?: unknown): readonly unknown[] {',
+    '    return []',
+    '  }',
+    '}',
+    '',
+  ].join('\n'),
 })
 
 function withTempDir(fn) {
@@ -381,7 +435,7 @@ function runChecker(args, envOverrides = {}) {
   })
 }
 
-test('合成 ASAR 与普通目录：createAsarReader/createDirReader 读取一致，12 组契约全部 pass', () => {
+test('合成 ASAR 与普通目录：createAsarReader/createDirReader 读取一致，13 组契约全部 pass', () => {
   for (const prefix of ['', 'dsh/']) {
     withTempDir((dir) => {
       const archivePath = join(dir, 'app.asar')
@@ -544,12 +598,12 @@ test('CLI 找不到宿主路径：默认输出 SKIP 且退出 0，--strict 退�
   })
 })
 
-test('CLI --dsh-root 合成目录：12 组契约全部通过并退出 0', () => {
+test('CLI --dsh-root 合成目录：13 组契约全部通过并退出 0', () => {
   withTempDir((dir) => {
     writeHostDir(dir, HOST_FIXTURE, 'node_modules')
     const result = runChecker(['--dsh-root', dir])
     assert.equal(result.status, 0, result.stderr)
-    assert.match(result.stdout, /summary: 12 pass, 0 warn, 0 fail/)
+    assert.match(result.stdout, /summary: 13 pass, 0 warn, 0 fail/)
   })
 })
 
@@ -564,7 +618,7 @@ test('P3-4 win32 自动发现：只有解包目录 resources\\app\\dsh（无 app
     const unpacked = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(unpacked.status, 0, unpacked.stderr || unpacked.stdout)
     assert.match(unpacked.stdout, /\(dir: .*resources[\\/]app[\\/]dsh\)/)
-    assert.match(unpacked.stdout, /summary: 12 pass, 0 warn, 0 fail/)
+    assert.match(unpacked.stdout, /summary: 13 pass, 0 warn, 0 fail/)
 
     // 场景 B：解包目录与 app.asar 并存 → 优先解包目录（dir）
     writeFileSync(join(resources, 'app.asar'), buildAsar(HOST_FIXTURE, 'dsh/'))
@@ -577,7 +631,7 @@ test('P3-4 win32 自动发现：只有解包目录 resources\\app\\dsh（无 app
     const asarOnly = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(asarOnly.status, 0, asarOnly.stderr || asarOnly.stdout)
     assert.match(asarOnly.stdout, /\(asar: .*app\.asar\)/)
-    assert.match(asarOnly.stdout, /summary: 12 pass, 0 warn, 0 fail/)
+    assert.match(asarOnly.stdout, /summary: 13 pass, 0 warn, 0 fail/)
   })
 })
 
@@ -604,7 +658,7 @@ test('P3-4 --dsh-root 少一层（指向 resources\\app）：给出可操作提�
     // 按提示传正确路径即全绿
     const fixed = runChecker(['--dsh-root', join(app, 'dsh')])
     assert.equal(fixed.status, 0, fixed.stderr || fixed.stdout)
-    assert.match(fixed.stdout, /summary: 12 pass, 0 warn, 0 fail/)
+    assert.match(fixed.stdout, /summary: 13 pass, 0 warn, 0 fail/)
   })
 })
 
@@ -620,7 +674,7 @@ test('P3-4 win32 自动发现：resources\\app\\dsh 存在但不是宿主目录�
     const viaAsar = runChecker(['--strict'], { LOCALAPPDATA: localAppData })
     assert.equal(viaAsar.status, 0, viaAsar.stderr || viaAsar.stdout)
     assert.match(viaAsar.stdout, /\(asar: .*app\.asar\)/, '应回落到 app.asar，而不是把无关 dsh 目录当宿主')
-    assert.match(viaAsar.stdout, /summary: 12 pass, 0 warn, 0 fail/)
+    assert.match(viaAsar.stdout, /summary: 13 pass, 0 warn, 0 fail/)
 
     // 对照：一旦该目录真的含宿主包，则优先走解包目录
     writeHostDir(join(resources, 'app', 'dsh'), HOST_FIXTURE, 'node_modules')
@@ -770,4 +824,184 @@ test('agent 回合边界顺序破坏：turn-stopping 落到 turn/end 之后必�
       assert.equal(other.status, 'pass', `${other.id}: ${other.details}`)
     }
   })
+})
+
+function assertOnlyGroupFails(fixture, targetId, detailsRegex) {
+  withTempDir((dir) => {
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    assert.deepEqual(checks.map(check => check.id), CHECK_IDS)
+    const byId = checksById(checks)
+    assert.equal(byId[targetId].status, 'fail', `${targetId}: ${byId[targetId].details}`)
+    assert.match(byId[targetId].details, detailsRegex)
+    for (const other of checks) {
+      if (other.id === targetId) continue
+      assert.equal(other.status, 'pass', `${targetId} 漂移不应影响 ${other.id}: ${other.details}`)
+    }
+  })
+}
+
+test('Nit 2 回归：事件名只出现在注释里时必需事件必须 FAIL，extras 不得虚报', () => {
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-llm/src/types.ts': HOST_FIXTURE['dsh-llm/src/types.ts']
+      .replace("    'llm/adapters-updated'(): void\n", "    // 'llm/adapters-updated'(): void\n"),
+  }, 'llm-catalog-and-refresh-events', /missing llm\/adapters-updated event/)
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-credentials/src/types.ts': HOST_FIXTURE['dsh-credentials/src/types.ts']
+      .replace("    'credentials/reference-updated'(ref: unknown): void\n", "    /* 'credentials/reference-updated'(ref: unknown): void */\n"),
+  }, 'llm-catalog-and-refresh-events', /missing credentials\/reference-updated event/)
+
+  // extras 仅在注释中出现：检查 PASS（0.3 基线），且 details 不计入 extras
+  withTempDir((dir) => {
+    const fixture = {
+      ...HOST_FIXTURE,
+      'dsh-llm/src/types.ts': HOST_FIXTURE['dsh-llm/src/types.ts']
+        .replace("    'llm/models-updated'(): void\n", "    // 'llm/models-updated'(): void\n"),
+      'dsh-llm/src/index.ts': `${HOST_FIXTURE['dsh-llm/src/index.ts']}/* 'llm/models-updated' */\n`,
+      'dsh-credentials/src/types.ts': HOST_FIXTURE['dsh-credentials/src/types.ts']
+        .replace("    'credentials/record-updated'(key: unknown): void\n", "    // 'credentials/record-updated'(key: unknown): void\n"),
+    }
+    writeHostDir(dir, fixture, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    const byId = checksById(checks)
+    const target = byId['llm-catalog-and-refresh-events']
+    assert.equal(target.status, 'pass', target.details)
+    assert.match(target.details, /newer refresh events absent/)
+    assert.doesNotMatch(target.details, /models-updated|record-updated/)
+    for (const check of checks) assert.equal(check.status, 'pass', `${check.id}: ${check.details}`)
+  })
+})
+
+test('Nit 1 回归：agent.ts 顶部日志字面量含 agent/turn-stopping 不误判顺序，真实派发错位仍精确 FAIL', () => {
+  const baseLines = [
+    "const LOG_TAG = 'agent/turn-stopping'",
+    "console.info('agent/turn-stopping')",
+    "// await this.dispatch.serial('agent/turn-stopping', {})",
+    'export class Loop {',
+    '  async run(): Promise<void> {',
+    "    this.session.append('step/end', { turn, step })",
+  ]
+  for (const dispatchLine of [
+    "    await this.dispatch.serial('agent/turn-stopping', { turn, signal })",
+    "    await this.ctx.emit('agent/turn-stopping', { turn, signal })",
+    "    this.dispatch.serial?.('agent/turn-stopping', { turn, signal })",
+  ]) {
+    const fixture = {
+      ...HOST_FIXTURE,
+      'dsh-agent-loop/src/agent.ts': [
+        ...baseLines,
+        dispatchLine,
+        "    this.session.append('turn/end', { turn, reason })",
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+    }
+    withTempDir((dir) => {
+      writeHostDir(dir, fixture, 'node_modules')
+      const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+      const byId = checksById(checks)
+      assert.equal(byId['agent-events-and-turn-boundary'].status, 'pass', `${dispatchLine}: ${byId['agent-events-and-turn-boundary'].details}`)
+      for (const check of checks) assert.equal(check.status, 'pass', `${check.id}: ${check.details}`)
+    })
+  }
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-agent-loop/src/agent.ts': [
+      "const LOG_TAG = 'agent/turn-stopping'",
+      "console.info('agent/turn-stopping')",
+      'export class Loop {',
+      '  async run(): Promise<void> {',
+      "    this.session.append('step/end', { turn, step })",
+      "    this.session.append('turn/end', { turn, reason })",
+      "    await this.dispatch.serial('agent/turn-stopping', { turn, signal })",
+      '  }',
+      '}',
+      '',
+    ].join('\n'),
+  }, 'agent-events-and-turn-boundary', /turn boundary order/)
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-agent-loop/src/agent.ts': [
+      "const LOG_TAG = 'agent/turn-stopping'",
+      'export class Loop {',
+      '  async run(): Promise<void> {',
+      "    this.session.append('step/end', { turn, step })",
+      "    this.session.append('turn/end', { turn, reason })",
+      '  }',
+      '}',
+      '',
+    ].join('\n'),
+  }, 'agent-events-and-turn-boundary', /missing agent\/turn-stopping dispatch/)
+})
+
+test('settings.section 插槽缺失时 client-input-and-slots 精确 FAIL（含文件缺失与仅注释声明）', () => {
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-client-ui-settings/src/client/contract/slots.ts': [
+      'export interface SettingsSlotPropsMap {',
+      "  'settings.section.view': { kind: 'list'; scope: 'root' }",
+      "  // 'settings.section': { kind: 'list'; scope: 'root' }",
+      '}',
+      '',
+    ].join('\n'),
+  }, 'client-input-and-slots', /slot declaration missing: settings\.section/)
+
+  const withoutSettings = { ...HOST_FIXTURE }
+  delete withoutSettings['dsh-client-ui-settings/src/client/contract/slots.ts']
+  assertOnlyGroupFails(withoutSettings, 'client-input-and-slots', /missing host file dsh-client-ui-settings\/src\/client\/contract\/slots\.ts/)
+})
+
+test('agent-tool-registry 组：完整 fixture PASS，缺 ./pipeline 导出或 AgentToolRegistry / 方法缺失时精确 FAIL', () => {
+  withTempDir((dir) => {
+    writeHostDir(dir, HOST_FIXTURE, 'node_modules')
+    const checks = verifyHostContracts(createDirReader(dir), REPO_ROOT)
+    assert.equal(checks.length, 13)
+    const byId = checksById(checks)
+    assert.equal(byId['agent-tool-registry'].status, 'pass', byId['agent-tool-registry'].details)
+  })
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-tools/package.json': JSON.stringify({
+      name: '@deepseek-ai/dsh-tools',
+      version: '0.4.0-rc.1',
+      exports: { '.': './lib/index.js' },
+    }) + '\n',
+  }, 'agent-tool-registry', /exports missing "\.\/pipeline"/)
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-tools/src/pipeline.ts': [
+      "export { NativeToolRegistry } from './native-registry.ts'",
+      "// export { AgentToolRegistry } from './agent-tools.ts'",
+      '',
+    ].join('\n'),
+  }, 'agent-tool-registry', /pipeline\.ts does not export AgentToolRegistry/)
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-tools/src/agent-tools.ts': HOST_FIXTURE['dsh-tools/src/agent-tools.ts']
+      .replace('export class AgentToolRegistry extends NativeToolRegistry {', 'export class LocalToolRegistry extends NativeToolRegistry {'),
+  }, 'agent-tool-registry', /missing class AgentToolRegistry/)
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-tools/src/agent-tools.ts': HOST_FIXTURE['dsh-tools/src/agent-tools.ts']
+      .replace(
+        '  set(agent: unknown, names: readonly string[]): void {\n    this.added.set(agent, new Set(names))\n  }\n',
+        '  // set(agent: unknown, names: readonly string[]): void {}\n',
+      ),
+  }, 'agent-tool-registry', /missing method\(s\): set/)
+
+  assertOnlyGroupFails({
+    ...HOST_FIXTURE,
+    'dsh-tools/src/native-registry.ts': HOST_FIXTURE['dsh-tools/src/native-registry.ts']
+      .replace("  register(tool: unknown): () => void {\n    return () => {}\n  }\n", "  // register(tool: unknown): () => void {}\n"),
+  }, 'agent-tool-registry', /missing method\(s\): register/)
 })

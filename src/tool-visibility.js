@@ -308,6 +308,7 @@ export function mountToolVisibility({ ctx, tool, isEligible, createRegistry = cr
     if (closed) return
     const agent = payload?.agent
     if (agent !== undefined) await check(agent)
+    return undefined
   })
 
   const disposeSessionEvent = ctx?.on?.('session/event', (session, event) => {
