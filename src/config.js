@@ -171,9 +171,6 @@ export const STRATEGIES = Object.freeze(['minimax', 'breakthrough', 'proactive']
 /** DSH 宿主声明的思考深度档位（与模型菜单的 reasoning.efforts id 一致）。 */
 export const REASONING_EFFORT_LEVELS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
-/** 允许的主模型生效范围。 */
-export const SCOPES = Object.freeze(['all', 'selected'])
-
 /**
  * 归一化模型键（provider/model）。
  * @param {unknown} provider 提供方。

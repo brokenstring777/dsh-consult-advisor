@@ -259,16 +259,6 @@ export function clip(text, maxBytes = MAX_MESSAGE_BYTES) {
 }
 
 /**
- * 按单条消息字节上限裁剪正文（供共享外发管线在脱敏完成后执行，避免脱敏前截断切碎凭据）。
- * @param {string} text 已脱敏的消息正文。
- * @param {number} [maxBytes=MAX_MESSAGE_BYTES] 字节上限。
- * @returns {string} 裁剪后的正文。
- */
-export function clipMessageText(text, maxBytes = MAX_MESSAGE_BYTES) {
-  return clip(text, maxBytes).text
-}
-
-/**
  * 尝试把 `tool/call` 的调用参数解析为非空结构化对象/数组；裸字符串或空对象返回 `undefined`。
  * 供外发管线在序列化前按字段名与未转义字符串值执行脱敏与凭据扫描。
  * @param {unknown} rawArgs 原始 arguments 字段。

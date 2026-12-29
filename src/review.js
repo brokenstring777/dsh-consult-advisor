@@ -489,15 +489,6 @@ export function buildReviewAdviceText(input) {
 }
 
 /**
- * 判断一段注入文本是不是审阅块（上游 `isAdvisorReviewUserContent`）。
- * @param {string} text 文本。
- * @returns {boolean} 是否为审阅块。
- */
-export function isAdvisorReviewText(text) {
-  return typeof text === 'string' && text.trimStart().startsWith(ADVISOR_REVIEW_OPENING_TAG)
-}
-
-/**
  * 构造「顾问这一轮没给出意见」的可见文本。
  *
  * 措辞的关键点：明确说「本轮没有给出意见」，避免用户把「调用失败」误读成

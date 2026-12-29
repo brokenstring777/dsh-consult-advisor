@@ -12,11 +12,8 @@ import {
   BUDGET_SOURCE_SET,
   HOST_MAX_TOKEN_SOURCES,
   clipAdvisorOutput,
-  LOCAL_CLIP_MARKER,
   OUTPUT_INCOMPLETE_REASONS,
 } from './output-integrity.js'
-
-export { LOCAL_CLIP_MARKER }
 
 /** 顾问正文返回上限（字节）。约 300 词的建议远小于这个值。 */
 export const MAX_BODY_BYTES = 16384

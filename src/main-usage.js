@@ -322,39 +322,6 @@ export function readMainUsage(ctx, session) {
 }
 
 /**
- * 两次读取之间的差值：一次咨询期间主模型额外花掉的 token。
- *
- * 负数（理论上不该出现：宿主累加值只增不减）按 0 处理，并标记为不可信。
- *
- * @param {ReturnType<typeof normalizeMainUsage>|undefined} before 咨询前的累计值。
- * @param {ReturnType<typeof normalizeMainUsage>|undefined} after 咨询后的累计值。
- * @returns {{delta: ReturnType<typeof normalizeMainUsage>, reliable: boolean}|undefined}
- */
-export function diffMainUsage(before, after) {
-  if (after === undefined) return undefined
-  if (before === undefined) return { delta: after, reliable: false }
-  const pick = (key) => after[key] - before[key]
-  const uncachedInputTokens = pick('uncachedInputTokens')
-  const outputTokens = pick('outputTokens')
-  const cacheReadTokens = pick('cacheReadTokens')
-  const cacheWriteTokens = pick('cacheWriteTokens')
-  const billedInputTokens = pick('billedInputTokens')
-  const totalTokens = pick('totalTokens')
-  const reliable = uncachedInputTokens >= 0 && outputTokens >= 0 && cacheReadTokens >= 0 && cacheWriteTokens >= 0
-  return {
-    delta: {
-      uncachedInputTokens: Math.max(0, uncachedInputTokens),
-      outputTokens: Math.max(0, outputTokens),
-      cacheReadTokens: Math.max(0, cacheReadTokens),
-      cacheWriteTokens: Math.max(0, cacheWriteTokens),
-      billedInputTokens: Math.max(0, billedInputTokens),
-      totalTokens: Math.max(0, totalTokens),
-    },
-    reliable,
-  }
-}
-
-/**
  * 用 profile 的 creditMultiplier 把主模型 token 折算成 credits 估算。
  *
  * creditMultiplier 是该模型相对基准价的倍率（profile 的 cordis.patch.yml 里

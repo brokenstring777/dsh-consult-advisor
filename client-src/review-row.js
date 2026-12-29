@@ -2,7 +2,6 @@
 
 var ADVISOR_REVIEW_SOURCE_KIND = 'plugin:consult-advisor'
 var ADVISOR_REVIEW_OPENING_TAG = '<advisor-review>'
-var ADVISOR_REVIEW_CLOSING_TAG = '</advisor-review>'
 var ADVISOR_REVIEW_DEF_KIND = 'advisor-review'
 var ADVISOR_REVIEW_NODE_KIND = 'advisor-review'
 var ADVISOR_REVIEW_TAIL_ID = 'consult-advisor'

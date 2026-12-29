@@ -12,7 +12,7 @@
 | 0.10.x | ✅ |
 | < 0.10 | ❌ |
 
-`0.15.5+` supports DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0` (isolated smoke & 12 host contract checks on `0.4.0-rc.1` plus live desktop verification of tool calls, `finalReview`, multiline redaction, and decision logging). `0.12.x`–`0.15.4` require DSH `>=0.3.0-rc.1 <0.4.0-0` (verified on 0.3.0-rc.3 / 0.3.0-rc.5). DSH 0.2.x users should stay on the 0.11.x line (`0.11.4` is the last 0.2.x-compatible release).
+`0.15.5+` supports DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0` (isolated smoke & 13 host contract checks on `0.4.0-rc.1` plus live desktop verification of tool calls, `finalReview`, multiline redaction, and decision logging). `0.12.x`–`0.15.4` require DSH `>=0.3.0-rc.1 <0.4.0-0` (verified on 0.3.0-rc.3 / 0.3.0-rc.5). DSH 0.2.x users should stay on the 0.11.x line (`0.11.4` is the last 0.2.x-compatible release).
 
 ## Reporting a vulnerability
 
@@ -42,7 +42,7 @@ The advisor model has **no tools, no read access, and no execution rights**; it 
 ### Bounded transcript & retention semantics
 
 - **`full`-tier scope and exclusions**: Under `privacyTier=full`, ordinary consultations send **bounded conversation context** — human messages, assistant text, tool names/args, tool results, and the 10 task-relevant runtime notice kinds (`schedule`, `webhook`, `tool-jobs`, `team-message`, `agent-teams`, `subagent-settled`, `agent-message`, `goal`, `tool-goal`, `user-question-reply`). Host snapshots and periodic system noise (`time-context`, `runtime-context`, `dsh-mnemon`, `agent-instructions`, `skill-catalog`, `repeat-tool-reminder`, etc.) are excluded.
-- **Review-row retention, prior opinions, and route switching**: Review rows remain in the host session history; subsequent ordinary `full`-tier consultations include earlier advisor opinions (while `/advisor audit` evidence packs exclude prior opinions). Switching the advisor route or triggering a fallback route changes the external recipient to the new provider/model.
+- **Review-row retention, prior opinions, and route switching**: Review rows remain in the host session history; subsequent ordinary `full`-tier consultations include earlier advisor opinions (while `/advisor audit` evidence packs exclude prior opinions). Switching the advisor route changes the external recipient to the new provider/model.
 - **Failure notices stay local**: Failure / timeout / not-confirmed notices (`outcome=failed`, including patrol and turn-end review) stay local for user visibility, carry no conversation content in body or summary, and are explicitly excluded when rebuilding transcripts so they are never re-sent to the advisor.
 
 ### Multi-batch review removed (PR 3 historical note)

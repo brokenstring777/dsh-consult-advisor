@@ -2,7 +2,7 @@
 
 # 发布流程（维护者）
 
-[English](docs/PUBLISHING.md) · [简体中文](docs/PUBLISHING.zh.md)
+[English](PUBLISHING.md) · [简体中文](PUBLISHING.zh.md)
 
 这份文档写给维护者：怎么把一个新版本发出去、发到哪里、以及发完要检查什么。
 
@@ -30,8 +30,9 @@ npm pack --dry-run     # 确认打出来的文件清单
 `npm pack --dry-run` 的清单里必须包含（且只包含需要的东西）：
 
 ```
-index.js  client.js  src/  client-src/  scripts/  cordis.patch.yml
-locale/*.json  docs/  assets/  icon.svg  screenshots.json  README.md  LICENSE  package.json
+index.js  client.js  src/  cordis.patch.yml  locale/*.json
+assets/  screenshots.json  icon.svg  README.md  README.zh.md  LICENSE
+docs/DETAIL.md  docs/DETAIL.zh.md  package.json（npm 自动附带）
 ```
 
 `package.json` 的 `files` 白名单决定发布内容。**不要**把 `evaluation/`、`tests/`、`node_modules/` 放进 `files`；
@@ -39,7 +40,7 @@ locale/*.json  docs/  assets/  icon.svg  screenshots.json  README.md  LICENSE  p
 
 两个容易漏的：
 
-- **`assets/`**（`icon-180.png`、`preview.png`）——漏了它，市场详情页会退回作者头像；
+- **`assets/`**（`icon-180.png`、`preview.png`、`preview.zh.png`）——漏了它，市场详情页会退回作者头像；
 - **`screenshots.json`**——漏了它，市场读不到截图列表。
 
 ## 2. 版本号与 tag
@@ -270,24 +271,23 @@ CI 日志里 `Your package is being processed and may take a few minutes to beco
 
 - 每周一 CI 会跑 `scripts/check-compat.mjs`：对比 npm 上最新的 `@deepseek-ai/dsh` 与本包声明的 `engines.dsh`。
   超出范围会自动开一个 issue，提醒扩大范围或发新版本。
-- 漏洞不要走公开 issue，按 [SECURITY.md](../SECURITY.md) 私下报告。
+- 漏洞不要走公开 issue，按 [SECURITY.md](../.github/SECURITY.md) 私下报告。
 
 ## 9. 依赖说明（别顺手改坏）
 
-`@deepseek-ai/schemastery` 同时出现在 `peerDependencies` 和 `dependencies` 里，这是有意为之：
+`@deepseek-ai/schemastery` **只声明在 `peerDependencies`**（范围 `>=3.18.4 <4`），不在 `dependencies`；`package.json` **没有 `dependencies` 字段**，这是现行硬契约（由 `tests/peer-deps.test.js` 守卫）：
 
-- `peerDependencies` 表达「宿主通常会提供这个版本的 schema 校验库」，宿主已经有同一版本时 pnpm 会复用，不装第二份；
-- `dependencies` 是保底：DSH profile 的 pnpm 配置是 `autoInstallPeers: false`，只写 peer 时，
-  在没有其它插件顺带装进 schemastery 的 profile 里会直接 `ERR_MODULE_NOT_FOUND` 加载失败（0.4.1 就是修这个）。
+- `peerDependencies` 表达「宿主提供 `@deepseek-ai/schemastery`（`>=3.18.4 <4`）」，插件侧不自带第二份 schema 校验库，避免与宿主运行时的 Schema 实例/类型判定不一致；
+- **不要**把 `@deepseek-ai/schemastery` 或其他运行时库顺手写进 `dependencies`，也**不要**同时写进 `peerDependencies` 与 `dependencies`：`tests/peer-deps.test.js` 断言 `@deepseek-ai/schemastery` 不得出现在 `dependencies`、两者不得重复声明同名包、`package-lock.json` 根条目与 `package.json` 一致；`tests/usability-copy.test.js` 也会校验 README 的这一口径。
 
-schemastery 是无状态的 schema 工具，多一份拷贝没有副作用，所以保底依赖可以安全保留。
-
-验证方法（用一个没装过任何插件的临时 profile）：
+验证方法（离线即可，纳入 `npm test` 门禁）：
 
 ```bash
-dsh plugin --profile scratch-verify add dsh-consult-advisor
-# 确认 node_modules/@deepseek-ai/schemastery 存在
+node --test tests/peer-deps.test.js   # 守卫 peerDependencies / dependencies / lock 一致性
+npm pack --dry-run                   # 确认打出来的发布文件清单
 ```
+
+在干净环境跑测试前按仓库惯例先执行 `npm install`（会按锁文件安装开发依赖与 peer 依赖）；在真实 DSH profile 中则由宿主与 peer 依赖解析提供 `@deepseek-ai/schemastery`。
 
 ## 10. 换机器 / 换账号时
 

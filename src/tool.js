@@ -29,11 +29,10 @@ import {
 import { clipFinalFindings, gateReviewFindings, isFindingLabel, isNoConcerns, parseReviewFindings } from './review.js'
 import { PHASES, isNativeTopLevel, isPilotPreset, isSameModel, matchesMainModel, resolvePresetId } from './config.js'
 import { readAgentModelSelection } from './tool-visibility.js'
-import { CONFIRM_LABEL } from './consent.js'
 import { isUserDeclined, prepareDispatch } from './dispatch.js'
 import { writeDiag } from './diag.js'
 import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
-import { prepareAdvisorOutbound, readSessionSnapshot, renderConversation } from './outbound.js'
+import { prepareAdvisorOutbound, readSessionSnapshot } from './outbound.js'
 import { REVIEW_PROFILES } from './policy.js'
 import { scanHighConfidenceSecrets } from './redaction.js'
 import { buildResult, OUTPUT_SCHEMA, renderResult } from './result.js'
@@ -1004,6 +1003,3 @@ export function createTool(
     },
   }
 }
-
-/** 供外部与测试复用的渲染函数与确认按钮文案。 */
-export { renderConversation, CONFIRM_LABEL }

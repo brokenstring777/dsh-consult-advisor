@@ -6,7 +6,7 @@
 
 [![npm](https://img.shields.io/npm/v/dsh-consult-advisor?registry=https%3A%2F%2Fregistry.npmjs.org)](https://www.npmjs.com/package/dsh-consult-advisor)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![dsh](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0--0-blue)](package.json)
+[![dsh](https://img.shields.io/badge/dsh-0.3.x%20%7C%200.4.0--rc.1%2B-blue)](package.json)
 
 > **给你的主模型配一位只读、零权限、关键时刻才开口的独立顾问。**
 > 主模型干活时，第二模型会在卡壳节点与回合收尾复核对话上下文与工具参数（受字节预算裁剪，`compact` 模式下压缩早期只读输出）；真有硬伤才打回补充或改写，判断无必改硬伤（`NO_CONCERNS`）时默认静默。对齐 [MiniMax Code 顾问模式](https://code.minimax.cn/docs/code/agents/advisor)，并扩展至多场景疑难会诊与主动巡检。
@@ -29,7 +29,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 > 装完在 **插件** 页启用，然后**在需要顾问的对话里**打开输入框底部「顾问」胶囊，选择本对话的顾问模型，再打开本对话开关（默认会诊 `breakthrough`，可改节点把关 `minimax` 或定时巡检 `proactive`）。选模型不会自动开启；未选模型时开关只提示先选模型。每个新对话默认关闭、不自动开启，仅记住上次模型/策略/思考深度作新对话预填；在本对话开启时单条原子锁定模型/策略/思考深度，重启后不漂移。请选择与主模型不同的模型路由，同一路由会自动跳过、不调用顾问，胶囊外层状态点转黄并即时警示。
 >
 > **启用前先看外发方式**：`confirmBeforeSend` 代码默认与安装补丁均为 `false`，新装默认**静默脱敏外发**：常规工具、定时巡检与收尾复核会直接脱敏发送当前对话，不逐次确认。需要每次预览，可在桌面设置页把「外发前确认」打开（或配置文件设 `confirmBeforeSend: true`）；显式独立复核（`/advisor audit`）无论开关如何始终强制确认。
-> 直达：[Discover 插件市场](#方式三discover-插件市场) · [三档协作模式](#三档协作模式) · [三条入口：全局设置与本对话配置](#三条入口全局设置与本对话配置) · [显式独立复核](#显式独立复核advisor-audit) · [卡住提醒与观察术语](#卡住提醒与观察术语) · [核心特性](#核心特性) · [DSH Go 手机端](#dsh-go-手机端) · [数据与隐私](#数据与隐私) · [配置参考](#配置参考) · [设计文档](docs/DESIGN.zh.md) · [路线图](docs/ROADMAP.zh.md)
+> 直达：[Discover 插件市场](#方式三discover-插件市场) · [三档协作模式](#三档协作模式) · [三条入口：本对话自决](#三条入口本对话自决无全局默认顾问) · [显式独立复核](#显式独立复核advisor-audit) · [卡住提醒与观察术语](#卡住提醒与观察术语) · [核心特性](#核心特性) · [DSH Go 手机端](#dsh-go-手机端) · [数据与隐私](#数据与隐私) · [配置参考](#配置参考) · [设计文档](docs/DESIGN.zh.md) · [路线图](docs/ROADMAP.zh.md)
 
 ## 适用场景与快速定位
 
@@ -39,7 +39,7 @@ dsh plugin --profile desktop add dsh-consult-advisor
 | **论文核验 / PPT 结构审校 / 方案取舍** | `breakthrough` + 收尾复核 `finalReview` 自动把关 | [三档协作模式](#三档协作模式) |
 | **长任务无人值守定时巡检** | `proactive`（隐藏工具，每 N 步自动审阅） | [三档协作模式](#三档协作模式) |
 | **只给指定主力模型配顾问** | `scope: selected` + `mainModels` 白名单 | [配置参考](#配置参考) |
-| **命令行快速开关、测活、查宿主模型** | `/advisor`、`on\|off\|status\|test\|models\|reset` | [三条入口：全局设置与本对话配置](#三条入口全局设置与本对话配置) |
+| **命令行快速开关、测活、查宿主模型** | `/advisor`、`on\|off\|status\|test\|models\|reset` | [三条入口：本对话自决](#三条入口本对话自决无全局默认顾问) |
 | **要一次针对下一轮的显式独立复核** | `/advisor audit`（登记 / 撤销 / 查看） | [显式独立复核](#显式独立复核advisor-audit) |
 | **单次临时点名强顾问会诊** | `/advisor ask <provider>/<model> [--effort <level>] <焦点>` | [核心特性](#核心特性) |
 | **领域检查清单盲审** | `/advisor audit [general\|security\|architecture\|release]` | [显式独立复核](#显式独立复核advisor-audit) |
@@ -88,7 +88,7 @@ https://brokenstring777.github.io/dsh-consult-advisor/index.json
 
 ### 宿主兼容性与验证范围
 
-- 要求 **DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`**（兼容 0.3 线与 `0.4.0-rc.1` 及之后的 0.4.x；未验证的 `0.4.0-alpha.*` 与 `0.5.0+` 已排除）。已在隔离环境对 **DSH 0.3.0-rc.3**（安装/加载、确认卡拒绝与超时零派发、minimax/breakthrough/proactive 三档策略、显式 audit 确认、卸载无残留）与 **DSH 0.4.0-rc.1**（Node `24.22.3`，12 组契约校验、`cordis@4.3.0` P19 过渡层、`tokenUsage` v3 对账、HTTP 来源围栏与无头浏览器空态 UI）实测，并在本机 **DSH 0.4.0-rc.1** 桌面端实机验证 `consult_advisor`、`finalReview`、多行未闭合引号凭据脱敏与决策日志落盘。
+- 要求 **DSH `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`**（兼容 0.3 线与 `0.4.0-rc.1` 及之后的 0.4.x；未验证的 `0.4.0-alpha.*` 与 `0.5.0+` 已排除）。已在隔离环境对 **DSH 0.3.0-rc.3**（安装/加载、确认卡拒绝与超时零派发、minimax/breakthrough/proactive 三档策略、显式 audit 确认、卸载无残留）与 **DSH 0.4.0-rc.1**（Node `24.22.3`，13 组契约校验、`cordis@4.3.0` P19 过渡层、`tokenUsage` v3 对账、HTTP 来源围栏与无头浏览器空态 UI）实测，并在本机 **DSH 0.4.0-rc.1** 桌面端实机验证 `consult_advisor`、`finalReview`、多行未闭合引号凭据脱敏与决策日志落盘。
 - **DSH 0.2.x 用户请留在 0.11.x 线**（最后一个兼容 0.2.x 的版本为 `0.11.4`）；`0.12.0` 是 DSH 0.3.x 线的首个正式版。
 - `finalReview` 转录字节扩至 **320,000 字节仅在**模型窗口已核实且未显式设置 `maxConversationBytes` 上限时生效；显式上限（含 `120000`）始终为硬顶，`proactive` 或未知窗口仍为 `120,000` 字节。
 - 验证范围：已在已见开发题、隔离 `0.3.0-rc.3` / `0.4.0-rc.1` 宿主及本机 `0.4.0-rc.1` 桌面端验证；`compaction-basic` 长上下文压缩、`auxiliary-model` 边界与受 `pi-ai 1.11.0` 影响的思考档位剔除路由尚未逐一实机覆盖，未见题未测试，不宣称正式净收益、省 token/省钱、绝对安全或保证不截断。
@@ -115,13 +115,13 @@ https://brokenstring777.github.io/dsh-consult-advisor/index.json
 - **证据包（确定性，按来源正选；仅看首尾两条人工消息 + 本轮工具结果）**：本轮人工请求 = 最后一条人工消息，其后内容属本轮；任务锚点 = 会话第一条人工消息（本轮请求即它时不重复选）；**多轮补充的材料请在本轮消息内完整重述**；本轮工具结果在 `privacyTier=full` 下入选（`summary` 档下整类排除），**工具调用参数与图片一律不出本机**（即使全局开启图片外发，audit 首版也只留图片计数与痕迹）；主模型正文与草稿、运行时通知、先前顾问意见、更早的人工消息与更早的工具结果一律排除，并在确认卡、包头与审阅行里按类别计数可见。包版本形如 `ev1-<12 位 hex>`，只随被选材料变化——**改写主答不改变包版本**。
 - **派发与强制确认下限**：结构上零工具（`tools: []`）；顾问返回 `audit-v1` 的单个 JSON 对象（阶段 blind）；**无论全局 `confirmBeforeSend` 是否为 `false`，audit 派发前都必须通过既有确认卡展示整包预览（含遗漏计数）并由用户确认**；用户拒绝、超时或宿主无确认入口时本轮 audit 终止且挂可见失败行，绝不回退为静默外发。
 - **交付与已逐项回应口径**：审阅行注入主模型，要求按风险 id 逐项给出公开回执 `[audit-disposition] <ID> accept|partial|maintain|defer | reason | refs=… | check=…`；回合结束时出回执行。**处置理由为空或 `refs` 不在证据包内时不记已逐项回应（`resolved`），保持未决**；无有效回执的条目显示为未说明处理并保持未决。`resolved` 语义为「**已逐项回应**」（不代表双方已达成一致）；主模型选 `maintain` / `defer` 时，折叠行会显式标注未决分歧数，不只显示「已逐项回应」。
-- **未完成一律不背书**：策略关、总开关、范围外、路由缺失、同模型、路由契约、谱系未核实、并发、预算、内容阻断、用户拒发、顾问调用失败、超时、取消、契约不符、证据不足、输出未结构化、交回失败、回合中断/已结束——全部结成终态并挂 `outcome=failed` 的用户可见行，正文写明「没有拿到独立意见，普通收尾复核不会自动补位，不构成通过」。顾问声明证据不足或输出未结构化时保留可读原文，但**不交付给主模型**。
+- **未完成一律不背书**：策略关、总开关、范围外、路由缺失、同模型、路由受限、谱系未核实、并发、预算、内容阻断、用户拒发、顾问调用失败、超时、取消、契约不符、证据不足、输出未结构化、交回失败、回合中断/已结束——全部结成终态并挂 `outcome=failed` 的用户可见行，正文写明「没有拿到独立意见，普通收尾复核不会自动补位，不构成通过」。顾问声明证据不足或输出未结构化时保留可读原文，但**不交付给主模型**。
 - **谱系与隔离如实标注**：首版谱系一律 `unknown`（本机无法核实模型家族，折叠行标题直接带「谱系未核实」）；隔离口径为 `assisted_main`（本轮曾咨询过顾问或收到巡检建议，不以 `advisorSawAllWork` 当前值判断）/ `selected_evidence`（包内含工具结果）/ `input_isolated`，**不宣称双方独立形成**。若用户请求本身贴入了既有结论，首版暂不自动识别 `anchored_source`。
 - **领域检查清单模板**：`/advisor audit [general|security|architecture|release]` 支持 `on` / `mark` 形态（默认 `general`），`pending` 态可直接原地切模板；`security` / `architecture` / `release` 各 5 项必检清单注入 `stage` 尾注槽位，不触碰 system prompt 前缀且受改稿 `requiredTail` 保护。顾问漏报必检项时自动补齐 `unknown (omitted by advisor)` 并标记 `checklist_incomplete`，不静默当作已覆盖。
-- **配置**：`auditPolicy`（仅显式标记 `explicit` / 关闭 `off`，默认 `explicit`）与 `auditFamilyPolicy`（尽量不同 `prefer_different` / 必须核实不同 `require_verified_different`，默认 `prefer_different`）可在设置页默认折叠的「高级选项 → 独立复核」中修改；选择 `require_verified_different` 且本机无法核实谱系时不外发，终态 `family_unverified`。`auditTimeoutMs`（默认 `100000`）与 `auditMarkTtlMs`（默认 `1800000`）仍只靠默认值或 profile patch 生效；深度/模板已固定为 `blind` / `general`，旧键 `auditDepth` / `auditTemplate` 已移除并静默忽略。
+- **配置**：`auditPolicy`（仅显式标记 `explicit` / 关闭 `off`，默认 `explicit`）与 `auditFamilyPolicy`（尽量不同 `prefer_different` / 必须核实不同 `require_verified_different`，默认 `prefer_different`）不显示在桌面设置页（设置页仅保留外发前确认 / 脱敏 / 隐私档位 / 决策日志四项），需通过 profile 配置（如 `cordis.patch.yml`）修改；选择 `require_verified_different` 且本机无法核实谱系时不外发，终态 `family_unverified`。`auditTimeoutMs`（默认 `100000`）与 `auditMarkTtlMs`（默认 `1800000`）仍只靠默认值或 profile patch 生效；深度/模板已固定为 `blind` / `general`，旧键 `auditDepth` / `auditTemplate` 已移除并静默忽略。
 - **首版不做**：领域检查清单已通过命令行 `/advisor audit <template>` 落地，暂不做 A2 两段核对请求、跨谱系自动证明与按风险自动排队。
 
-状态：0.15.5（兼容 DSH 0.3 线与 `0.4.0-rc.1+`、12 组宿主契约守卫与 Node 24.22.3 CI、多行未闭合引号凭据脱敏与行内反引号收口、`outputDiagnostics` 补记 `reasoningEffort` 与来源；按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、`finalReview` 本对话开关默认关闭、设置页精简为四项全局高级配置；DSH 0.2.x 用户请留在 0.11.4）。
+状态：0.15.5（兼容 DSH 0.3 线与 `0.4.0-rc.1+`、13 组宿主契约守卫与 Node 24.22.3 CI、多行未闭合引号凭据脱敏与行内反引号收口、`outputDiagnostics` 补记 `reasoningEffort` 与来源；按对话自决、单页胶囊、默认关闭且新对话预填上次选择需手动开启、`finalReview` 本对话开关默认关闭、设置页精简为四项全局高级配置；DSH 0.2.x 用户请留在 0.11.4）。
 
 ## 三档协作模式
 

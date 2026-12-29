@@ -10,9 +10,6 @@
 /** 审阅侧重点预设。 */
 export const REVIEW_PROFILES = Object.freeze(['general', 'security'])
 
-/** 顾问回复模式：review（MiniMax 原味精炼复核）、breakthrough（全场景难题突破）、probe（连通性测活）、audit（显式独立复核）。 */
-export const ADVISOR_MODES = Object.freeze(['review', 'breakthrough', 'probe', 'audit'])
-
 const PROBE_ADVISOR_POLICY = 'You are running a connectivity check for the advisor route. Reply briefly with: OK'
 
 const BREAKTHROUGH_ADVISOR_POLICY = [
@@ -362,18 +359,6 @@ export function stuckNudge(stuck, levelOrOptions = undefined, explicitSteps = un
     return `[Advisor intervention: Since the first reminder, ${steps} completed steps have passed. ${items.join(' ')} ${STUCK_NUDGE_L1_RECOMMENDATION}]`
   }
   return `[Advisor intervention: This event is still unresolved after ${steps} additional completed steps. Please choose the next step: call \`consult_advisor\` with the current evidence, or continue with one sentence naming a new observation and the next check that would distinguish the remaining hypotheses. You retain the choice; this reminder does not call a tool or block execution.]`
-}
-
-/**
- * 连续工具失败时的动态提醒（兼容旧接口，委托给 `stuckNudge`）。
- * @param {number} failureCount 连续失败次数。
- * @returns {string} 提醒文本。
- */
-export function stuckFailureNudge(failureCount) {
-  return stuckNudge({
-    consecutiveErrors: failureCount,
-    reasons: [{ kind: 'consecutive_errors', count: failureCount }],
-  })
 }
 
 /**
