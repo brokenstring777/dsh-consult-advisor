@@ -31,19 +31,21 @@
  *   node scripts/report.mjs --out report.md      # 同时写一份 Markdown
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { createDecisionLog, decisionsPath } from '../src/decision-log.js'
+import { createDecisionLog, decisionsPath, isDispatchedDecision } from '../src/decision-log.js'
 import { INPUT_TRUNCATION_CAUSES, OUTPUT_TRUNCATION_CAUSES, PARTIAL_REASONS } from '../src/advisor-protocol.js'
 import { COVERAGE_GAPS, COVERAGE_STATUSES } from '../src/evidence-inventory.js'
-import { hasSubstantiveDelivery, HOST_VISIBILITY } from '../src/output-integrity.js'
+import { hasSubstantiveDelivery, HOST_MAX_TOKEN_SOURCES, HOST_VISIBILITY, REASONING_EFFORT_SOURCES } from '../src/output-integrity.js'
 import { UNKNOWN_PLUGIN_VERSION } from '../src/plugin-version.js'
 import { summarizeStuckNudgeV2 } from './observe-nudges.mjs'
 
 /** 报告固定列出的四个通道（空通道也要出行，显示零样本而不是零故障率）。 */
 const REPORT_CHANNELS = Object.freeze(['tool', 'proactive', 'finalReview', 'audit'])
+/** 对齐 src/config.js REASONING_EFFORT_LEVELS（此处内联声明，避免 report.mjs 额外拉入 config/live 模块链）。 */
+const REASONING_EFFORT_LEVEL_KEYS = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 const args = process.argv.slice(2)
 const arg = (name, fallback) => {
@@ -59,14 +61,39 @@ const outPath = arg('out', '')
 const versionFilterArg = arg('version', '')
 
 /**
- * 读日志里的全部记录。
+ * 读日志里的全部记录（含轮转分片；主文件不存在但分片存在时可正常读出，全不存在返回 []）。
  * @param {string} file 日志路径。
  * @returns {object[]} 记录。
  */
-function readRecords(file) {
-  if (!existsSync(file)) return []
-  const log = createDecisionLog({ path: file })
-  return log.readAll()
+export function readRecords(file) {
+  if (typeof file !== 'string' || file === '') return []
+  // 主文件与 rotate() 实际命名的 `${file}.N` 分片统一交由 readAll() 合并读取（不再按主文件存在性短路）。
+  const current = createDecisionLog({ path: file }).readAll()
+  // 兼容 `decisions.1.jsonl` 序号命名分片：同样委托 readAll() 走同一白名单，不自行解析文件内容。
+  const dir = dirname(file)
+  const base = basename(file)
+  const dot = base.lastIndexOf('.')
+  const stem = dot > 0 ? base.slice(0, dot) : base
+  const ext = dot > 0 ? base.slice(dot) : '.jsonl'
+  let names = []
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return current
+  }
+  const legacyShards = []
+  for (const entry of names) {
+    if (!entry.startsWith(`${stem}.`) || !entry.endsWith(ext)) continue
+    const middle = entry.slice(stem.length + 1, entry.length - ext.length)
+    if (!/^\d+$/.test(middle)) continue
+    legacyShards.push({ index: Number(middle), path: join(dir, entry) })
+  }
+  legacyShards.sort((a, b) => b.index - a.index || a.path.localeCompare(b.path))
+  const older = []
+  for (const shard of legacyShards) {
+    older.push(...createDecisionLog({ path: shard.path }).readAll())
+  }
+  return [...older, ...current]
 }
 
 /**
@@ -236,7 +263,7 @@ export function summarize(rawRecords, options = {}) {
     if (!versionChannels.has(channel)) versionChannels.set(channel, makeVersionBucket())
     const versionBucket = versionChannels.get(channel)
     versionBucket.calls += 1
-    if (decision.dispatched !== false) versionBucket.dispatched += 1
+    if (isDispatchedDecision(decision)) versionBucket.dispatched += 1
     const strategyName = typeof decision.strategy === 'string' && decision.strategy !== '' ? decision.strategy : ''
     let stratBucket = null
     if (strategyName !== '') {
@@ -253,8 +280,8 @@ export function summarize(rawRecords, options = {}) {
       protoBucket = byProtocol.get(protocolName)
       protoBucket.calls += 1
     }
-    if (decision.dispatched === false) earlyExits += 1
-    else dispatchedCalls += 1
+    if (isDispatchedDecision(decision)) dispatchedCalls += 1
+    else earlyExits += 1
     if (decision.reason === 'focus_too_long') {
       focusTooLongCount += 1
       if (channel === 'tool') focusTooLongToolCount += 1
@@ -430,6 +457,27 @@ export function summarize(rawRecords, options = {}) {
     states: Object.fromEntries(HOST_VISIBILITY.map(state => [state, 0])),
     chars: { full: 0, visible: 0 },
   }
+  // 下发档位与宿主上限来源：纯枚举计数，缺失/未识别归 unrecorded，绝不落自由文本。
+  const zeroCounts = keys => Object.fromEntries([...keys, 'unrecorded'].map(key => [key, 0]))
+  const dispatchConfig = {
+    samples: 0,
+    withReasoningEffort: 0,
+    withReasoningEffortSource: 0,
+    withHostMaxTokensSource: 0,
+    reasoningEffort: zeroCounts(['adapter_default', ...REASONING_EFFORT_LEVEL_KEYS]),
+    reasoningEffortSource: zeroCounts(REASONING_EFFORT_SOURCES),
+    hostMaxTokensSource: zeroCounts(HOST_MAX_TOKEN_SOURCES),
+  }
+  const countEnumField = (counts, value, aliases = null) => {
+    if (typeof value !== 'string') {
+      counts.unrecorded += 1
+      return false
+    }
+    const key = aliases !== null && Object.hasOwn(aliases, value) ? aliases[value] : value
+    const valid = Object.hasOwn(counts, key) && key !== 'unrecorded'
+    counts[valid ? key : 'unrecorded'] += 1
+    return valid
+  }
   // 按版本拆分覆盖与截断摘要，确保全量报告也能把新版与历史 unknown 清晰拆开。
   const versionDiagMap = new Map()
   const diagBucketOf = ver => {
@@ -486,6 +534,10 @@ export function summarize(rawRecords, options = {}) {
         : 'unknown'
       hostVisibility.diagnostics[state] += 1
       if (state === 'compacted') vDiag.hostCompacted += 1
+      dispatchConfig.samples += 1
+      if (countEnumField(dispatchConfig.reasoningEffort, diagnostics.reasoningEffort, { '': 'adapter_default' })) dispatchConfig.withReasoningEffort += 1
+      if (countEnumField(dispatchConfig.reasoningEffortSource, diagnostics.reasoningEffortSource)) dispatchConfig.withReasoningEffortSource += 1
+      if (countEnumField(dispatchConfig.hostMaxTokensSource, diagnostics.hostMaxTokensSource)) dispatchConfig.withHostMaxTokensSource += 1
     }
 
     const cov = decision.coverage
@@ -662,7 +714,7 @@ export function summarize(rawRecords, options = {}) {
   for (const decision of decisions) {
     if (decision.channel !== 'finalReview' || decision.workUnit !== 'activity') continue
     textOnlyFinalReview.calls += 1
-    if (decision.dispatched !== false) textOnlyFinalReview.dispatched += 1
+    if (isDispatchedDecision(decision)) textOnlyFinalReview.dispatched += 1
     if (decision.status === 'ok') {
       textOnlyFinalReview.succeeded += 1
       if (decision.outcome === 'advice') textOnlyFinalReview.advice += 1
@@ -884,6 +936,7 @@ export function summarize(rawRecords, options = {}) {
     coverage,
     truncation,
     hostVisibility,
+    dispatchConfig,
   }
 }
 
@@ -1072,6 +1125,13 @@ export function renderMarkdown(data, file) {
         lines.push(`| ${verLabel} | ${vStat.decisions} | ${d.eligibleCoverage} | ${pct(d.necessaryMissingRate)} | ${d.necessaryCompleteOutputExhausted} | ${d.necessaryCompleteBackgroundOnly} | ${d.maxTokens} | ${d.inputTruncated} | ${d.hostCompacted} |`)
       }
     }
+    const dc = data.dispatchConfig
+    if (dc && (dc.withReasoningEffort > 0 || dc.withReasoningEffortSource > 0 || dc.withHostMaxTokensSource > 0)) {
+      lines.push('', `### 推理档位与宿主 token 上限来源（诊断样本 ${dc.samples ?? 0} 条）`)
+      if (dc.withReasoningEffort > 0) lines.push(`- \`reasoningEffort\`：${listOf(dc.reasoningEffort)}。`)
+      if (dc.withReasoningEffortSource > 0) lines.push(`- \`reasoningEffortSource\`：${listOf(dc.reasoningEffortSource)}。`)
+      if (dc.withHostMaxTokensSource > 0) lines.push(`- \`hostMaxTokensSource\`：${listOf(dc.hostMaxTokensSource)}。`)
+    }
   }
   if (data.audit && (data.audit.calls > 0 || data.audit.dispositions > 0)) {
     const a = data.audit
@@ -1081,7 +1141,7 @@ export function renderMarkdown(data, file) {
   }
   if (data.delivery && (data.delivery.committed + data.delivery.confirmed + data.delivery.failed > 0 || (data.fallbacks ?? 0) > 0)) {
     lines.push('', '## 送达确认与降级换路', '',
-      `- 送达事件：committed=${data.delivery.committed}，confirmed=${data.delivery.confirmed}，failed=${data.delivery.failed}；降级换路 ${data.fallbacks ?? 0} 次。`)
+      `- 送达事件：committed=${data.delivery.committed}，confirmed=${data.delivery.confirmed}，failed=${data.delivery.failed}${(data.fallbacks ?? 0) > 0 ? `；降级换路 ${data.fallbacks} 次` : ''}。`)
   }
   if (data.turns && data.turns.total > 0) {
     const t = data.turns

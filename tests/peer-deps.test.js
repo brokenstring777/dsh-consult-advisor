@@ -2,6 +2,7 @@
  * O5 守卫：宿主 peerDependencies 契约、去重依赖声明与发布包产物防膨胀检查。
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -97,4 +98,45 @@ test('O5 守卫：package.json files 清单不含构建源与内部文档脚本�
   for (const required of ['index.js', 'client.js', 'src', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'README.md', 'LICENSE']) {
     assert.equal(files.includes(required), true, `发布包 files 缺少必需条目: ${required}`)
   }
+})
+
+test('P1-1 守卫：scripts.check 的 node --check 覆盖全部非 tests/ 非 evaluation/tasks 源码与脚本且无多余项', () => {
+  const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'))
+  const checkCmd = String(pkg.scripts?.check ?? '')
+  const checkList = []
+  const checkRe = /node --check ([^\s&|]+)/g
+  let match
+  while ((match = checkRe.exec(checkCmd)) !== null) checkList.push(match[1])
+
+  // 纯本地目录扫描固定入口（显式子路径，绝不遍历仓库根目录），排除 evaluation/tasks。
+  const toRel = file => file.slice(ROOT.length + 1).replace(/\\/g, '/')
+  const scanned = [...new Set([
+    toRel(resolve(ROOT, 'index.js')),
+    toRel(resolve(ROOT, 'client.js')),
+    ...listJsFiles(resolve(ROOT, 'client-src')).map(toRel),
+    ...listJsFiles(resolve(ROOT, 'src')).map(toRel),
+    ...listJsFiles(resolve(ROOT, 'scripts')).map(toRel),
+    ...listJsFiles(resolve(ROOT, 'evaluation')).map(toRel),
+  ])].filter(rel => !rel.startsWith('evaluation/tasks/')).sort()
+
+  // 与 git 索引/忽略规则对齐：纳入已跟踪及未跟踪但未忽略的源码脚本，排除本地 .gitignore 实验残留（如 probe-p1-*）。
+  const pathspecs = ['--', 'index.js', 'client.js', 'client-src', 'src', 'scripts', 'evaluation']
+  const gitOut = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', ...pathspecs], { cwd: ROOT, encoding: 'utf8' })
+  const gitSet = new Set(gitOut.split('\0').filter(rel => (rel.endsWith('.js') || rel.endsWith('.mjs')) && !rel.startsWith('evaluation/tasks/')))
+  const expected = scanned.filter(rel => gitSet.has(rel))
+  assert.deepEqual(expected, [...gitSet].sort(), '目录扫描与 git 非忽略目标集合不一致')
+
+  assert.ok(expected.length > 0, '待检脚本列表不应为空')
+  const missing = expected.filter(rel => !checkList.includes(rel))
+  assert.deepEqual(missing, [], `scripts.check 漏检 node --check: ${missing.join(', ')}`)
+  const extra = checkList.filter(rel => !gitSet.has(rel))
+  assert.deepEqual(extra, [], `scripts.check 多余 node --check 项: ${extra.join(', ')}`)
+  const duplicates = checkList.filter((rel, index) => checkList.indexOf(rel) !== index)
+  assert.deepEqual(duplicates, [], `scripts.check node --check 重复项: ${duplicates.join(', ')}`)
+
+  // 交叉核对纯 git ls-files（不含未跟踪文件）集合，确保受跟踪文件同样零漏检、零多余项。
+  const trackedOut = execFileSync('git', ['ls-files', '-z', ...pathspecs], { cwd: ROOT, encoding: 'utf8' })
+  const trackedTargets = trackedOut.split('\0').filter(rel => (rel.endsWith('.js') || rel.endsWith('.mjs')) && !rel.startsWith('evaluation/tasks/'))
+  for (const rel of trackedTargets) assert.ok(checkList.includes(rel), `受跟踪文件未纳入 scripts.check: ${rel}`)
+  assert.equal(checkList.length, trackedTargets.length, 'node --check 数量应与受跟踪目标文件数一致')
 })

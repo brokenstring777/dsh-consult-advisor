@@ -6,6 +6,9 @@
 import './helpers/tmp-home.js'
 
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import {
@@ -14,7 +17,7 @@ import {
   summarizeObservation,
   summarizeStuckNudgeV2,
 } from '../scripts/observe-nudges.mjs'
-import { renderMarkdown, summarize } from '../scripts/report.mjs'
+import { readRecords, renderMarkdown, summarize } from '../scripts/report.mjs'
 
 const HASH_A = 'a'.repeat(64)
 const HASH_B = 'b'.repeat(64)
@@ -328,4 +331,160 @@ test('report：stuckNudgeV2 轻摘要与 --version 过滤时的 unscopedByVersio
   assert.equal(otherVersion.decisions, 0)
   assert.equal(otherVersion.stuckNudgeV2.events, 2)
   assert.equal(otherVersion.stuckNudgeV2.unscopedByVersion, true)
+})
+
+test('report P2-1：缺 dispatched 的前置拦截记录统一按 isDispatchedDecision 计早退，不虚增派发与送达分母', () => {
+  const earlyOnly = [
+    { kind: 'decision', id: 'e1', ts: 1, pluginVersion: '0.15.5', channel: 'tool', status: 'not_confirmed' },
+    { kind: 'decision', id: 'e2', ts: 2, pluginVersion: '0.15.5', channel: 'tool', status: 'budget_exhausted' },
+    { kind: 'decision', id: 'e3', ts: 3, pluginVersion: '0.15.5', channel: 'finalReview', workUnit: 'activity', status: 'policy_off' },
+  ]
+  const onlyEarly = summarize(earlyOnly)
+  assert.equal(onlyEarly.dispatchedCalls, 0)
+  assert.equal(onlyEarly.earlyExits, 3)
+  assert.equal(onlyEarly.deliveryRate, null, '派发分母为 0 时 deliveryRate 为 null 而不是虚增后比率')
+  assert.equal(onlyEarly.versions['0.15.5'].dispatched, 0)
+  assert.equal(onlyEarly.versions['0.15.5'].channels.finalReview.dispatched, 0)
+  assert.equal(onlyEarly.versions['0.15.5'].channels.tool.dispatched, 0)
+  assert.equal(onlyEarly.textOnlyFinalReview.calls, 1)
+  assert.equal(onlyEarly.textOnlyFinalReview.dispatched, 0)
+
+  const mixed = summarize([
+    ...earlyOnly,
+    { kind: 'decision', id: 'ok-legacy', ts: 4, pluginVersion: '0.15.5', channel: 'tool', status: 'ok', outcome: 'advice' },
+    { kind: 'decision', id: 'to-legacy', ts: 5, pluginVersion: '0.15.5', channel: 'tool', status: 'timeout' },
+    { kind: 'decision', id: 'exp-early', ts: 6, pluginVersion: '0.15.5', channel: 'tool', status: 'busy', dispatched: false },
+    { kind: 'decision', id: 'exp-sent', ts: 7, pluginVersion: '0.15.5', channel: 'finalReview', workUnit: 'activity', status: 'ok', outcome: 'advice', dispatched: true },
+  ])
+  assert.equal(mixed.decisions, 7)
+  assert.equal(mixed.dispatchedCalls, 3)
+  assert.equal(mixed.earlyExits, 4)
+  assert.ok(Math.abs(mixed.deliveryRate - 2 / 3) < 1e-12, `deliveryRate 分母应为 3 次已派发，实得 ${mixed.deliveryRate}`)
+  assert.equal(mixed.versions['0.15.5'].dispatched, 3)
+  assert.equal(mixed.versions['0.15.5'].channels.tool.dispatched, 2)
+  assert.equal(mixed.versions['0.15.5'].channels.finalReview.dispatched, 1)
+  assert.equal(mixed.textOnlyFinalReview.calls, 2)
+  assert.equal(mixed.textOnlyFinalReview.dispatched, 1)
+})
+
+test('report P2-2：readRecords 在主文件缺失时读取轮转分片，空目录/不存在目录返回 []', () => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'prb-report-shards-'))
+  try {
+    // 1. 仅序号命名分片 decisions.1.jsonl（不创建主文件 decisions.jsonl）
+    const dirA = join(baseDir, 'stem-shard')
+    mkdirSync(dirA, { recursive: true })
+    writeFileSync(join(dirA, 'decisions.1.jsonl'), JSON.stringify({ kind: 'decision', id: 'stem-1', ts: 1000, channel: 'tool', status: 'ok', outcome: 'advice' }) + '\n', 'utf8')
+    const recordsA = readRecords(join(dirA, 'decisions.jsonl'))
+    assert.equal(recordsA.length, 1)
+    assert.equal(recordsA[0].kind, 'decision')
+    assert.equal(recordsA[0].id, 'stem-1')
+
+    // 2. 仅 rotate() 实际写出的 ${file}.1 分片（decisions.jsonl.1，主文件不存在）
+    const dirB = join(baseDir, 'dot1-shard')
+    mkdirSync(dirB, { recursive: true })
+    writeFileSync(join(dirB, 'decisions.jsonl.1'), JSON.stringify({ kind: 'decision', id: 'rot-1', ts: 2000, channel: 'tool', status: 'ok' }) + '\n', 'utf8')
+    const recordsB = readRecords(join(dirB, 'decisions.jsonl'))
+    assert.equal(recordsB.length, 1)
+    assert.equal(recordsB[0].id, 'rot-1')
+
+    // 3. 空目录与不存在目录均返回 []
+    const emptyDir = join(baseDir, 'empty')
+    mkdirSync(emptyDir, { recursive: true })
+    assert.deepEqual(readRecords(join(emptyDir, 'decisions.jsonl')), [])
+    assert.deepEqual(readRecords(join(baseDir, 'does-not-exist', 'decisions.jsonl')), [])
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true })
+  }
+})
+
+test('report P2-3：dispatchConfig 汇总推理档位与宿主上限来源，条件渲染且降级换路按需显示', () => {
+  const records = [
+    { kind: 'decision', id: 'c1', channel: 'tool', status: 'ok', outcome: 'advice', outputDiagnostics: { hostVisibility: 'full', reasoningEffort: 'high', reasoningEffortSource: 'configured', hostMaxTokensSource: 'unset' } },
+    { kind: 'decision', id: 'c2', channel: 'tool', status: 'ok', outcome: 'advice', outputDiagnostics: { hostVisibility: 'full', reasoningEffort: '', reasoningEffortSource: 'fallback_undeclared', hostMaxTokensSource: 'host_default' } },
+    { kind: 'decision', id: 'c3', channel: 'tool', status: 'ok', outcome: 'advice', outputDiagnostics: { hostVisibility: 'compacted', reasoningEffort: 'medium', hostMaxTokensSource: 'request_explicit' } },
+    { kind: 'decision', id: 'c4', channel: 'tool', status: 'ok', outcome: 'advice', outputDiagnostics: { hostVisibility: 'full' } },
+    { kind: 'decision', id: 'legacy-no-diag', channel: 'tool', status: 'ok', outcome: 'advice' },
+  ]
+  const data = summarize(records)
+  const dc = data.dispatchConfig
+  assert.equal(dc.samples, 4, 'samples 统计带 outputDiagnostics 的 4 条决策')
+  assert.equal(dc.withReasoningEffort, 3)
+  assert.equal(dc.reasoningEffort.high, 1)
+  assert.equal(dc.reasoningEffort.adapter_default, 1, '空串 reasoningEffort 归入 adapter_default 桶')
+  assert.equal(dc.reasoningEffort.medium, 1)
+  assert.equal(dc.reasoningEffort.off, 0)
+  assert.equal(dc.reasoningEffort.unrecorded, 1)
+  assert.equal(Object.values(dc.reasoningEffort).reduce((a, b) => a + b, 0), dc.samples)
+
+  assert.equal(dc.withReasoningEffortSource, 2)
+  assert.equal(dc.reasoningEffortSource.configured, 1)
+  assert.equal(dc.reasoningEffortSource.fallback_undeclared, 1)
+  assert.equal(dc.reasoningEffortSource.unknown, 0)
+  assert.equal(dc.reasoningEffortSource.unrecorded, 2)
+  assert.equal(Object.values(dc.reasoningEffortSource).reduce((a, b) => a + b, 0), dc.samples)
+
+  assert.equal(dc.withHostMaxTokensSource, 3)
+  assert.equal(dc.hostMaxTokensSource.unset, 1)
+  assert.equal(dc.hostMaxTokensSource.host_default, 1)
+  assert.equal(dc.hostMaxTokensSource.request_explicit, 1)
+  assert.equal(dc.hostMaxTokensSource.host_config, 0)
+  assert.equal(dc.hostMaxTokensSource.unknown, 0)
+  assert.equal(dc.hostMaxTokensSource.unrecorded, 1)
+  assert.equal(Object.values(dc.hostMaxTokensSource).reduce((a, b) => a + b, 0), dc.samples)
+
+  const md = renderMarkdown(data, 'decisions.jsonl')
+  assert.ok(md.includes('## 覆盖、截断与宿主可见性'))
+  assert.ok(md.includes('### 推理档位与宿主 token 上限来源（诊断样本 4 条）'))
+  assert.ok(md.includes('- `reasoningEffort`：adapter_default=1, medium=1, high=1, unrecorded=1。'), `实际行: ${md.split('\n').filter(l => l.includes('`reasoningEffort`')).join(' / ')}`)
+  assert.ok(md.includes('- `reasoningEffortSource`：configured=1, fallback_undeclared=1, unrecorded=2。'))
+  assert.ok(md.includes('- `hostMaxTokensSource`：unset=1, host_default=1, request_explicit=1, unrecorded=1。'))
+  const sectionPos = md.indexOf('## 覆盖、截断与宿主可见性')
+  const newBlockPos = md.indexOf('### 推理档位与宿主 token 上限来源')
+  const nextSectionPos = md.indexOf('\n## ', sectionPos + 10)
+  assert.ok(newBlockPos > sectionPos && (nextSectionPos === -1 || newBlockPos < nextSectionPos), '新汇总块位于「覆盖、截断与宿主可见性」小节内')
+
+  // 键名安全转义（即便外部传入带 | / 反引号 / 换行的键也不会破坏表格或注入控制符）
+  const tampered = {
+    ...data,
+    dispatchConfig: { ...dc, withReasoningEffort: 1, reasoningEffort: { 'bad|key`\nline': 1 } },
+  }
+  const tamperedMd = renderMarkdown(tampered, 'x')
+  assert.ok(tamperedMd.includes('bad\\|key\\` line=1'), '键名经 escapeMdCell 转义')
+
+  // 空样本与无上述字段的历史样本：不报错、不渲染新增小节、不显示「降级换路 0 次」
+  const empty = summarize([])
+  assert.equal(empty.dispatchConfig.samples, 0)
+  const emptyMd = renderMarkdown(empty, 'empty.jsonl')
+  assert.ok(!emptyMd.includes('### 推理档位与宿主 token 上限来源'))
+  assert.ok(!emptyMd.includes('降级换路 0 次'))
+
+  const legacyDiagOnly = summarize([
+    { kind: 'decision', id: 'old-diag', channel: 'tool', status: 'ok', outputDiagnostics: { hostVisibility: 'full' } },
+    { kind: 'delivery', id: 'old-diag', state: 'committed', ts: 2 },
+  ])
+  assert.equal(legacyDiagOnly.dispatchConfig.samples, 1)
+  assert.equal(legacyDiagOnly.dispatchConfig.withReasoningEffort, 0)
+  assert.equal(legacyDiagOnly.dispatchConfig.withReasoningEffortSource, 0)
+  assert.equal(legacyDiagOnly.dispatchConfig.withHostMaxTokensSource, 0)
+  const legacyMd = renderMarkdown(legacyDiagOnly, 'legacy.jsonl')
+  assert.ok(!legacyMd.includes('### 推理档位与宿主 token 上限来源'), '仅有 hostVisibility 的旧诊断样本不触发新小节')
+  assert.ok(legacyMd.includes('## 送达确认与降级换路'), '有送达事件时小节仍保留')
+  assert.ok(legacyMd.includes('committed=1，confirmed=0，failed=0。'))
+  assert.ok(!legacyMd.includes('降级换路 0 次'), '无历史换路记录不再固定显示降级换路 0 次')
+
+  // 非法/未知字符串归入 unrecorded，不应计入 with* 有效样本数也不触发新小节渲染
+  const invalidEnumOnly = summarize([
+    { kind: 'decision', id: 'bad-enum', channel: 'tool', status: 'ok', outputDiagnostics: { reasoningEffort: 'bogus', reasoningEffortSource: 'bogus_src', hostMaxTokensSource: 'bogus_host' } },
+  ])
+  assert.equal(invalidEnumOnly.dispatchConfig.withReasoningEffort, 0)
+  assert.equal(invalidEnumOnly.dispatchConfig.withReasoningEffortSource, 0)
+  assert.equal(invalidEnumOnly.dispatchConfig.withHostMaxTokensSource, 0)
+  assert.equal(invalidEnumOnly.dispatchConfig.reasoningEffort.unrecorded, 1)
+  assert.ok(!renderMarkdown(invalidEnumOnly, 'bad.jsonl').includes('### 推理档位与宿主 token 上限来源'))
+
+  // 历史 kind:fallback 记录仍计数并在 >0 时显示换路次数
+  const withFallback = summarize([{ kind: 'fallback', id: 'fb-1', ts: 3 }])
+  assert.equal(withFallback.fallbacks, 1)
+  const fbMd = renderMarkdown(withFallback, 'fb.jsonl')
+  assert.ok(fbMd.includes('；降级换路 1 次。'))
 })
