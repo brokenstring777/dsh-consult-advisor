@@ -578,7 +578,7 @@ export function createAuditHook(deps) {
      * @param {string} reason 用户可见说明。
      * @param {{status?: string, failureKind?: string, failureCode?: string, durationMs?: number, payloadBytes?: number,
      *   usage?: object, route?: string, advice?: string, visible?: boolean, kind?: string,
-     *   notice?: object, id?: string, dispatched?: boolean}} [extra] 记账要素。
+     *   notice?: object, id?: string, dispatched?: boolean, countFailureStat?: boolean}} [extra] 记账要素。
      */
     const finish = (terminal, reason, extra = {}) => {
       if (finished) return
@@ -598,6 +598,7 @@ export function createAuditHook(deps) {
         ...extra.id === undefined ? {} : { id: extra.id },
         channel: 'audit',
         dispatched: extra.dispatched ?? dispatched,
+        ...extra.countFailureStat === true ? { countFailureStat: true } : {},
         status: alreadySuperseded ? 'superseded' : (extra.status ?? effectiveTerminal),
         auditOutcome: effectiveTerminal,
         route: extra.route ?? route,
@@ -872,11 +873,20 @@ export function createAuditHook(deps) {
         reservations = response.reservations ?? []
         dispatched = response.dispatched === true
       } catch (error) {
-        dispatched = true
-        return finish('advisor_failed', `the advisor call failed (${String(error?.message ?? error)}).`, {
+        // 异常 reject 无法证明已物理发出：不占日调用预算，失败统计经 countFailureStat 补齐；可见文案不外泄原始异常。
+        ctx.logger?.warn?.('consult-advisor: 独立复核请求异常（未确认物理发出）：%s', String(error?.message ?? error))
+        void writeDiag('audit:request-error', {
+          sessionId,
+          turn,
+          route,
+          failureKind: 'unknown',
+          ...(typeof error?.name === 'string' && error.name !== '' ? { errorName: error.name.slice(0, 64) } : {}),
+        })
+        return finish('advisor_failed', failureText('unknown'), {
           status: 'provider_error',
           failureKind: 'unknown',
-          dispatched: true,
+          dispatched: false,
+          countFailureStat: true,
         })
       } finally {
         activity?.finish(response ?? { status: requestWindow.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
@@ -889,6 +899,24 @@ export function createAuditHook(deps) {
       // 返回后第一件事：复核任务版本与实际设置。旧意见一个字节都不许送出去。
       const afterResponse = check()
       if (afterResponse) {
+        const voidedMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
+        const voidedMaxTokensSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
+        if (response.status === 'truncated') {
+          outputTruncation = buildOutputTruncation(response, undefined, {
+            maxOutputTokens: voidedMaxTokens,
+            maxOutputTokensSource: voidedMaxTokensSource,
+            maxResponseBytes: config.maxResponseBytes,
+          })
+        }
+        outputDiagnostics = buildOutputDiagnostics({
+          provider: routeInfo.provider,
+          response: { ...response, status: afterResponse.status, generationIntegrity: 'aborted' },
+          partialReasons: outputTruncation?.causes ?? [],
+          maxOutputTokens: voidedMaxTokens,
+          maxOutputTokensSource: voidedMaxTokensSource,
+          maxResponseBytes: config.maxResponseBytes,
+          hostVisibility: 'not_delivered',
+        })
         return finish(afterResponse.status === 'stale' ? 'superseded' : afterResponse.status, `the audit was voided after the advisor replied (${afterResponse.reason}).`, {
           status: afterResponse.status,
           route: effectiveRoute,
@@ -1218,11 +1246,13 @@ export function createAuditHook(deps) {
         durationMs,
       })
     } catch (error) {
-      ctx.logger?.warn?.('consult-advisor: 独立复核失败（已忽略）：%s', String(error))
+      ctx.logger?.warn?.('consult-advisor: 独立复核失败（已忽略）：%s', String(error?.message ?? error))
       try {
-        finish('advisor_failed', `the audit failed unexpectedly (${String(error?.message ?? error)}).`, {
+        finish('advisor_failed', failureText('unknown'), {
           status: 'provider_error',
           failureKind: 'unknown',
+          dispatched,
+          countFailureStat: !dispatched,
         })
       } catch {
         // 记账本身失败时不再二次抛错。

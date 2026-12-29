@@ -862,3 +862,93 @@ test('首轮只读终审：REVIEW_NOTE_ANSWER 核对交付格式与核心约束�
   assert.match(sources, /Runtime notice \(tool-jobs\) \[#4\][\s\S]*job-1 completed exit code 0/)
   assert.doesNotMatch(claims, /Only exchange the desk lamp\.|job-1 completed/)
 })
+
+
+test('P2-4：proactive 在途作废分支 outputDiagnostics 保留 hostMaxTokens* 与 reasoningEffort*', async () => {
+  const records = []
+  const insights = {
+    record(entry) { records.push(entry); return 'd-pro-' + records.length },
+    reserveId() { return 'd-pro-reserve' },
+    recordTurnSummary() { return true },
+  }
+  const runtime = createRuntime({ insights })
+  const config = normalizeConfig({
+    enabled: true,
+    provider: 'remote',
+    model: 'first',
+    strategy: 'proactive',
+    reviewEverySteps: 1,
+    confirmBeforeSend: false,
+    reasoningEffort: 'high',
+    maxOutputTokens: 2048,
+  }).config
+  const session = {
+    id: 's-pro-sup',
+    header: { delegationDepth: 0, isSeeded: false },
+    appended: [],
+    append(type, message) { this.appended.push({ type, message }) },
+  }
+  const agent = { session, model: { current: () => ({ provider: 'main-p', model: 'main-m' }) }, inject() {}, steer() {} }
+  runtime.recordSessionEvent(session, { type: 'turn/start', data: { turn: 1 } }, 100)
+  runtime.recordSessionEvent(session, {
+    type: 'user/message',
+    data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Fix the parser and run tests' }] },
+  }, 100)
+  runtime.recordSessionEvent(session, { type: 'tool/call', data: { name: 'edit', callId: 'c1' } }, 100)
+  runtime.recordSessionEvent(session, {
+    type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: 'Applied parser fix.' }] } },
+  }, 100)
+  runtime.recordSessionEvent(session, { type: 'step/end', data: { turn: 1, step: 1 } }, 100)
+  runtime.recordSessionEvent(session, { type: 'step/end', data: { turn: 1, step: 2 } }, 100)
+
+  const sent = []
+  const ctx = {
+    get: () => undefined,
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      async prepareCall(route) {
+        return {
+          config: { ...route, maxTokens: 6144 },
+          async *stream(request) {
+            sent.push(request)
+            try {
+              yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 6, totalTokens: 16 } }
+              yield { type: 'text-delta', index: 0, text: '[concern] Check for off-by-one duplicates.' }
+              yield { type: 'finish', reason: { kind: 'stop' } }
+            } finally {
+              // 流收尾时触发外部取消 / 新人工输入作废（guard.check 非空，走 superseded 分支）。
+              runtime.cancelAgent(agent)
+            }
+          },
+        }
+      },
+    },
+  }
+  const deps = {
+    ctx,
+    readConfig: () => ({ ...config }),
+    routeOf: () => ({ enabled: true, provider: 'remote', model: 'first' }),
+    runtime,
+    activeForStep: () => true,
+  }
+  const decision = await createProactivePreStep(deps)(
+    { agent, turn: 1, step: 2, signal: new AbortController().signal, modelSelection: { provider: 'main-p', model: 'main-m' } },
+    async () => ({ kind: 'enter', messages: [] }),
+  )
+  assert.equal(sent.length, 1, 'proactive 应发起一次在途请求')
+  assert.ok(!Array.isArray(decision.messages) || decision.messages.length === 0, '作废后不得向本步注入建议')
+  assert.equal(session.appended.length, 0)
+  assert.equal(records.length, 1)
+  const rec = records[0]
+  assert.equal(rec.status, 'cancelled')
+  assert.equal(rec.advice, undefined)
+  const od = rec.outputDiagnostics
+  assert.ok(od, 'proactive 作废分支必须落 outputDiagnostics')
+  assert.equal(od.hostVisibility, 'not_delivered')
+  assert.equal(od.generationIntegrity, 'aborted')
+  assert.equal(od.reasoningEffort, 'high')
+  assert.equal(od.reasoningEffortSource, 'configured')
+  assert.equal(od.hostMaxTokens, 6144)
+  assert.ok(typeof od.hostMaxTokensSource === 'string' && od.hostMaxTokensSource !== '')
+})

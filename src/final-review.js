@@ -58,6 +58,7 @@ import {
 } from './review.js'
 import { failureText, formatEmptyOutputFailureText, httpStatusOf } from './failure.js'
 import { beginTurnGuard } from './turn-guard.js'
+import { makePhaseSignal } from './runtime.js'
 import { setBounded } from './bounded-map.js'
 
 /** 收尾审阅注入主模型时的消息来源标识（与主动巡检同一来源，客户端只认这一种）。 */
@@ -467,8 +468,6 @@ export function createFinalReviewHook(deps) {
         readConfig: () => readConfig(sessionId),
         readRoute: () => routeOf(sessionId),
         signals: signal === undefined ? [] : [signal],
-        timeoutMs: config.finalReviewTimeoutMs,
-        phase: 'final-review',
       })
       const snapshot = await readSessionSnapshot(ctx, runtime, agent.session, guard.signal, undefined, config.maxEvents)
       if (isAuditBlocked(sessionId, turn, payload)) {
@@ -611,7 +610,7 @@ export function createFinalReviewHook(deps) {
           reason: blocked.reason,
         })
       }
-      // 阶段超时与取消都挂在守卫信号上；这一块只负责把结果记下来。
+      // 外部取消、新人工输入与切档作废挂在守卫信号上；请求超时在确认通过后由独立 requestWindow 计时。
       {
         // 预算闸门**预检**（确认前，不占用额度）：带上本次预估消耗。
         // 真正的占用在派发前由预占原子完成。
@@ -697,14 +696,26 @@ export function createFinalReviewHook(deps) {
           return
         }
 
+        const requestWindow = makePhaseSignal([guard.signal], config.finalReviewTimeoutMs, 'final-review')
         const startedAt = Date.now()
         const activity = runtime.beginAdvisorActivity?.({ sessionId, channel: 'finalReview', route })
         let response
         try {
-          response = await requestAdvisor(ctx, { ...prepared.request, signal: guard.signal, activity })
+          response = await requestAdvisor(ctx, { ...prepared.request, signal: requestWindow.signal, activity })
           reservations = response.reservations ?? []
         } finally {
-          activity?.finish(response ?? { status: guard.signal.aborted ? 'cancelled' : 'failed' })
+          activity?.finish(response ?? { status: requestWindow.signal.aborted && !guard.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
+          requestWindow.dispose()
+        }
+        // 请求窗口超时而外部守卫未取消：归一化为可见 timeout 失败，落入下方 status !== 'ok' 分支。
+        if (!guard.signal.aborted && requestWindow.signal.aborted && response.status !== 'timeout') {
+          response = {
+            ...response,
+            status: 'timeout',
+            reason: 'request_timeout',
+            failureKind: 'timeout',
+            failureText: failureText('timeout'),
+          }
         }
         const durationMs = Date.now() - startedAt
         const payloadBytes = response.payloadBytes
@@ -717,11 +728,21 @@ export function createFinalReviewHook(deps) {
         // 一个字节都不许送出去（写覆盖、记送达、提交消息全部作废）。
         const afterResponse = guard.check()
         if (afterResponse) {
+          const supersededMaxTokens = response.effectiveRequest?.maxTokens ?? prepared.request.maxTokens ?? effectiveMaxOutputTokens
+          const supersededMaxTokensSource = response.effectiveRequest?.maxOutputTokensSource ?? effectiveMaxOutputTokensSource
           recordSuperseded(afterResponse, {
             dispatched: recordDispatched,
             route: effectiveRoute,
             durationMs,
             payloadBytes,
+            outputDiagnostics: buildOutputDiagnostics({
+              provider: routeInfo.provider,
+              response: { ...response, status: afterResponse.status, generationIntegrity: 'aborted' },
+              maxOutputTokens: supersededMaxTokens,
+              maxOutputTokensSource: supersededMaxTokensSource,
+              maxResponseBytes: config.maxResponseBytes,
+              hostVisibility: 'not_delivered',
+            }),
             ...recordUsage === undefined ? {} : { usage: recordUsage },
           })
           return

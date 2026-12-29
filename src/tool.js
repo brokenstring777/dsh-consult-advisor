@@ -651,6 +651,27 @@ export function createTool(
               failureText: failureText('timeout'),
             }
           }
+        } catch (error) {
+          // 不裸抛穿透宿主工具框架：记失败账（未确认物理发出不占日预算）并返回固定模板的 unavailable。
+          ctx.logger?.warn?.('consult-advisor: 顾问工具调用异常（%s，物理派发=%s）：%s', route, String(dispatchTracked), String(error?.message ?? error))
+          runtime.recordAdvisorCall?.(sessionId, {
+            status: 'unavailable',
+            failureKind: 'unknown',
+            durationMs: Date.now() - startedAt,
+            proactive: false,
+            route,
+            dispatched: dispatchTracked,
+            countFailureStat: !dispatchTracked,
+            ...baseMeta,
+            dispatchTracked,
+            nudgeFollowed,
+          })
+          return buildResult('unavailable', {
+            reason: 'dispatch_failed',
+            route,
+            failureKind: 'unknown',
+            failureText: failureText('unknown'),
+          })
         } finally {
           activity?.finish(response ?? { status: requestWindow.signal.aborted ? 'timeout' : (guard.signal.aborted ? 'cancelled' : 'failed') })
           requestWindow.dispose()

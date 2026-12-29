@@ -70,6 +70,7 @@ function formatProbeFailureText(t, res) {
   var code = typeof r.code === 'string' ? r.code : ''
   var httpStatus = r.httpStatus
   if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
+  if (reason === 'session_not_found') return t.probeErrSessionNotFound
   if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
     return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
       ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
@@ -169,7 +170,17 @@ function postProbe(payload) {
   }
   return fetchFn(resolveHttpOrigin() + PROBE_PATH, init).then(function (res) {
     if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
-    if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+    if (res.status === 404) {
+      return res.json().then(function (data) {
+        if (data && typeof data === 'object' && !Array.isArray(data)
+          && typeof data.status === 'string' && data.status !== '') {
+          return { ok: false, status: data.status, reason: data.reason, httpStatus: 404 }
+        }
+        return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+      }, function () {
+        return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+      })
+    }
     var retryHeader = !res.ok && res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null
     var retrySec = retryHeader !== null && retryHeader !== undefined && retryHeader !== '' ? Math.ceil(Number(retryHeader)) : 0
     return res.json().then(function (data) {

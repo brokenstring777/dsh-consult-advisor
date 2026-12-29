@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 
-import { createDecisionLog, dayKey, hashAdvice, resolveDshHome, sanitizeLogEntry } from '../src/decision-log.js'
+import { createDecisionLog, dayKey, hashAdvice, isDispatchedDecision, resolveDshHome, sanitizeLogEntry } from '../src/decision-log.js'
 import { CHANNEL, RESPONSE, createAdoptionTracker } from '../src/adoption.js'
 import { BUDGET_SCOPE, createBudgetGuard, normalizeLimit } from '../src/budget.js'
 import { normalizeConfig } from '../src/config.js'
@@ -999,4 +999,67 @@ test('效果报告：提醒按轮累加，保留无 sessionId 的旧记录；旧
   assert.equal(data.turns.nudgeResponse.rate, null)
   const md = renderMarkdown(data, 'decisions.jsonl')
   assert.ok(md.includes('旧口径 7 轮'))
+})
+
+
+const PRE_DISPATCH_18 = [
+  'blocked_content', 'not_confirmed', 'not_applicable', 'busy', 'turn_limit',
+  'declined', 'interrupted', 'confirmation_timeout', 'policy_off', 'advisor_disabled',
+  'out_of_scope', 'route_missing', 'route_blocked', 'family_unverified', 'budget_exhausted',
+  'no_evidence', 'revoked', 'expired',
+]
+
+test('P1-2：PRE_DISPATCH_STATUSES 全部 18 项与 advisor_failed 经 sanitizeLogEntry 保留 status', () => {
+  assert.equal(PRE_DISPATCH_18.length, 18)
+  assert.equal(new Set(PRE_DISPATCH_18).size, 18)
+  const now = 1_700_000_000_000
+  for (const status of [...PRE_DISPATCH_18, 'advisor_failed']) {
+    const clean = sanitizeLogEntry({ kind: 'decision', channel: 'audit', status, outcome: 'failed', ts: now }, now)
+    assert.ok(clean !== null, 'status=' + status + ' 不应被整条丢弃')
+    assert.equal(clean.status, status, 'sanitizeLogEntry 必须保留合法 status=' + status)
+  }
+})
+
+test('P1-2：缺 dispatched 字段的历史前置拦截记录经 sanitizeLogEntry / readAll 后判未派发且不计入 dayTotals', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'advisor-p12-log-'))
+  const file = join(dir, 'decisions.jsonl')
+  try {
+    const now = 1_700_000_000_000
+    const day = dayKey(now)
+    // 模拟历史落盘原始 JSONL：无 dispatched 字段的 18 类前置拦截 + 1 条无 dispatched 的旧 ok 对照（对照应计 1 次）。
+    const legacyLines = PRE_DISPATCH_18.map((status, i) => JSON.stringify({
+      kind: 'decision', id: 'legacy-pre-' + i, ts: now, day, channel: 'audit', status, outcome: 'failed',
+    }))
+    legacyLines.push(JSON.stringify({
+      kind: 'decision', id: 'legacy-ok', ts: now, day, channel: 'tool', status: 'ok', outcome: 'advice', tokens: 30,
+    }))
+    writeFileSync(file, legacyLines.join('\n') + '\n', 'utf8')
+
+    const log = createDecisionLog({ path: file, now: () => now })
+    // 写入侧 sanitizeLogEntry / append 也必须保留 status（显式传 dispatched:false 与省略 dispatched 两种情况都验证）。
+    for (const status of PRE_DISPATCH_18) {
+      assert.equal(log.append({ kind: 'decision', id: 'append-' + status, ts: now, day, channel: 'audit', status, outcome: 'failed' }), true)
+      assert.equal(log.append({ kind: 'decision', id: 'append-noflag-' + status, ts: now, day, channel: 'audit', status, outcome: 'failed', dispatched: false }), true)
+    }
+
+    const all = log.readAll()
+    for (const status of PRE_DISPATCH_18) {
+      const clean = sanitizeLogEntry({ kind: 'decision', channel: 'audit', status, outcome: 'failed' }, now)
+      assert.equal(clean.status, status)
+      assert.equal(isDispatchedDecision(clean), false, '无 dispatched 时前置拦截 status=' + status + ' 必须判未派发')
+
+      const persisted = all.filter(r => r.status === status)
+      assert.ok(persisted.length >= 3, 'status=' + status + ' 必须从 readAll 读回全部记录')
+      for (const r of persisted) {
+        assert.equal(isDispatchedDecision(r), false, 'readAll 后前置拦截 status=' + status + ' 仍必须判未派发')
+      }
+    }
+
+    // 18 类前置拦截在 3 个来源（legacy 无 dispatched、append 无 dispatched、append dispatched:false）共 54 条全部不占日预算；仅 legacy-ok 计 1 次。
+    const totals = log.dayTotals(day)
+    assert.equal(totals.calls, 1, '仅对照组 legacy-ok 计入日调用预算，历史前置拦截不虚增 dayTotals')
+    assert.equal(isDispatchedDecision(all.find(r => r.id === 'legacy-ok')), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

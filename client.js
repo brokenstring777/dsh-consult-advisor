@@ -142,6 +142,7 @@ window.__ModuleLoader__.load({
         probeErrTimeout: '测活响应超时',
         probeErrEmpty: '返回空正文，建议降低思考深度或重试',
         probeErrNoEndpoint: '当前环境未挂载测活接口，可在对话运行 /advisor test',
+        probeErrSessionNotFound: '当前会话不存在或已关闭，请刷新后重试',
         probeErrGeneric: '测活失败：{detail}',
         livePhaseThinking: '思考中',
         livePhaseOutput: '输出中',
@@ -306,6 +307,7 @@ window.__ModuleLoader__.load({
         probeErrTimeout: 'Probe request timed out',
         probeErrEmpty: 'Empty reply body; try a lower thinking depth or retry',
         probeErrNoEndpoint: 'Probe endpoint unavailable here; run /advisor test in chat',
+        probeErrSessionNotFound: 'This chat session was not found or has closed. Refresh and try again.',
         probeErrGeneric: 'Probe failed: {detail}',
         livePhaseThinking: 'Thinking',
         livePhaseOutput: 'Writing',
@@ -708,6 +710,7 @@ window.__ModuleLoader__.load({
       var code = typeof r.code === 'string' ? r.code : ''
       var httpStatus = r.httpStatus
       if (code === 'AUX_DISABLED') return t.probeErrAuxDisabled
+      if (reason === 'session_not_found') return t.probeErrSessionNotFound
       if (httpStatus === 429 || status === 'rate_limited' || reason === 'rate_limited' || reason === 'probe_daily_limit' || reason === 'probe_in_progress') {
         return Number.isInteger(r.retryAfterSeconds) && r.retryAfterSeconds > 0
           ? t.probeErrRateLimitedRetry.replace('{s}', String(r.retryAfterSeconds))
@@ -807,7 +810,17 @@ window.__ModuleLoader__.load({
       }
       return fetchFn(resolveHttpOrigin() + PROBE_PATH, init).then(function (res) {
         if (!res) return { ok: false, status: 'no_endpoint', reason: 'no_response' }
-        if (res.status === 404) return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+        if (res.status === 404) {
+          return res.json().then(function (data) {
+            if (data && typeof data === 'object' && !Array.isArray(data)
+              && typeof data.status === 'string' && data.status !== '') {
+              return { ok: false, status: data.status, reason: data.reason, httpStatus: 404 }
+            }
+            return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+          }, function () {
+            return { ok: false, status: 'no_endpoint', reason: 'not_found' }
+          })
+        }
         var retryHeader = !res.ok && res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null
         var retrySec = retryHeader !== null && retryHeader !== undefined && retryHeader !== '' ? Math.ceil(Number(retryHeader)) : 0
         return res.json().then(function (data) {

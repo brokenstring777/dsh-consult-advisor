@@ -447,7 +447,7 @@ export function createProactivePreStep(deps) {
           : undefined
         const failedDiagnostics = buildOutputDiagnostics({
           provider: effectiveProvider,
-          response: superseded ? { status: afterResponse.status, generationIntegrity: 'aborted' } : response,
+          response: superseded ? { ...response, status: afterResponse.status, generationIntegrity: 'aborted' } : response,
           partialReasons: failedOutputTruncation?.causes ?? [],
           maxOutputTokens: resolvedFailMaxTokens,
           maxOutputTokensSource: resolvedFailSource,

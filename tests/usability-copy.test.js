@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 
 import {
   collectText,
@@ -113,7 +114,7 @@ function baseServices(ctx, registrations, control, locale = 'zh-CN') {
 
 async function mountCapsule(initial, catalogImpl, options = {}) {
   const harness = createReactHarness()
-  const mod = loadClientModule(harness.react, { fetch: statsFetch() })
+  const mod = loadClientModule(harness.react, { fetch: options.fetch ?? statsFetch() })
   const ctx = createCordisLikeCtx()
   const registrations = []
   const control = createFormControl({ ...BASE_SETTINGS, ...initial })
@@ -384,4 +385,121 @@ test('胶囊同主模型英文提示：外层 title / aria-label 与外层状态
     assert.match(trigger.props.title, /Same as main model — skipped; choose another advisor model/)
     assert.match(trigger.props['aria-label'], /Same as main model — skipped; choose another advisor model/)
   } finally { s.close() }
+})
+
+
+function loadCatalogFunctions(fetchImpl, tDict) {
+  const file = path.resolve(HERE, '..', 'client-src', 'catalog.js')
+  const code = fs.readFileSync(file, 'utf8')
+  const context = vm.createContext({
+    fetch: fetchImpl,
+    window: { location: { origin: 'http://localhost:8080' } },
+    t: tDict,
+    console,
+  })
+  return vm.runInContext(code + '\n;({ postProbe, formatProbeFailureText })', context)
+}
+
+test('P2-6：postProbe 404 透传 session_not_found 结构化字段并渲染对应文案；空体/非 JSON 回落 no_endpoint', async () => {
+  const zhT = {
+    probeErrNoEndpoint: '当前环境未挂载测活接口，可在对话运行 /advisor test',
+    probeErrSessionNotFound: '当前会话不存在或已关闭，请刷新后重试',
+  }
+  const enT = {
+    probeErrNoEndpoint: 'Probe endpoint unavailable here; run /advisor test in chat',
+    probeErrSessionNotFound: 'This chat session was not found or has closed. Refresh and try again.',
+  }
+
+  // 1) 直接单测 postProbe 返回对象与 formatProbeFailureText 映射。
+  const json404 = payload => ({
+    status: 404,
+    ok: false,
+    json: async () => payload,
+  })
+  const emptyBody404 = () => ({
+    status: 404,
+    ok: false,
+    json: async () => { throw new SyntaxError('Unexpected end of JSON input') },
+  })
+
+  const sessionMissingFetch = async () => json404({ ok: false, status: 'not_found', reason: 'session_not_found' })
+  const zhFns = loadCatalogFunctions(sessionMissingFetch, zhT)
+  const zhDirect = JSON.parse(JSON.stringify(await zhFns.postProbe('sess-1', {})))
+  assert.deepEqual(zhDirect, { ok: false, status: 'not_found', reason: 'session_not_found', httpStatus: 404 })
+  assert.equal(zhFns.formatProbeFailureText(zhT, zhDirect), zhT.probeErrSessionNotFound)
+  assert.notEqual(zhFns.formatProbeFailureText(zhT, zhDirect), zhT.probeErrNoEndpoint)
+
+  const enFns = loadCatalogFunctions(sessionMissingFetch, enT)
+  const enDirect = JSON.parse(JSON.stringify(await enFns.postProbe('sess-1', {})))
+  assert.deepEqual(enDirect, { ok: false, status: 'not_found', reason: 'session_not_found', httpStatus: 404 })
+  assert.equal(enFns.formatProbeFailureText(enT, enDirect), enT.probeErrSessionNotFound)
+
+  const fallbackBodies = [
+    { body: undefined, empty: true },
+    { body: 'not json text', nonJson: true },
+    { body: null },
+    { body: ['array'] },
+    { body: {} },
+    { body: { ok: false } },
+    { body: { ok: false, status: '' } },
+    { body: { ok: false, status: 404 } },
+  ]
+  for (const item of fallbackBodies) {
+    const fetchImpl = async () => {
+      if (item.empty) return emptyBody404()
+      if (item.nonJson) return { status: 404, ok: false, json: async () => item.body }
+      return json404(item.body)
+    }
+    const fns = loadCatalogFunctions(fetchImpl, zhT)
+    const res = JSON.parse(JSON.stringify(await fns.postProbe('sess-1', {})))
+    assert.deepEqual(res, { ok: false, status: 'no_endpoint', reason: 'not_found' }, '输入 ' + JSON.stringify(item) + ' 应回落 no_endpoint')
+    assert.equal(fns.formatProbeFailureText(zhT, res), zhT.probeErrNoEndpoint)
+  }
+
+  // 2) 端到端 UI 守卫：点击桌面胶囊「测活」按钮，验证 client.js 内 zh / en i18n 与渲染。
+  const projection = { enabled: true, provider: 'p', model: 'm', reasoningEffort: 'high', strategy: 'breakthrough', rev: 1 }
+  for (const [locale, fetchImpl, expectedText, forbiddenText] of [
+    [
+      'zh-CN',
+      async () => json404({ ok: false, status: 'not_found', reason: 'session_not_found' }),
+      '当前会话不存在或已关闭，请刷新后重试',
+      '当前环境未挂载测活接口，可在对话运行 /advisor test',
+    ],
+    [
+      'en-US',
+      async () => json404({ ok: false, status: 'not_found', reason: 'session_not_found' }),
+      'This chat session was not found or has closed. Refresh and try again.',
+      'Probe endpoint unavailable here; run /advisor test in chat',
+    ],
+    [
+      'zh-CN',
+      async () => emptyBody404(),
+      '当前环境未挂载测活接口，可在对话运行 /advisor test',
+      '当前会话不存在或已关闭，请刷新后重试',
+    ],
+  ]) {
+    const uiFetch = async (url, init) => {
+      if (String(url).includes('/stats')) return statsFetch()(url, init)
+      return fetchImpl(url, init)
+    }
+    const surface = await mountCapsule({}, null, { fetch: uiFetch, locale, sessionProjection: projection })
+    try {
+      const trigger = findNodes(surface.tree, n => n.type === 'button' && n.props?.className === 'ca-capsule')[0]
+      assert.ok(trigger, '胶囊触发器存在')
+      trigger.props.onClick()
+      await settle(surface, 3)
+      const probeButton = findNodes(surface.tree, n => n.type === 'button' && n.props?.['data-action'] === 'test-advisor')[0]
+      assert.ok(probeButton, '测活按钮存在')
+      probeButton.props.onClick()
+      await settle(surface, 8)
+      const statusNode = findNodes(surface.tree, n => n.props?.['data-probe-status'] !== undefined)[0]
+      assert.ok(statusNode, '测活失败必须渲染状态行')
+      assert.equal(statusNode.props['data-probe-status'], 'error')
+      const rendered = collectText(statusNode).join('')
+      assert.equal(rendered, expectedText, locale + ' 测活文案不匹配，实际：' + rendered)
+      assert.ok(!rendered.includes(forbiddenText))
+    } finally {
+      surface.close()
+    }
+  }
 })
