@@ -2,8 +2,8 @@
 /**
  * DSH 宿主契约自动校验（零外部依赖）。
  *
- * 只读本机 DSH 的 Electron ASAR 归档或普通源码目录，核验本插件依赖的 12 组
- * 宿主契约（7 组基线 + 5 组 0.4 兼容守卫）；不落盘解压、不联网、不依赖 npm 包。
+ * 只读本机 DSH 的 Electron ASAR 归档或普通源码目录，核验本插件依赖的 13 组
+ * 宿主契约（7 组基线 + 6 组 0.4/工具注册表扩展守卫）；不落盘解压、不联网、不依赖 npm 包。
  */
 
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
@@ -1001,6 +1001,7 @@ function checkClientInputAndSlots(reader, pluginRoot) {
   const input = readHostFileRequired(reader, 'dsh-client-ui-conversation', 'src/client/contract/input.ts', issues)
   const conversationSlots = readHostFileRequired(reader, 'dsh-client-ui-conversation', 'src/client/contract/slots.ts', issues)
   const chatSlots = readHostFileRequired(reader, 'dsh-client-ui-chat', 'src/client/contract/slots.ts', issues)
+  const settingsSlots = readHostFileRequired(reader, 'dsh-client-ui-settings', 'src/client/contract/slots.ts', issues)
 
   if (input !== null) {
     const actionsBlock = findInterfaceBlock(input, 'InputActions')
@@ -1019,21 +1020,27 @@ function checkClientInputAndSlots(reader, pluginRoot) {
       issues.push(`slot declaration missing: ${slot}`)
     }
   }
+  if (settingsSlots !== null) {
+    const settingsSlotCode = stripComments(settingsSlots)
+    if (!/['"]settings\.section['"]\s*:/.test(settingsSlotCode)) {
+      issues.push('slot declaration missing: settings.section')
+    }
+  }
 
   if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
   return {
     id,
     status: 'pass',
-    details: 'InputActions has captureInsertion/insertText/setDraft/insertQuote/submit; slots include conversation.input.right, conversation.chat.node, conversation.chat.turnTail',
+    details: 'InputActions has captureInsertion/insertText/setDraft/insertQuote/submit; slots include conversation.input.right, conversation.chat.node, conversation.chat.turnTail, settings.section',
   }
 }
 
 // ---------------------------------------------------------------------------
-// 0.4 compatibility guards (12-group contract set). The first 7 checks above
-// stay unchanged; the following 5 groups cover manifest ranges, Cordis remote
-// service keys, agent event/turn boundary, session projection/usage, and LLM
-// catalog refresh events. All checks are version-tolerant: 0.3.0-rc.5 and
-// 0.4.0-rc.1 both pass.
+// Extended compatibility guards (13-group contract set). The first 7 checks above
+// stay unchanged; the following 6 groups cover manifest ranges, Cordis remote
+// service keys, agent event/turn boundary, session projection/usage, LLM
+// catalog refresh events, and AgentToolRegistry. All checks are version-tolerant:
+// 0.3.0-rc.5 and 0.4.0-rc.x both pass.
 // ---------------------------------------------------------------------------
 
 function parseSemverLoose(version) {
@@ -1259,7 +1266,7 @@ function checkAgentEventsAndTurnBoundary(reader, pluginRoot) {
   if (loop !== null) {
     const loopCode = stripComments(loop)
     const stepEnd = /append\s*\(\s*['"]step\/end['"]/.exec(loopCode)
-    const turnStopping = /['"]agent\/turn-stopping['"]/.exec(loopCode)
+    const turnStopping = /\b(?:serial|emit|bail)\s*(?:\?\.\s*)?\(\s*['"]agent\/turn-stopping['"]/.exec(loopCode)
     const turnEnd = /append\s*\(\s*['"]turn\/end['"]/.exec(loopCode)
     if (stepEnd === null) issues.push('dsh-agent-loop/src/agent.ts missing append(step/end)')
     if (turnStopping === null) issues.push('dsh-agent-loop/src/agent.ts missing agent/turn-stopping dispatch')
@@ -1335,21 +1342,23 @@ function checkLlmCatalogAndRefreshEvents(reader, pluginRoot) {
   const llmTypes = readHostFileRequired(reader, 'dsh-llm', 'src/types.ts', issues)
   const credentialsTypes = readHostFileRequired(reader, 'dsh-credentials', 'src/types.ts', issues)
   const extras = []
+  const llmIndexCode = llmIndex === null ? '' : stripComments(llmIndex)
+  const llmTypesCode = llmTypes === null ? '' : stripComments(llmTypes)
+  const credentialsTypesCode = credentialsTypes === null ? '' : stripComments(credentialsTypes)
 
   if (llmIndex !== null) {
-    const code = stripComments(llmIndex)
     for (const method of ['listProviders', 'listModels', 'resolveModelInfo', 'prepareCall']) {
-      if (!new RegExp(`\\b${method}\\s*\\(`).test(code)) issues.push(`dsh-llm/src/index.ts missing method: ${method}`)
+      if (!new RegExp(`\\b${method}\\s*\\(`).test(llmIndexCode)) issues.push(`dsh-llm/src/index.ts missing method: ${method}`)
     }
   }
-  const llmSource = `${llmTypes ?? ''}\n${llmIndex ?? ''}`
+  const llmSource = `${llmTypesCode}\n${llmIndexCode}`
   if (!/['"]llm\/adapters-updated['"]/.test(llmSource)) issues.push('dsh-llm missing llm/adapters-updated event')
   if (/['"]llm\/models-updated['"]/.test(llmSource)) extras.push('llm/models-updated')
   if (credentialsTypes !== null) {
-    if (!/['"]credentials\/reference-updated['"]/.test(credentialsTypes)) {
+    if (!/['"]credentials\/reference-updated['"]/.test(credentialsTypesCode)) {
       issues.push('dsh-credentials/src/types.ts missing credentials/reference-updated event')
     }
-    if (/['"]credentials\/record-updated['"]/.test(credentialsTypes)) extras.push('credentials/record-updated')
+    if (/['"]credentials\/record-updated['"]/.test(credentialsTypesCode)) extras.push('credentials/record-updated')
   }
 
   if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
@@ -1358,6 +1367,57 @@ function checkLlmCatalogAndRefreshEvents(reader, pluginRoot) {
     id,
     status: 'pass',
     details: `LLM methods listProviders/listModels/resolveModelInfo/prepareCall present; events llm/adapters-updated + credentials/reference-updated${extraDetails}`,
+  }
+}
+
+function checkAgentToolRegistry(reader, pluginRoot) {
+  const id = 'agent-tool-registry'
+  const issues = []
+  const pkgText = readHostFileRequired(reader, 'dsh-tools', 'package.json', issues)
+  const pipeline = readHostFileRequired(reader, 'dsh-tools', 'src/pipeline.ts', issues)
+  const agentTools = readHostFileRequired(reader, 'dsh-tools', 'src/agent-tools.ts', issues)
+  const nativeRegistry = readHostFileRequired(reader, 'dsh-tools', 'src/native-registry.ts', issues)
+
+  const pkg = parseJsonObject(pkgText)
+  if (pkgText !== null && pkg === null) issues.push('dsh-tools/package.json is invalid JSON')
+  if (pkg !== null) {
+    const exportsMap = pkg.exports
+    if (exportsMap === null || typeof exportsMap !== 'object' || Array.isArray(exportsMap)
+      || !Object.prototype.hasOwnProperty.call(exportsMap, './pipeline')) {
+      issues.push('dsh-tools/package.json exports missing "./pipeline"')
+    }
+  }
+
+  if (pipeline !== null) {
+    const code = stripComments(pipeline)
+    if (!/\bexport\s*\{[^}]*\bAgentToolRegistry\b/.test(code) && !/\bexport\s+class\s+AgentToolRegistry\b/.test(code)) {
+      issues.push('dsh-tools/src/pipeline.ts does not export AgentToolRegistry')
+    }
+  }
+
+  if (agentTools !== null) {
+    const code = stripComments(agentTools)
+    if (!/\bclass\s+AgentToolRegistry\b/.test(code)) {
+      issues.push('dsh-tools/src/agent-tools.ts missing class AgentToolRegistry')
+    }
+  }
+
+  if (agentTools !== null && nativeRegistry !== null) {
+    // AgentToolRegistry 继承 NativeToolRegistry：register 在基类，get/getAll 可覆写，set 在子类，按两文件合并校验。
+    const combined = `${stripComments(agentTools)}\n${stripComments(nativeRegistry)}`
+    const missing = ['register', 'get', 'getAll', 'set'].filter(method => (
+      !new RegExp(`(?:^|[{;}\\n])\\s*(?:override\\s+|async\\s+)?${method}\\s*\\(`).test(combined)
+    ))
+    if (missing.length > 0) {
+      issues.push(`AgentToolRegistry contract missing method(s): ${missing.join(', ')}`)
+    }
+  }
+
+  if (issues.length > 0) return { id, status: 'fail', details: issues.join('; ') }
+  return {
+    id,
+    status: 'pass',
+    details: 'dsh-tools ./pipeline export and AgentToolRegistry export present; AgentToolRegistry/NativeToolRegistry provide register/get/getAll/set',
   }
 }
 
@@ -1379,6 +1439,7 @@ export function verifyHostContracts(reader, pluginRoot = PLUGIN_ROOT) {
     ['agent-events-and-turn-boundary', checkAgentEventsAndTurnBoundary],
     ['session-projection-and-usage', checkSessionProjectionAndUsage],
     ['llm-catalog-and-refresh-events', checkLlmCatalogAndRefreshEvents],
+    ['agent-tool-registry', checkAgentToolRegistry],
   ]
   return checks.map(([id, fn]) => {
     try {

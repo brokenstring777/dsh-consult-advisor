@@ -7,8 +7,9 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { Config, apply, inject, name } from '../index.js'
-import { isPilotPreset, normalizeConfig } from '../src/config.js'
+import { isPilotPreset, normalizeConfig, resolvePresetId } from '../src/config.js'
 import { advisorBrevityHint, buildAdvisorPolicy } from '../src/policy.js'
+import { mountToolVisibility } from '../src/tool-visibility.js'
 
 /**
  * 造一个假宿主上下文：记录注册了什么，并支持可选的 settings / commands。
@@ -431,4 +432,148 @@ test('安全回归 #24：锁文件完整性、package.json 描述与发布/兼�
   assert.match(marketYml, /persist-credentials:\s*false/)
   assert.match(marketYml, /npm ci --ignore-scripts/)
   assert.doesNotMatch(marketYml, /npm install\b/)
+})
+
+test('Cordis 0.4.1+ serial/bail 防护：agent/turn-stopping（audit 先于 finalReview）返回值恒不截断、边界恒为 undefined 且 disposer 不变', async () => {
+  const ctx = fakeCtx()
+  const dispose = apply(ctx, { ...ENABLED, finalReview: true })
+  const entries = ctx.registered.listeners.filter(item => item.event === 'agent/turn-stopping')
+  assert.equal(entries.length, 2, 'audit 与 finalReview 两个 turn-stopping 监听均应注册')
+  const listeners = entries.map(item => item.listener)
+
+  // 模拟 Cordis serial：遇到非 null/undefined（含 false）即 bail，不再执行后续监听器。
+  const serialDispatch = async (payload) => {
+    const results = []
+    for (const fn of listeners) {
+      const value = await fn(payload)
+      results.push(value)
+      if (value !== null && value !== undefined) return { bailed: true, results }
+    }
+    return { bailed: false, results }
+  }
+
+  // 1) 内部早退：空 payload / agent 无 session
+  const earlyEmpty = await serialDispatch({})
+  assert.equal(earlyEmpty.bailed, false)
+  assert.deepEqual(earlyEmpty.results, [undefined, undefined])
+  const earlyNoSession = await serialDispatch({ agent: { id: 'no-session' }, turn: 1 })
+  assert.equal(earlyNoSession.bailed, false)
+  assert.deepEqual(earlyNoSession.results, [undefined, undefined])
+
+  // 2) 未触发（会话未开启 / 非试点 preset）：两个监听器仍各执行一次，返回 undefined
+  const agent = makeAgent({ sessionId: 's-hardening-off', agentPreset: 'other' })
+  let agentReads = 0
+  const offPayload = { turn: 1, signal: new AbortController().signal }
+  Object.defineProperty(offPayload, 'agent', {
+    get() { agentReads += 1; return agent },
+  })
+  const offResult = await serialDispatch(offPayload)
+  assert.equal(offResult.bailed, false)
+  assert.deepEqual(offResult.results, [undefined, undefined])
+  assert.equal(agentReads, 2, '前一个监听器不得截断后一个监听器')
+
+  // 3) 正常触发（会话已开启，audit 认领后 finalReview 让位）：验证 audit 在前、finalReview 在后且均不 bail
+  agent.session.header.agentPreset = 'pilot'
+  await activateSession(ctx, agent)
+  agentReads = 0
+  const activePayload = { turn: 2, signal: new AbortController().signal }
+  Object.defineProperty(activePayload, 'agent', {
+    get() { agentReads += 1; return agent },
+  })
+  const activeResult = await serialDispatch(activePayload)
+  assert.equal(activeResult.bailed, false)
+  assert.deepEqual(activeResult.results, [undefined, undefined])
+  assert.equal(agentReads, 2, 'audit 认领后 finalReview 仍须被 serial 调用并按 auditBlocks 自行让位')
+
+  // 4) 异常边界：内部读取 session 抛错时不返回 false（抛出原异常或兜底 resolve undefined）
+  const boomAgent = Object.defineProperty({}, 'session', {
+    get() { throw new Error('injected session read failure') },
+  })
+  for (const fn of listeners) {
+    let resolved = false
+    let value
+    try {
+      value = await fn({ agent: boomAgent, turn: 3 })
+      resolved = true
+    } catch (error) {
+      assert.match(String(error?.message), /injected session read failure/)
+    }
+    if (resolved) assert.equal(value, undefined)
+  }
+
+  // 5) disposer 清理语义：apply 返回的 disposer 精确注销这两个监听
+  dispose()
+  assert.equal(ctx.registered.listeners.filter(item => item.event === 'agent/turn-stopping').length, 0)
+})
+
+test('Cordis serial/bail 防护：tool-visibility 的 agent/created 监听器在早退/不可见/异常/dispose 边界恒返回 undefined', async () => {
+  const cases = [
+    { name: 'isEligible=false', isEligible: () => false },
+    { name: 'isEligible=true', isEligible: () => true },
+    { name: 'isEligible 同步抛错', isEligible: () => { throw new Error('sync eligibility failure') } },
+    { name: 'isEligible 异步 reject', isEligible: async () => { throw new Error('async eligibility failure') } },
+  ]
+  for (const item of cases) {
+    const listeners = new Map()
+    const disposed = []
+    const ctx = {
+      tools: { include: () => () => {} },
+      agents: { list: () => [] },
+      on(event, fn) {
+        listeners.set(event, fn)
+        return () => { disposed.push(event) }
+      },
+      logger: { warn() {}, error() {} },
+    }
+    const controller = mountToolVisibility({
+      ctx,
+      tool: { name: 'consult_advisor' },
+      isEligible: item.isEligible,
+    })
+    const onCreated = listeners.get('agent/created')
+    assert.equal(typeof onCreated, 'function', item.name)
+    const agent = makeAgent({ sessionId: 's-created' })
+    assert.equal(await onCreated({ agent }), undefined, `${item.name}：正常触发返回 undefined`)
+    assert.equal(await onCreated({}), undefined, `${item.name}：无 agent 早退返回 undefined`)
+    assert.equal(await onCreated(undefined), undefined, `${item.name}：空 payload 早退返回 undefined`)
+    controller.dispose()
+    assert.ok(disposed.includes('agent/created'), 'dispose 应调用 agent/created 的 disposer')
+    assert.equal(await onCreated({ agent }), undefined, `${item.name}：dispose 后 closed 早退返回 undefined`)
+  }
+})
+
+test("pilotPreset 'cordis' 兼容 DSH 0.4.1 presetForSession 规范化为 'standard'，其余 preset 仍精确匹配", () => {
+  const makeCtxWithPreset = recorded => ({
+    get: name => (name === 'agentPresets' ? { presetForSession: () => recorded } : undefined),
+  })
+  const ctx = makeCtxWithPreset('standard')
+  const cordisHeaderAgent = makeAgent({ sessionId: 's-cordis', agentPreset: 'cordis' })
+  const standardHeaderAgent = makeAgent({ sessionId: 's-std', agentPreset: 'standard' })
+  const cordisCfg = normalizeConfig({ enabled: true, provider: 'p', model: 'm', pilotPreset: 'cordis' }).config
+
+  // presetForSession 规范化为 'standard'，会话头原始记录为 'cordis' → 命中
+  assert.equal(resolvePresetId(ctx, cordisHeaderAgent), 'standard')
+  assert.equal(isPilotPreset(resolvePresetId(ctx, cordisHeaderAgent), cordisCfg, cordisHeaderAgent), true)
+  // 会话头原始记录为 'standard' → 不视为 'cordis' 别名命中
+  assert.equal(resolvePresetId(ctx, standardHeaderAgent), 'standard')
+  assert.equal(isPilotPreset(resolvePresetId(ctx, standardHeaderAgent), cordisCfg, standardHeaderAgent), false)
+  // 未传 agent（无会话头佐证）时不放宽
+  assert.equal(isPilotPreset('standard', cordisCfg), false)
+  // 0.3 / 未规范化路径：presetForSession 直接返回 'cordis' 仍精确命中
+  assert.equal(isPilotPreset(resolvePresetId(makeCtxWithPreset('cordis'), cordisHeaderAgent), cordisCfg, cordisHeaderAgent), true)
+
+  // pilotPreset 'other' 对投影 'standard'（即使会话头为 'cordis'）仍返回 false
+  const otherCfg = normalizeConfig({ enabled: true, provider: 'p', model: 'm', pilotPreset: 'other' }).config
+  assert.equal(isPilotPreset(resolvePresetId(ctx, cordisHeaderAgent), otherCfg, cordisHeaderAgent), false)
+  assert.equal(isPilotPreset('standard', otherCfg, cordisHeaderAgent), false)
+  assert.equal(isPilotPreset('cordis', otherCfg, cordisHeaderAgent), false)
+  assert.equal(isPilotPreset('other', otherCfg, cordisHeaderAgent), true)
+
+  // 其他显式 pilotPreset 的精确匹配语义完全不变
+  for (const preset of ['standard', 'ptc', 'minimal', 'chat']) {
+    const { config } = normalizeConfig({ enabled: true, provider: 'p', model: 'm', pilotPreset: preset })
+    assert.equal(isPilotPreset('standard', config, cordisHeaderAgent), preset === 'standard', `pilotPreset=${preset}`)
+  }
+  const emptyCfg = normalizeConfig({ enabled: true, provider: 'p', model: 'm', pilotPreset: '' }).config
+  assert.equal(isPilotPreset(undefined, emptyCfg, standardHeaderAgent), true)
 })

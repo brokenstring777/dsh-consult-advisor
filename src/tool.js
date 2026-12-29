@@ -268,7 +268,7 @@ export function createTool(
       if (agent === undefined) return buildResult('not_applicable', { reason: 'no_agent_context' })
       if (exec.parent !== undefined) return buildResult('not_applicable', { reason: 'nested_call' })
       if (exec.signal.aborted) return buildResult('cancelled', { reason: 'aborted_before_start' })
-      if (!isNativeTopLevel(agent) || !isPilotPreset(resolvePresetId(ctx, agent), config)) {
+      if (!isNativeTopLevel(agent) || !isPilotPreset(resolvePresetId(ctx, agent), config, agent)) {
         return buildResult('not_applicable', { reason: 'outside_pilot_scope' })
       }
       if (config.strategy === 'proactive') {

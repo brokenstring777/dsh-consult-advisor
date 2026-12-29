@@ -402,13 +402,20 @@ export function normalizeConfig(raw) {
  *
  * `pilotPreset` 为空字符串表示"不按 preset 筛选"：这类部署（例如 SDK profile，
  * 它根本没有 agent preset）里所有原生顶层会话都在范围内。
+ * DSH 0.4.1+ 会把 `'cordis'` preset 规范化为 `'standard'`：仅当显式配置 `pilotPreset: 'cordis'`、
+ * 投影结果为 `'standard'` 且会话头原始记录确为 `'cordis'` 时视为命中；其余 preset 仍精确匹配。
  * @param {string|undefined} presetId 该 agent 实际绑定的 preset id。
  * @param {typeof DEFAULTS} config 归一化配置。
+ * @param {object} [agent] 宿主 agent（可选，用于核对会话头原始 preset）。
  * @returns {boolean} 是否属于试点范围。
  */
-export function isPilotPreset(presetId, config) {
+export function isPilotPreset(presetId, config, agent) {
   if (config.pilotPreset === '') return true
-  return typeof presetId === 'string' && presetId === config.pilotPreset
+  if (typeof presetId !== 'string') return false
+  if (presetId === config.pilotPreset) return true
+  return config.pilotPreset === 'cordis'
+    && presetId === 'standard'
+    && agent?.session?.header?.agentPreset === 'cordis'
 }
 
 /**

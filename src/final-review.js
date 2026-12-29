@@ -329,7 +329,7 @@ export function createFinalReviewHook(deps) {
     const proactiveFallback = config.strategy === 'proactive' && config.finalReviewProactiveFallback === true
     if (config.finalReview !== true && !proactiveFallback) return
     if (!isNativeTopLevel(agent)) return
-    if (!isPilotPreset(resolvePresetId(ctx, agent), config)) return
+    if (!isPilotPreset(resolvePresetId(ctx, agent), config, agent)) return
     if (typeof sessionId !== 'string' || sessionId === '') return
     if (inFlight.has(sessionId)) return
 

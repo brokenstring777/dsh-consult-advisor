@@ -398,7 +398,7 @@ export function apply(ctx, rawConfig) {
     if (!live(sessionId)) return false
     const config = effectiveConfig(sessionId)
     if (agent !== undefined) {
-      if (!isPilotPreset(resolvePresetId(ctx, agent), config) || !isNativeTopLevel(agent)) return false
+      if (!isPilotPreset(resolvePresetId(ctx, agent), config, agent) || !isNativeTopLevel(agent)) return false
     }
     const sessionOverride = advisorState.get(sessionId)
     if (!matchesMainModel(modelSelection, config, sessionOverride)) return false
@@ -452,7 +452,8 @@ export function apply(ctx, rawConfig) {
     return false
   }
 
-  const disposeAudit = ctx.on('agent/turn-stopping', createAuditHook({
+  // Cordis 0.4.1+ serial/bail 会把 false 当作终止值：边界统一丢弃返回值，恒返回 undefined。
+  const auditHook = createAuditHook({
     ctx,
     readConfig: sessionId => effectiveConfig(sessionId),
     routeOf,
@@ -460,12 +461,15 @@ export function apply(ctx, rawConfig) {
     auditState,
     advisorState,
     onClaimUncertain: markUncertainAudit,
-  }))
+  })
+  const disposeAudit = ctx.on('agent/turn-stopping', async (...args) => {
+    await auditHook(...args)
+  })
 
   // 交付前收尾审阅（上游 0.8.5 final review）：回合收尾时由宿主确定性地请顾问复核一次，
   // 有建议则把建议交回主模型重写回复。它与「主模型自己调工具」互补：模型不主动问时，
   // 这条路径保证顾问仍然看过。
-  const disposeFinalReview = ctx.on('agent/turn-stopping', createFinalReviewHook({
+  const finalReviewHook = createFinalReviewHook({
     ctx,
     readConfig: sessionId => effectiveConfig(sessionId),
     routeOf,
@@ -474,7 +478,10 @@ export function apply(ctx, rawConfig) {
     auditBlocks: (sessionId, turn, payload) => (
       isUncertainAudit(sessionId, turn, payload) || auditState.blocksOrdinaryReview(sessionId, turn, payload)
     ),
-  }))
+  })
+  const disposeFinalReview = ctx.on('agent/turn-stopping', async (...args) => {
+    await finalReviewHook(...args)
+  })
 
   // 提示词跟着开关走：section 与 context 两条句柄各自独立管理生命周期，
   // 幂等防重注册、单侧注入抛错自动反向清理并兜底吞错（AD-08）。
